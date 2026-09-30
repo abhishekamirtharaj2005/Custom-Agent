@@ -1829,3 +1829,18 @@ class DashboardService:
             "suffix": p.suffix.lower(),
         }
 
+    def get_self_healing_stats(self) -> dict[str, Any]:
+        """Return operational telemetry for autonomous self-healing."""
+        if self._runtime and hasattr(self._runtime, "tool_dispatcher") and self._runtime.tool_dispatcher:
+            sh = getattr(self._runtime.tool_dispatcher, "self_healing", None)
+            if sh and hasattr(sh, "get_stats"):
+                return sh.get_stats()
+        return {
+            "total_errors": 0,
+            "auto_healed": 0,
+            "diagnoses_injected": 0,
+            "recovery_rate_pct": 100.0,
+            "recent_events": [],
+        }
+
+

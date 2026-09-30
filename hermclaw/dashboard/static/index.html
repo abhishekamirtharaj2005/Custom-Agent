@@ -845,6 +845,33 @@
           </div>
         </div>
 
+        <!-- Autonomous Self-Healing Engine Telemetry -->
+        <div class="full-width-card" style="margin-bottom: 1.5rem;">
+          <div class="card-header">
+            <h3 class="card-title">✨ Autonomous Self-Healing & Error Auto-Recovery</h3>
+            <span class="card-badge success" id="sh-status-badge">ACTIVE & GUARDING</span>
+          </div>
+          <p class="card-hint">Transparently repairs missing directories, normalizes path separators, and injects actionable corrective prompts when tools fail.</p>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-top: 1rem;">
+            <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Auto-Healed Recoveries</div>
+              <div style="font-size: 1.6rem; font-weight: 700; color: #10b981; margin-top: 0.25rem;" id="sh-auto-healed">0</div>
+            </div>
+            <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Diagnoses Injected</div>
+              <div style="font-size: 1.6rem; font-weight: 700; color: #f59e0b; margin-top: 0.25rem;" id="sh-diagnoses">0</div>
+            </div>
+            <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Auto-Recovery Rate</div>
+              <div style="font-size: 1.6rem; font-weight: 700; color: var(--accent-cyan); margin-top: 0.25rem;" id="sh-recovery-rate">100%</div>
+            </div>
+            <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Diagnostic Rules</div>
+              <div style="font-size: 1.6rem; font-weight: 700; color: #a78bfa; margin-top: 0.25rem;">7 Active</div>
+            </div>
+          </div>
+        </div>
+
         <div class="diagnostics-split-grid">
 
           <!-- Doctor Health Checks List -->

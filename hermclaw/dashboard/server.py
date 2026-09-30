@@ -486,6 +486,10 @@ def create_dashboard_app(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+    @app.get("/api/self-healing/stats")
+    async def get_self_healing_stats() -> dict[str, Any]:
+        return svc.get_self_healing_stats()
+
     # ------------------------------------------------------------------
     # Frontend SPA Serving
     # ------------------------------------------------------------------

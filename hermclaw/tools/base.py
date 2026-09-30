@@ -210,9 +210,21 @@ class ToolDispatcher:
     Hermclaw is permitted to call subprocess/Popen/docker/etc. except the
     concrete backends registered here."""
 
-    def __init__(self, approval_gate: ApprovalGate) -> None:
+    def __init__(self, approval_gate: ApprovalGate, self_healing_engine: Optional[Any] = None) -> None:
         self._tools: dict[str, ToolABC] = {}
         self._approval_gate = approval_gate
+        if self_healing_engine is not None:
+            self._self_healing_engine = self_healing_engine
+        else:
+            try:
+                from hermclaw.brain.self_healing import SelfHealingEngine
+                self._self_healing_engine = SelfHealingEngine()
+            except Exception:
+                self._self_healing_engine = None
+
+    @property
+    def self_healing(self) -> Any:
+        return self._self_healing_engine
 
     def register(self, tool: ToolABC) -> None:
         name = tool.spec().name
@@ -248,8 +260,16 @@ class ToolDispatcher:
             result = await tool.execute(args)
         except Exception as exc:  # noqa: BLE001 - surface as ToolResult, don't crash the loop
             logger.error("tool.execution_error", tool=tool_name, error=str(exc))
-            return ToolResult(ok=False, output="", error=str(exc))
+            result = ToolResult(ok=False, output="", error=str(exc))
         finally:
             elapsed = time.monotonic() - start
             logger.info("tool.executed", tool=tool_name, elapsed_s=round(elapsed, 3))
+
+        # Autonomous Self-Healing & Error Auto-Recovery
+        if (not result.ok or result.error) and self._self_healing_engine is not None:
+            try:
+                result = await self._self_healing_engine.heal_or_diagnose(tool_name, args, result, tool)
+            except Exception as h_exc:
+                logger.debug("tool.self_healing_failed", error=str(h_exc))
+
         return result

@@ -345,15 +345,21 @@ function renderMessages(messages) {
     const isUser = m.role === 'user';
     let toolHtml = '';
     if (m.tool_calls && m.tool_calls.length > 0) {
-      toolHtml = m.tool_calls.map(tc => `
-        <div class="tool-step-card">
-          <div class="tool-step-header" onclick="this.nextElementSibling.classList.toggle('hidden')">
-            <span>⚙️ Executed tool: <strong>${escapeHtml(tc.name)}</strong></span>
-            <span>▼</span>
+      toolHtml = m.tool_calls.map(tc => {
+        const isHealed = (tc.output && tc.output.includes('[Self-Healed')) || tc.self_healed;
+        const isDiagnosed = (tc.output && tc.output.includes('[AUTONOMOUS SELF-HEALING DIAGNOSIS]')) || tc.diagnosed;
+        const healBadge = isHealed ? '<span class="tool-heal-badge">✨ Auto-Healed</span>' : (isDiagnosed ? '<span class="tool-diagnosed-badge">🩹 Auto-Diagnosed</span>' : '');
+        const cardClass = isHealed ? 'tool-step-card self-healed' : 'tool-step-card';
+        return `
+          <div class="${cardClass}">
+            <div class="tool-step-header" onclick="this.nextElementSibling.classList.toggle('hidden')">
+              <span>⚙️ Executed tool: <strong>${escapeHtml(tc.name)}</strong>${healBadge}</span>
+              <span>▼</span>
+            </div>
+            <div class="tool-step-output hidden">${escapeHtml(JSON.stringify(tc.arguments, null, 2))}</div>
           </div>
-          <div class="tool-step-output hidden">${escapeHtml(JSON.stringify(tc.arguments, null, 2))}</div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
     }
 
     let previewBtnHtml = '';
@@ -485,15 +491,21 @@ function setupChatHandlers() {
       // Append assistant bubble
       let toolsHtml = '';
       if (data.tools_executed && data.tools_executed.length > 0) {
-        toolsHtml = data.tools_executed.map(te => `
-          <div class="tool-step-card">
-            <div class="tool-step-header" onclick="this.nextElementSibling.classList.toggle('hidden')">
-              <span>🛠️ Tool: <strong>${escapeHtml(te.name)}</strong> (${te.output ? 'Done' : 'Executed'})</span>
-              <span>▼</span>
+        toolsHtml = data.tools_executed.map(te => {
+          const isHealed = (te.output && te.output.includes('[Self-Healed')) || te.self_healed;
+          const isDiagnosed = (te.output && te.output.includes('[AUTONOMOUS SELF-HEALING DIAGNOSIS]')) || te.diagnosed;
+          const healBadge = isHealed ? '<span class="tool-heal-badge">✨ Auto-Healed</span>' : (isDiagnosed ? '<span class="tool-diagnosed-badge">🩹 Auto-Diagnosed</span>' : '');
+          const cardClass = isHealed ? 'tool-step-card self-healed' : 'tool-step-card';
+          return `
+            <div class="${cardClass}">
+              <div class="tool-step-header" onclick="this.nextElementSibling.classList.toggle('hidden')">
+                <span>🛠️ Tool: <strong>${escapeHtml(te.name)}</strong> (${te.output ? 'Done' : 'Executed'})${healBadge}</span>
+                <span>▼</span>
+              </div>
+              <div class="tool-step-output hidden">${escapeHtml(te.output || JSON.stringify(te.arguments, null, 2))}</div>
             </div>
-            <div class="tool-step-output hidden">${escapeHtml(te.output || JSON.stringify(te.arguments, null, 2))}</div>
-          </div>
-        `).join('');
+          `;
+        }).join('');
       }
 
       let previewBtnHtml = '';
@@ -1521,6 +1533,20 @@ async function loadDiagnostics() {
         <span class="diag-mini-status ${c.passed ? 'pass' : 'fail'}">${c.passed ? 'PASS' : 'FAIL'}</span>
       </div>
     `).join('');
+
+    // Fetch and render self-healing stats
+    try {
+      const shRes = await fetch('/api/self-healing/stats');
+      if (shRes.ok) {
+        const sh = await shRes.json();
+        const healedEl = document.getElementById('sh-auto-healed');
+        const diagEl = document.getElementById('sh-diagnoses');
+        const rateEl = document.getElementById('sh-recovery-rate');
+        if (healedEl) healedEl.textContent = sh.auto_healed ?? 0;
+        if (diagEl) diagEl.textContent = sh.diagnoses_injected ?? 0;
+        if (rateEl) rateEl.textContent = `${sh.recovery_rate_pct ?? 100}%`;
+      }
+    } catch (_) {}
   } catch (err) {}
 }
 
