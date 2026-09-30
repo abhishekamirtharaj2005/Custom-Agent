@@ -139,8 +139,11 @@ async def build_agent_runtime(
     dispatcher.register(WebSearchTool())
     dispatcher.register(UrlReadTool())
 
-    # Browser automation (Playwright -- lazy-loads, no hard dep)
-    dispatcher.register(BrowserTool())
+    # Browser automation & Visual Grounding (Playwright)
+    from hermclaw.tools.browser_vision import BrowserVisionTool
+    browser_tool_instance = BrowserTool()
+    dispatcher.register(browser_tool_instance)
+    dispatcher.register(BrowserVisionTool(browser_tool=browser_tool_instance))
 
     # Media tools -- image generation and vision
     dispatcher.register(ImageGenerateTool())
