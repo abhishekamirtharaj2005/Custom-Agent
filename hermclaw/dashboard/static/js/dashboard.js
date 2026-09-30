@@ -15,6 +15,10 @@ const state = {
   sessions: [],
   skills: [],
   tools: [],
+  artifacts: [],
+  activeArtifact: null,
+  artifactViewport: 'desktop',
+  artifactMode: 'preview',
   graphData: { nodes: [], edges: [] },
   selectedNode: null,
   selectedTool: null,
@@ -29,6 +33,7 @@ document.addEventListener('DOMContentLoaded', () => {
   setupModals();
   setupGlobalActions();
   setupChatHandlers();
+  setupArtifactsHandlers();
   setupMemoryHandlers();
   setupKanbanHandlers();
   setupToolsHandlers();
@@ -36,8 +41,9 @@ document.addEventListener('DOMContentLoaded', () => {
   setupDiagnosticsHandlers();
   setupGraphCanvas();
 
-  // Load initial Command Center overview
+  // Load initial Command Center overview & background scans
   loadOverview();
+  loadArtifactsList();
 
   // Background Telemetry Polling (every 6 seconds)
   setInterval(pollSystemMetrics, 6000);
@@ -53,6 +59,7 @@ function setupNavigation() {
     memory: { title: 'Memory & Identity Vault', subtitle: 'Long-term curated memory, user models & personality directives' },
     tasks: { title: 'Tasks & Goals (OKRs)', subtitle: 'Multi-step project boards, quick todos & autonomous milestones' },
     tools: { title: 'Tools Playground', subtitle: 'Catalog of 40+ agent tools and execution sandbox' },
+    artifacts: { title: 'Live Web & Apps Previewer', subtitle: 'Sandboxed browser runtime & interactive code inspector for agent-generated artifacts' },
     pet: { title: 'Clawbert & Awards', subtitle: 'Gamified virtual companion & milestone trophy case' },
     diagnostics: { title: 'Doctor & Settings', subtitle: 'Health checks, telemetry and configuration management' },
   };
@@ -86,6 +93,7 @@ function switchTab(tabId) {
     memory: ['Memory & Identity Vault', 'Long-term curated memory, user models & personality directives'],
     tasks: ['Tasks & Goals (OKRs)', 'Multi-step project boards, quick todos & autonomous milestones'],
     tools: ['Tools Playground', 'Catalog of 40+ agent tools and execution sandbox'],
+    artifacts: ['Live Web & Apps Previewer', 'Sandboxed browser runtime & interactive code inspector for agent-generated artifacts'],
     pet: ['Clawbert & Awards', 'Gamified virtual companion & milestone trophy case'],
     diagnostics: ['Doctor & Settings', 'Health checks, telemetry and configuration management'],
   };
@@ -113,6 +121,7 @@ function switchTab(tabId) {
   else if (tabId === 'memory') loadMemoryFile(state.activeMemTab);
   else if (tabId === 'tasks') { loadKanban(); loadTodos(); loadGoals(); }
   else if (tabId === 'tools') loadToolsCatalog();
+  else if (tabId === 'artifacts') loadArtifactsList();
   else if (tabId === 'pet') { loadPet(); loadAchievements(); }
   else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); }
 }
@@ -347,12 +356,28 @@ function renderMessages(messages) {
       `).join('');
     }
 
+    let previewBtnHtml = '';
+    const previewPath = extractPreviewablePath(m.content, m.tool_calls);
+    if (previewPath) {
+      const fileName = previewPath.split(/[/\\]/).pop();
+      previewBtnHtml = `
+        <div style="margin-top: 0.65rem;">
+          <button class="btn-inline-preview" onclick="openArtifactPreview('${escapeHtml(previewPath)}')">
+            <span>🌐 Live Preview App</span>
+            <span style="opacity: 0.75; font-size: 0.75rem; margin-left: 4px;">(${escapeHtml(fileName)})</span>
+            <span style="margin-left: 2px;">&rarr;</span>
+          </button>
+        </div>
+      `;
+    }
+
     return `
       <div class="chat-msg-row ${isUser ? 'user' : 'assistant'}">
         <div class="msg-avatar ${isUser ? 'user' : 'assistant'}">${isUser ? '👤' : '🦞'}</div>
         <div class="msg-bubble">
           ${toolHtml}
           <div>${formatMarkdown(m.content)}</div>
+          ${previewBtnHtml}
         </div>
       </div>
     `;
@@ -471,6 +496,23 @@ function setupChatHandlers() {
         `).join('');
       }
 
+      let previewBtnHtml = '';
+      const previewPath = extractPreviewablePath(data.text, data.tools_executed);
+      if (previewPath) {
+        const fileName = previewPath.split(/[/\\]/).pop();
+        previewBtnHtml = `
+          <div style="margin-top: 0.65rem;">
+            <button class="btn-inline-preview" onclick="openArtifactPreview('${escapeHtml(previewPath)}')">
+              <span>🌐 Live Preview App</span>
+              <span style="opacity: 0.75; font-size: 0.75rem; margin-left: 4px;">(${escapeHtml(fileName)})</span>
+              <span style="margin-left: 2px;">&rarr;</span>
+            </button>
+          </div>
+        `;
+        // Refresh artifacts list so newly created files appear in dropdown
+        setTimeout(loadArtifactsList, 500);
+      }
+
       const agentRow = document.createElement('div');
       agentRow.className = 'chat-msg-row assistant';
       agentRow.innerHTML = `
@@ -478,6 +520,7 @@ function setupChatHandlers() {
         <div class="msg-bubble">
           ${toolsHtml}
           <div>${formatMarkdown(data.text || '(empty response)')}</div>
+          ${previewBtnHtml}
           <div class="text-dim text-sm" style="margin-top: 0.4rem; font-family: var(--font-mono);">
             ⏱️ ${data.elapsed_seconds || 0}s • 🔢 ${data.output_tokens || 0} tokens
           </div>
@@ -2149,3 +2192,279 @@ function formatMarkdown(text) {
   out = out.replace(/\n/g, '<br>');
   return out;
 }
+
+function extractPreviewablePath(text, toolCalls) {
+  if (toolCalls && toolCalls.length > 0) {
+    for (const tc of toolCalls) {
+      if (tc.name === 'file_write' || tc.name === 'file_read') {
+        const p = tc.arguments?.path || tc.arguments?.target_file || tc.arguments?.file_path;
+        if (p && (p.endsWith('.html') || p.endsWith('.htm') || p.endsWith('.svg') || p.endsWith('.md'))) {
+          return p;
+        }
+      }
+    }
+  }
+  if (!text) return null;
+  const winMatch = text.match(/([a-zA-Z]:\\[^`\r\n\s"'<>]+?\.(?:html|htm|svg|md))/i) || 
+                   text.match(/([a-zA-Z]:\/[^`\r\n\s"'<>]+?\.(?:html|htm|svg|md))/i);
+  if (winMatch) return winMatch[1];
+  const unixMatch = text.match(/(\/[^`\r\n\s"'<>]+?\.(?:html|htm|svg|md))/i);
+  if (unixMatch) return unixMatch[1];
+  return null;
+}
+
+// ==========================================================================
+// 10. Live Web Apps & Artifacts Previewer
+// ==========================================================================
+function setupArtifactsHandlers() {
+  const selectEl = document.getElementById('artifact-select');
+  const btnRefresh = document.getElementById('btn-refresh-artifacts');
+  const btnLoadManual = document.getElementById('btn-load-manual-path');
+  const manualInput = document.getElementById('artifact-manual-path');
+  const btnReload = document.getElementById('btn-reload-iframe');
+  const btnPopout = document.getElementById('btn-open-new-tab');
+  const btnCopyPath = document.getElementById('btn-copy-artifact-path');
+  const btnCopyCode = document.getElementById('btn-copy-source-code');
+
+  selectEl?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (val) selectArtifactByPath(val);
+  });
+
+  btnRefresh?.addEventListener('click', async () => {
+    showToast('Rescanning artifacts...', 'info');
+    await loadArtifactsList();
+  });
+
+  btnLoadManual?.addEventListener('click', async () => {
+    const path = manualInput?.value?.trim();
+    if (!path) return;
+    await resolveAndLoadArtifact(path);
+  });
+
+  manualInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      btnLoadManual?.click();
+    }
+  });
+
+  // Viewport switchers
+  document.querySelectorAll('#viewport-segmented-control .segment-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#viewport-segmented-control .segment-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      setArtifactViewport(btn.dataset.viewport);
+    });
+  });
+
+  // Mode switcher (preview vs code)
+  document.querySelectorAll('#mode-segmented-control .segment-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#mode-segmented-control .segment-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      setArtifactMode(btn.dataset.mode);
+    });
+  });
+
+  btnReload?.addEventListener('click', () => {
+    const iframe = document.getElementById('artifact-iframe');
+    if (iframe && iframe.src) {
+      iframe.src = iframe.src;
+      showToast('Iframe reloaded', 'info');
+    }
+  });
+
+  btnPopout?.addEventListener('click', () => {
+    if (state.activeArtifact && state.activeArtifact.preview_url) {
+      window.open(state.activeArtifact.preview_url, '_blank');
+    } else {
+      showToast('No active artifact selected', 'error');
+    }
+  });
+
+  btnCopyPath?.addEventListener('click', () => {
+    if (state.activeArtifact && state.activeArtifact.path) {
+      navigator.clipboard.writeText(state.activeArtifact.path);
+      showToast('Artifact path copied to clipboard!', 'success');
+    }
+  });
+
+  btnCopyCode?.addEventListener('click', () => {
+    const codeEl = document.getElementById('code-shell-content');
+    if (codeEl && codeEl.textContent) {
+      navigator.clipboard.writeText(codeEl.textContent);
+      showToast('Source code copied to clipboard!', 'success');
+    }
+  });
+}
+
+async function loadArtifactsList() {
+  try {
+    const res = await fetch('/api/artifacts');
+    if (!res.ok) return;
+    state.artifacts = await res.json();
+
+    const countBadge = document.getElementById('badge-artifacts-count');
+    if (countBadge) countBadge.textContent = state.artifacts.length;
+
+    renderArtifactsDropdown();
+
+    if (!state.activeArtifact && state.artifacts.length > 0) {
+      const firstHtml = state.artifacts.find(a => a.type === 'html') || state.artifacts[0];
+      selectArtifact(firstHtml);
+    } else if (state.activeArtifact) {
+      const found = state.artifacts.find(a => a.path === state.activeArtifact.path);
+      if (found) selectArtifact(found);
+    } else {
+      updateArtifactEmptyState(true);
+    }
+  } catch (err) {
+    console.error('Failed to load artifacts:', err);
+  }
+}
+
+function renderArtifactsDropdown() {
+  const select = document.getElementById('artifact-select');
+  if (!select) return;
+
+  if (!state.artifacts || state.artifacts.length === 0) {
+    select.innerHTML = '<option value="">No artifacts found</option>';
+    return;
+  }
+
+  select.innerHTML = state.artifacts.map(a => `
+    <option value="${escapeHtml(a.path)}" ${state.activeArtifact && state.activeArtifact.path === a.path ? 'selected' : ''}>
+      ${a.is_web_app ? '🌐 ' : '📄 '}${escapeHtml(a.title || a.name)} (${escapeHtml(a.source || '')})
+    </option>
+  `).join('');
+}
+
+function selectArtifactByPath(path) {
+  const art = state.artifacts.find(a => a.path === path);
+  if (art) {
+    selectArtifact(art);
+  } else {
+    resolveAndLoadArtifact(path);
+  }
+}
+
+async function resolveAndLoadArtifact(path) {
+  try {
+    const res = await fetch('/api/artifacts/resolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      showToast(`Cannot load artifact: ${err.detail || 'File not found'}`, 'error');
+      return;
+    }
+    const art = await res.json();
+    if (!state.artifacts.some(a => a.path === art.path)) {
+      state.artifacts.unshift(art);
+      renderArtifactsDropdown();
+    }
+    selectArtifact(art);
+    showToast(`Loaded ${art.name}`, 'success');
+  } catch (err) {
+    showToast('Failed to resolve artifact path', 'error');
+  }
+}
+
+function selectArtifact(art) {
+  state.activeArtifact = art;
+  updateArtifactEmptyState(false);
+
+  const select = document.getElementById('artifact-select');
+  if (select) select.value = art.path;
+
+  const urlPill = document.getElementById('frame-url-display');
+  if (urlPill) urlPill.textContent = art.path;
+
+  const iframe = document.getElementById('artifact-iframe');
+  if (iframe) {
+    iframe.src = art.preview_url;
+  }
+
+  loadArtifactSourceCode(art.path, art.filename);
+}
+
+async function loadArtifactSourceCode(path, filename) {
+  const nameEl = document.getElementById('code-shell-filename');
+  const codeEl = document.getElementById('code-shell-content');
+  if (nameEl) nameEl.textContent = filename || path;
+  if (codeEl) codeEl.textContent = 'Loading source code...';
+
+  try {
+    const res = await fetch(`/api/artifacts/content?path=${encodeURIComponent(path)}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (codeEl) codeEl.textContent = data.content;
+    } else {
+      if (codeEl) codeEl.textContent = '(Failed to read source code)';
+    }
+  } catch (err) {
+    if (codeEl) codeEl.textContent = '(Error loading content)';
+  }
+}
+
+function setArtifactViewport(vp) {
+  state.artifactViewport = vp;
+  const shell = document.getElementById('artifact-frame-shell');
+  const badge = document.getElementById('frame-device-badge');
+  if (!shell) return;
+
+  shell.classList.remove('viewport-desktop', 'viewport-tablet', 'viewport-mobile');
+  shell.classList.add(`viewport-${vp}`);
+
+  const labels = {
+    desktop: 'Desktop (100%)',
+    tablet: 'Tablet (768px)',
+    mobile: 'Mobile (375px)',
+  };
+  if (badge) badge.textContent = labels[vp] || vp;
+}
+
+function setArtifactMode(mode) {
+  state.artifactMode = mode;
+  const frameShell = document.getElementById('artifact-frame-shell');
+  const codeShell = document.getElementById('artifact-code-shell');
+
+  if (mode === 'preview') {
+    frameShell?.classList.remove('hidden');
+    codeShell?.classList.add('hidden');
+  } else {
+    frameShell?.classList.add('hidden');
+    codeShell?.classList.remove('hidden');
+    if (state.activeArtifact) {
+      loadArtifactSourceCode(state.activeArtifact.path, state.activeArtifact.filename);
+    }
+  }
+}
+
+function updateArtifactEmptyState(empty) {
+  const emptyHero = document.getElementById('artifact-empty-hero');
+  const frameShell = document.getElementById('artifact-frame-shell');
+  const codeShell = document.getElementById('artifact-code-shell');
+
+  if (empty) {
+    emptyHero?.classList.remove('hidden');
+    frameShell?.classList.add('hidden');
+    codeShell?.classList.add('hidden');
+  } else {
+    emptyHero?.classList.add('hidden');
+    if (state.artifactMode === 'preview') {
+      frameShell?.classList.remove('hidden');
+    } else {
+      codeShell?.classList.remove('hidden');
+    }
+  }
+}
+
+// Global helper to switch to live preview from chat
+window.openArtifactPreview = function(filePath) {
+  switchTab('artifacts');
+  resolveAndLoadArtifact(filePath);
+};

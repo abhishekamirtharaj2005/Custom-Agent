@@ -17,9 +17,11 @@ Provides high-level access to:
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import datetime
 import json
+import mimetypes
 import os
 import platform
 import sqlite3
@@ -1688,3 +1690,142 @@ class DashboardService:
             "config_path": str(self.config_path),
             "timestamp": datetime.datetime.now().isoformat(),
         }
+
+    # ------------------------------------------------------------------
+    # Artifacts & Live Web Preview API
+    # ------------------------------------------------------------------
+
+    def _make_artifact_entry(self, file_path: Path, source_label: str = "") -> dict[str, Any] | None:
+        """Create a structured artifact descriptor with url-safe parent directory token."""
+        try:
+            resolved = file_path.resolve()
+            if not resolved.is_file():
+                return None
+            parent_dir = resolved.parent
+            token = base64.urlsafe_b64encode(str(parent_dir).encode("utf-8")).decode("ascii").rstrip("=")
+            stat = resolved.stat()
+            suffix = resolved.suffix.lower()
+
+            if suffix in (".html", ".htm"):
+                art_type = "html"
+            elif suffix in (".md", ".markdown"):
+                art_type = "markdown"
+            elif suffix == ".svg":
+                art_type = "svg"
+            elif suffix in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                art_type = "image"
+            elif suffix in (".js", ".ts", ".css", ".json", ".py", ".sh"):
+                art_type = "code"
+            else:
+                art_type = "file"
+
+            has_css = any(parent_dir.glob("*.css"))
+            has_js = any(parent_dir.glob("*.js"))
+            is_web_app = resolved.name.lower() == "index.html" or (has_css and has_js)
+
+            dt = datetime.datetime.fromtimestamp(stat.st_mtime)
+            title = f"{resolved.name} ({parent_dir.name})" if source_label else resolved.name
+
+            return {
+                "name": resolved.name,
+                "title": title,
+                "path": str(resolved),
+                "dir": str(parent_dir),
+                "filename": resolved.name,
+                "token": token,
+                "preview_url": f"/api/preview/{token}/{resolved.name}",
+                "type": art_type,
+                "is_web_app": is_web_app,
+                "size": stat.st_size,
+                "modified_at": dt.strftime("%Y-%m-%d %H:%M:%S"),
+                "source": source_label or parent_dir.name,
+            }
+        except Exception:
+            return None
+
+    def scan_artifacts(self) -> list[dict[str, Any]]:
+        """Scan workspace, desktop, and recent agent outputs for previewable web & code artifacts."""
+        artifacts: list[dict[str, Any]] = []
+        seen_paths: set[str] = set()
+
+        def add_file(p: Path, source: str = ""):
+            try:
+                key = str(p.resolve()).lower()
+                if key in seen_paths:
+                    return
+                entry = self._make_artifact_entry(p, source_label=source)
+                if entry:
+                    seen_paths.add(key)
+                    artifacts.append(entry)
+            except Exception:
+                pass
+
+        user_profile = os.environ.get("USERPROFILE") or str(Path.home())
+        search_roots = [
+            (Path(user_profile) / "OneDrive" / "Desktop", "OneDrive Desktop"),
+            (Path(user_profile) / "Desktop", "Desktop"),
+            (Path.cwd(), "Workspace"),
+            (hermclaw_home(), "Hermclaw Home"),
+        ]
+
+        for base, label in search_roots:
+            if not base.is_dir():
+                continue
+            try:
+                for ext in ("*.html", "*.htm", "*.svg", "*.md"):
+                    # Direct children
+                    for f in base.glob(ext):
+                        add_file(f, source=label)
+                    # 1 level deep (e.g. Desktop/app/index.html)
+                    for f in base.glob(f"*/{ext}"):
+                        add_file(f, source=label)
+                    # 2 levels deep
+                    for f in base.glob(f"*/*/{ext}"):
+                        add_file(f, source=label)
+            except Exception:
+                pass
+
+        # Also scan recent chat message history for file paths
+        try:
+            paths = self.pm.ensure_profile(self.profile)
+            if paths.state_db.exists():
+                with sqlite3.connect(paths.state_db) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT content FROM messages WHERE role = 'assistant' ORDER BY id DESC LIMIT 50")
+                    for row in cursor.fetchall():
+                        text = row[0] or ""
+                        for token in text.split():
+                            clean = token.strip("`'\"(),;:<>[]")
+                            if (":" in clean or clean.startswith("/")) and any(clean.lower().endswith(ext) for ext in (".html", ".htm", ".svg", ".md", ".css", ".js")):
+                                try:
+                                    p = Path(clean)
+                                    if p.is_file():
+                                        add_file(p, source="Chat Session")
+                                except Exception:
+                                    pass
+        except Exception:
+            pass
+
+        # Sort by modification time descending
+        artifacts.sort(key=lambda a: a.get("modified_at", ""), reverse=True)
+        return artifacts
+
+    def get_artifact_content(self, file_path_str: str) -> dict[str, Any]:
+        """Read and return source code content of an artifact file."""
+        p = Path(file_path_str).resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"File not found: {file_path_str}")
+        stat = p.stat()
+        max_bytes = 1_000_000
+        if stat.st_size > max_bytes:
+            content = p.read_text(encoding="utf-8", errors="replace")[:max_bytes] + "\n\n/* ... (content truncated for display) ... */"
+        else:
+            content = p.read_text(encoding="utf-8", errors="replace")
+        return {
+            "path": str(p),
+            "filename": p.name,
+            "content": content,
+            "size": stat.st_size,
+            "suffix": p.suffix.lower(),
+        }
+

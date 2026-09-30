@@ -80,6 +80,11 @@
           <span>Tools Playground</span>
           <span class="nav-counter" id="badge-tools-count">40+</span>
         </button>
+        <button class="nav-item" data-tab="artifacts" id="nav-artifacts">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+          <span>Live Web & Apps</span>
+          <span class="nav-counter glow-cyan" id="badge-artifacts-count">0</span>
+        </button>
         <button class="nav-item" data-tab="pet" id="nav-pet">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="9" x2="15.01" y2="9"></line></svg>
           <span>Clawbert & Awards</span>
@@ -862,6 +867,102 @@
             <p class="card-hint">Changes are validated against HermclawConfig schema and auto-reloaded.</p>
             <textarea class="code-editor-textarea font-mono" id="config-yaml-textarea" rows="20" spellcheck="false" placeholder="Loading hermclaw.yaml..."></textarea>
           </div>
+        </div>
+      </section>
+
+      <!-- LIVE WEB APPS & ARTIFACTS PREVIEW TAB -->
+      <section class="tab-pane" id="pane-artifacts">
+        <div class="artifacts-pane-layout">
+          
+          <!-- Top Control Toolbar -->
+          <div class="artifacts-toolbar-card">
+            <div class="toolbar-left">
+              <div class="artifact-select-wrapper">
+                <span class="toolbar-icon">🎨</span>
+                <select id="artifact-select" class="form-control font-mono artifact-dropdown">
+                  <option value="">Scanning for artifacts...</option>
+                </select>
+                <button class="btn btn-sm btn-ghost" id="btn-refresh-artifacts" title="Rescan files">🔄 Rescan</button>
+              </div>
+
+              <!-- Manual Path Input Toggle / Row -->
+              <div class="artifact-manual-box">
+                <input type="text" id="artifact-manual-path" class="form-control font-mono" placeholder="Paste local path (e.g. C:\Users\...\app\index.html)..." />
+                <button class="btn btn-sm btn-primary" id="btn-load-manual-path">Preview</button>
+              </div>
+            </div>
+
+            <div class="toolbar-right">
+              <!-- Viewport Resizer -->
+              <div class="segmented-control" id="viewport-segmented-control">
+                <button class="segment-btn active" data-viewport="desktop" title="Desktop View (100%)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                  <span>Desktop</span>
+                </button>
+                <button class="segment-btn" data-viewport="tablet" title="Tablet View (768px)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+                  <span>Tablet</span>
+                </button>
+                <button class="segment-btn" data-viewport="mobile" title="Mobile View (375px)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+                  <span>Mobile</span>
+                </button>
+              </div>
+
+              <!-- View Mode (Live Preview vs Source Code) -->
+              <div class="segmented-control" id="mode-segmented-control">
+                <button class="segment-btn active" id="btn-mode-preview" data-mode="preview">
+                  <span>🌐 Live App</span>
+                </button>
+                <button class="segment-btn" id="btn-mode-code" data-mode="code">
+                  <span>💻 Code</span>
+                </button>
+              </div>
+
+              <!-- Actions -->
+              <div class="toolbar-actions-group">
+                <button class="btn btn-sm btn-ghost" id="btn-reload-iframe" title="Reload Frame">🔄 Reload</button>
+                <button class="btn btn-sm btn-ghost" id="btn-open-new-tab" title="Open in New Tab">↗️ Pop Out</button>
+                <button class="btn btn-sm btn-ghost" id="btn-copy-artifact-path" title="Copy Path">📋 Path</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Main Stage Viewport -->
+          <div class="artifacts-stage">
+            
+            <!-- Live Sandboxed Iframe Container -->
+            <div class="artifact-frame-shell viewport-desktop" id="artifact-frame-shell">
+              <div class="frame-browser-bar">
+                <div class="browser-dots">
+                  <span class="b-dot red"></span>
+                  <span class="b-dot yellow"></span>
+                  <span class="b-dot green"></span>
+                </div>
+                <div class="browser-url-pill" id="frame-url-display">about:blank</div>
+                <div class="browser-badge" id="frame-device-badge">Desktop (100%)</div>
+              </div>
+              <iframe id="artifact-iframe" class="artifact-iframe-element" sandbox="allow-scripts allow-forms allow-same-origin allow-modals"></iframe>
+            </div>
+
+            <!-- Code Inspector Container -->
+            <div class="artifact-code-shell hidden" id="artifact-code-shell">
+              <div class="code-shell-header">
+                <span class="font-mono text-cyan" id="code-shell-filename">filename</span>
+                <button class="btn btn-xs btn-outline" id="btn-copy-source-code">Copy Source</button>
+              </div>
+              <pre class="code-shell-pre"><code class="font-mono" id="code-shell-content"></code></pre>
+            </div>
+
+            <!-- Empty State -->
+            <div class="artifact-empty-hero hidden" id="artifact-empty-hero">
+              <div class="empty-glow-icon">🎨</div>
+              <h3>No Artifact Selected</h3>
+              <p class="text-muted">Select an artifact from the dropdown above, paste a local HTML/JS/CSS path, or ask Hermclaw in chat to build an app!</p>
+            </div>
+
+          </div>
+
         </div>
       </section>
 

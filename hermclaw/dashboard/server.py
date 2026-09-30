@@ -5,17 +5,23 @@ Exposes the REST API and serves the Single-Page Application (SPA) frontend.
 
 from __future__ import annotations
 
+import base64
+import mimetypes
 import os
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from hermclaw.dashboard.service import DashboardService
+
+
+class ResolveArtifactRequest(BaseModel):
+    path: str
 
 
 class ChatRequest(BaseModel):
@@ -408,6 +414,77 @@ def create_dashboard_app(
     @app.post("/api/tools/execute")
     async def execute_tool(req: ToolExecuteRequest) -> dict[str, Any]:
         return await svc.execute_tool_playground(req.tool_name, req.arguments)
+
+    # ------------------------------------------------------------------
+    # Artifacts & Live Web Preview API
+    # ------------------------------------------------------------------
+
+    @app.get("/api/artifacts")
+    async def list_artifacts() -> list[dict[str, Any]]:
+        return svc.scan_artifacts()
+
+    @app.get("/api/artifacts/content")
+    async def get_artifact_content(path: str) -> dict[str, Any]:
+        try:
+            return svc.get_artifact_content(path)
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.post("/api/artifacts/resolve")
+    async def resolve_artifact(req: ResolveArtifactRequest) -> dict[str, Any]:
+        try:
+            entry = svc._make_artifact_entry(Path(req.path))
+            if not entry:
+                raise HTTPException(status_code=404, detail="File not found or is not a regular file")
+            return entry
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/preview/{dir_token}/{file_path:path}")
+    async def serve_preview_file(dir_token: str, file_path: str) -> Response:
+        """Serve sandboxed static files for live in-dashboard web previews."""
+        try:
+            pad = "=" * (-len(dir_token) % 4)
+            dir_str = base64.urlsafe_b64decode(dir_token + pad).decode("utf-8")
+            base_dir = Path(dir_str).resolve()
+            target = (base_dir / file_path).resolve()
+
+            # Guard against path traversal outside the artifact's folder
+            if not str(target).lower().startswith(str(base_dir).lower()):
+                raise HTTPException(status_code=403, detail="Access denied")
+
+            if not target.is_file():
+                raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
+
+            mime, _ = mimetypes.guess_type(str(target))
+            sfx = target.suffix.lower()
+            if sfx == ".js":
+                mime = "application/javascript"
+            elif sfx == ".css":
+                mime = "text/css"
+            elif sfx in (".html", ".htm"):
+                mime = "text/html; charset=utf-8"
+            elif sfx == ".svg":
+                mime = "image/svg+xml"
+            elif sfx == ".json":
+                mime = "application/json"
+            elif not mime:
+                mime = "text/plain"
+
+            return FileResponse(
+                target,
+                media_type=mime,
+                headers={
+                    "Cache-Control": "no-cache, no-store, must-revalidate",
+                    "X-Frame-Options": "SAMEORIGIN",
+                },
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     # ------------------------------------------------------------------
     # Frontend SPA Serving
