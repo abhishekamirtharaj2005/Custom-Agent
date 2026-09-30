@@ -651,10 +651,13 @@ async function loadSkills() {
     const res = await fetch('/api/skills');
     state.skills = await res.json();
 
-    const autoCount = state.skills.filter(s => s.auto_generated).length;
-    const handCount = state.skills.length - autoCount;
+    const crystCount = state.skills.filter(s => s.crystallized).length;
+    const autoCount = state.skills.filter(s => s.auto_generated && !s.crystallized).length;
+    const handCount = state.skills.filter(s => !s.auto_generated && !s.crystallized).length;
 
     document.getElementById('skills-count-all').textContent = state.skills.length;
+    const crystEl = document.getElementById('skills-count-cryst');
+    if (crystEl) crystEl.textContent = crystCount;
     document.getElementById('skills-count-auto').textContent = autoCount;
     document.getElementById('skills-count-hand').textContent = handCount;
 
@@ -678,20 +681,31 @@ function renderSkillsGrid(skills) {
     return;
   }
 
-  container.innerHTML = skills.map(s => `
-    <div class="skill-card">
-      <div class="skill-card-top">
-        <span class="skill-name">${escapeHtml(s.name)}</span>
-        <span class="${s.auto_generated ? 'badge-auto' : 'badge-hand'}">
-          ${s.auto_generated ? '⚡ Auto-Generated' : '✍️ Hand-Authored'}
-        </span>
+  container.innerHTML = skills.map(s => {
+    let badgeClass = 'badge-hand';
+    let badgeText = '✍️ Hand-Authored';
+    if (s.crystallized) {
+      badgeClass = 'badge-cryst';
+      badgeText = '🔮 Crystallized';
+    } else if (s.auto_generated) {
+      badgeClass = 'badge-auto';
+      badgeText = '⚡ Auto-Generated';
+    }
+    return `
+      <div class="skill-card ${s.crystallized ? 'skill-card-cryst' : ''}">
+        <div class="skill-card-top">
+          <span class="skill-name">${escapeHtml(s.name)}</span>
+          <span class="${badgeClass}">
+            ${badgeText}
+          </span>
+        </div>
+        <p class="skill-desc">${escapeHtml(s.description || 'No description provided.')}</p>
+        <div class="skill-actions">
+          <button class="btn btn-xs btn-outline" onclick="showSkillBody('${escapeHtml(s.name)}')">View SKILL.md</button>
+        </div>
       </div>
-      <p class="skill-desc">${escapeHtml(s.description || 'No description provided.')}</p>
-      <div class="skill-actions">
-        <button class="btn btn-xs btn-outline" onclick="showSkillBody('${escapeHtml(s.name)}')">View SKILL.md</button>
-      </div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 // Filter Skills Tabs
@@ -701,10 +715,12 @@ document.querySelectorAll('#pane-skills .tab-subnav-btn').forEach(btn => {
     btn.classList.add('active');
 
     const filter = btn.dataset.filter;
-    if (filter === 'auto') {
-      renderSkillsGrid(state.skills.filter(s => s.auto_generated));
+    if (filter === 'crystallized') {
+      renderSkillsGrid(state.skills.filter(s => s.crystallized));
+    } else if (filter === 'auto') {
+      renderSkillsGrid(state.skills.filter(s => s.auto_generated && !s.crystallized));
     } else if (filter === 'hand') {
-      renderSkillsGrid(state.skills.filter(s => !s.auto_generated));
+      renderSkillsGrid(state.skills.filter(s => !s.auto_generated && !s.crystallized));
     } else {
       renderSkillsGrid(state.skills);
     }

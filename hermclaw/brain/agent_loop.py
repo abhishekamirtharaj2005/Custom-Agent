@@ -391,6 +391,8 @@ class HermclawAgent:
         max_tool_iterations: int = DEFAULT_MAX_TOOL_ITERATIONS,
         vector_memory: Optional[Any] = None,  # VectorMemory for persistent recall
         context_manager: Optional[Any] = None,  # ContextManager for unlimited context management
+        rag_engine: Optional[Any] = None,  # Hybrid RAG Engine
+        crystallizer: Optional[Any] = None,  # Skill Crystallizer
     ) -> None:
         self.profile = profile
         self.memory_store = memory_store
@@ -404,6 +406,8 @@ class HermclawAgent:
         self.max_tool_iterations = max_tool_iterations
         self.vector_memory = vector_memory
         self.context_manager = context_manager
+        self.rag_engine = rag_engine
+        self.crystallizer = crystallizer
         self.skill_growth_engine: Optional[SkillGrowthEngine] = None
         self.reflection_config: Optional[ReflectionConfig] = None
         self._turn_count = 0
@@ -574,6 +578,17 @@ class HermclawAgent:
                 summary = f"Conversation context (turn {self._turn_count}): User asked about '{user_message[:100]}'. Agent responded about '{assistant_text[:100]}'"
                 await self.vector_memory.store(summary, category="conversation", metadata={"session_id": session_id})
 
+            # Auto-index solution in RAG if assistant provided actionable code/guidance
+            if self.rag_engine is not None and assistant_text and len(assistant_text) > 40:
+                try:
+                    await self.rag_engine.index_solution(
+                        goal=user_message[:100],
+                        solution_summary=assistant_text[:600],
+                        session_id=session_id,
+                    )
+                except Exception:
+                    pass
+
         except Exception as exc:
             logger.debug("agent.auto_save_failed", error=str(exc))
 
@@ -659,10 +674,23 @@ class HermclawAgent:
         # Auto-recall: search persistent memory for relevant context
         recalled_facts = await self._auto_recall(user_message)
 
+        # Hybrid RAG: retrieve relevant skills, workspace code, and past solutions
+        rag_context_block = ""
+        if self.rag_engine is not None:
+            try:
+                rag_results = await self.rag_engine.query(user_message, limit=3)
+                if rag_results:
+                    rag_context_block = self.rag_engine.format_context_block(rag_results)
+                    logger.info("agent.rag_retrieved", count=len(rag_results))
+            except Exception as exc:
+                logger.debug("agent.rag_query_failed", error=str(exc))
+
         system_prompt = self.identity_files.assemble_system_prompt(
             recent_summary=recent_summary,
             skills_compact=self.skill_registry.compact_listing()
         )
+        if rag_context_block:
+            system_prompt = f"{system_prompt}\n\n{rag_context_block}"
 
         # Budgeted context construction or fallback to raw recalled facts injection
         if self.context_manager is not None:

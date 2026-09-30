@@ -1142,10 +1142,12 @@ class DashboardService:
             skill = registry.get(name)
             if not skill:
                 continue
+            crystallized = bool(skill.metadata.get("crystallized", False)) if hasattr(skill, "metadata") and skill.metadata else False
             skills.append({
                 "name": skill.name,
                 "description": skill.description,
                 "auto_generated": getattr(skill, "auto_generated", False),
+                "crystallized": crystallized,
                 "path": str(skill.path),
                 "body": skill.body,
             })
@@ -1842,5 +1844,75 @@ class DashboardService:
             "recovery_rate_pct": 100.0,
             "recent_events": [],
         }
+
+    def get_crystallize_stats(self) -> dict[str, Any]:
+        """Return operational stats for Dynamic Skill Crystallization & RAG."""
+        skills = self.get_skills()
+        crystallized_skills = [s for s in skills if s.get("crystallized")]
+        rag_stats = {}
+        if self._runtime and hasattr(self._runtime, "rag_engine") and self._runtime.rag_engine:
+            rag_stats = self._runtime.rag_engine.get_stats()
+        else:
+            paths = self.pm.ensure_profile(self.profile)
+            from hermclaw.brain.rag_engine import HybridRAGEngine
+            rag_db_path = paths.state_db.parent / "rag_index.db"
+            if rag_db_path.exists():
+                tmp_rag = HybridRAGEngine(rag_db_path)
+                rag_stats = tmp_rag.get_stats()
+                tmp_rag.close()
+        return {
+            "total_skills": len(skills),
+            "crystallized_skills_count": len(crystallized_skills),
+            "crystallized_skills": [s["name"] for s in crystallized_skills],
+            "rag": rag_stats,
+        }
+
+    async def crystallize_skill(
+        self,
+        name: str,
+        description: str,
+        steps: list[str],
+        commands: Optional[list[str]] = None,
+        tips: Optional[list[str]] = None,
+        tags: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """Crystallize a new skill from dashboard request."""
+        paths = self.pm.ensure_profile(self.profile)
+        crystallizer = getattr(self._runtime, "crystallizer", None)
+        if not crystallizer:
+            from hermclaw.brain.crystallizer import SkillCrystallizer
+            from hermclaw.brain.rag_engine import HybridRAGEngine
+            rag_db_path = paths.state_db.parent / "rag_index.db"
+            rag_engine = HybridRAGEngine(rag_db_path)
+            crystallizer = SkillCrystallizer(paths.skills_dir, rag_engine=rag_engine)
+        res = await crystallizer.crystallize(
+            name=name,
+            description=description,
+            steps=steps,
+            commands_or_code=commands or [],
+            tips=tips or [],
+            tags=tags or [],
+        )
+        return res.to_dict()
+
+    async def query_rag(
+        self,
+        query: str,
+        sources: Optional[list[str]] = None,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Query Hybrid RAG engine."""
+        rag_engine = getattr(self._runtime, "rag_engine", None)
+        if not rag_engine:
+            paths = self.pm.ensure_profile(self.profile)
+            from hermclaw.brain.rag_engine import HybridRAGEngine
+            rag_db_path = paths.state_db.parent / "rag_index.db"
+            rag_engine = HybridRAGEngine(rag_db_path)
+            res = await rag_engine.query(query=query, sources=sources, limit=limit)
+            rag_engine.close()
+            return [r.to_dict() for r in res]
+        res = await rag_engine.query(query=query, sources=sources, limit=limit)
+        return [r.to_dict() for r in res]
+
 
 

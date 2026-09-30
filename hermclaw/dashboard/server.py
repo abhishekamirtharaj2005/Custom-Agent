@@ -490,6 +490,39 @@ def create_dashboard_app(
     async def get_self_healing_stats() -> dict[str, Any]:
         return svc.get_self_healing_stats()
 
+    @app.get("/api/skills/crystallize/stats")
+    async def get_crystallize_stats() -> dict[str, Any]:
+        return svc.get_crystallize_stats()
+
+    @app.post("/api/skills/crystallize")
+    async def post_crystallize_skill(payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name", "")).strip()
+        description = str(payload.get("description", "")).strip()
+        steps = payload.get("steps") or []
+        commands = payload.get("commands") or []
+        tips = payload.get("tips") or []
+        tags = payload.get("tags") or []
+        if not name or not description:
+            raise HTTPException(status_code=400, detail="Fields 'name' and 'description' are required.")
+        return await svc.crystallize_skill(
+            name=name,
+            description=description,
+            steps=steps,
+            commands=commands,
+            tips=tips,
+            tags=tags,
+        )
+
+    @app.post("/api/rag/query")
+    async def post_rag_query(payload: dict[str, Any]) -> dict[str, Any]:
+        query = str(payload.get("query", "")).strip()
+        if not query:
+            raise HTTPException(status_code=400, detail="Field 'query' is required.")
+        sources = payload.get("sources")
+        limit = int(payload.get("limit") or 5)
+        results = await svc.query_rag(query=query, sources=sources, limit=limit)
+        return {"query": query, "results": results, "count": len(results)}
+
     # ------------------------------------------------------------------
     # Frontend SPA Serving
     # ------------------------------------------------------------------

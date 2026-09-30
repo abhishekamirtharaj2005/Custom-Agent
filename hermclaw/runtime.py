@@ -77,12 +77,16 @@ class AgentRuntime:
     mcp_manager: Optional[McpClientManager] = None
     vector_memory: Optional[VectorMemory] = None
     context_manager: Optional[ContextManager] = None
+    rag_engine: Optional[Any] = None
+    crystallizer: Optional[Any] = None
 
     async def aclose(self) -> None:
         if self.mcp_manager is not None:
             await self.mcp_manager.close()
         if self.vector_memory is not None:
             self.vector_memory.close()
+        if self.rag_engine is not None:
+            self.rag_engine.close()
         if self.context_manager is not None:
             self.context_manager.close()
         self.memory_store.close()
@@ -153,6 +157,18 @@ async def build_agent_runtime(
     vector_db_path = paths.state_db.parent / "vector_memory.db"
     vector_memory = VectorMemory(vector_db_path, chat_model_name=config.brain.model.model_name)
     dispatcher.register(MemoryManageTool(vector_memory))
+
+    # Hybrid RAG & Dynamic Skill Crystallization
+    from hermclaw.brain.rag_engine import HybridRAGEngine
+    from hermclaw.brain.crystallizer import SkillCrystallizer
+    from hermclaw.tools.skill_crystallize import SkillCrystallizeTool
+    from hermclaw.tools.rag_search import RAGSearchTool
+
+    rag_db_path = paths.state_db.parent / "rag_index.db"
+    rag_engine = HybridRAGEngine(rag_db_path, vector_memory=vector_memory)
+    crystallizer = SkillCrystallizer(paths.skills_dir, skill_registry=skill_registry, rag_engine=rag_engine)
+    dispatcher.register(SkillCrystallizeTool(crystallizer))
+    dispatcher.register(RAGSearchTool(rag_engine))
 
     # Goals system
     dispatcher.register(GoalsTool())
@@ -287,6 +303,7 @@ async def build_agent_runtime(
         skill_registry=skill_registry, tool_dispatcher=dispatcher, transport=transport,
         model_config=config.brain.model, fallbacks=fallbacks, compressor=compressor,
         vector_memory=vector_memory, context_manager=context_manager,
+        rag_engine=rag_engine, crystallizer=crystallizer,
     )
     # Wire skill growth & reflection into the agent loop so it can auto-generate
     # skills from repeated procedures without requiring the CLI `hermclaw reflect`.
@@ -298,6 +315,7 @@ async def build_agent_runtime(
         skill_registry=skill_registry, skill_growth_engine=skill_growth_engine,
         tool_dispatcher=dispatcher, agent=agent, mcp_manager=mcp_manager,
         vector_memory=vector_memory, context_manager=context_manager,
+        rag_engine=rag_engine, crystallizer=crystallizer,
     )
 
 

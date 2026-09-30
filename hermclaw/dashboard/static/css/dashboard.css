@@ -1296,6 +1296,23 @@ body {
   color: var(--text-muted);
 }
 
+.badge-cryst {
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 0.2rem 0.5rem;
+  border-radius: var(--radius-full);
+  background: rgba(168, 85, 247, 0.18);
+  color: #c084fc;
+  border: 1px solid rgba(168, 85, 247, 0.4);
+}
+
+.skill-card.skill-card-cryst {
+  border-color: rgba(168, 85, 247, 0.35);
+  box-shadow: 0 4px 20px rgba(168, 85, 247, 0.08);
+}
+
 .skill-desc {
   font-size: 0.82rem;
   color: var(--text-muted);
