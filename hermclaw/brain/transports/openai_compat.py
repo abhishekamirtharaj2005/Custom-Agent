@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import uuid
 from typing import Any, AsyncIterator, Callable, Optional
 
 import httpx
@@ -126,6 +127,19 @@ class ChatCompletionsTransport(ProviderTransport):
         stop_reason = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}.get(
             finish_reason, finish_reason
         )
+
+        # Fallback: some models output function calls as raw JSON in message content
+        if not tool_calls and text.strip().startswith("{"):
+            try:
+                raw_json = json.loads(text.strip())
+                if isinstance(raw_json, dict) and "name" in raw_json and ("parameters" in raw_json or "arguments" in raw_json):
+                    fn_name = raw_json["name"]
+                    fn_args = raw_json.get("parameters") or raw_json.get("arguments") or {}
+                    tool_calls.append(ToolCallRequest(id=f"call-{uuid.uuid4().hex[:8]}", name=fn_name, arguments=fn_args))
+                    stop_reason = "tool_use"
+                    text = ""
+            except Exception:
+                pass
         usage_raw = data.get("usage") or {}
         usage = Usage(
             input_tokens=usage_raw.get("prompt_tokens", 0),
@@ -203,6 +217,18 @@ class ChatCompletionsTransport(ProviderTransport):
             finish_reason, finish_reason
         )
 
+        if not tool_calls and full_text.strip().startswith("{"):
+            try:
+                raw_json = json.loads(full_text.strip())
+                if isinstance(raw_json, dict) and "name" in raw_json and ("parameters" in raw_json or "arguments" in raw_json):
+                    fn_name = raw_json["name"]
+                    fn_args = raw_json.get("parameters") or raw_json.get("arguments") or {}
+                    tool_calls.append(ToolCallRequest(id=f"call-{uuid.uuid4().hex[:8]}", name=fn_name, arguments=fn_args))
+                    stop_reason = "tool_use"
+                    full_text = ""
+            except Exception:
+                pass
+
         # Usage is usually in the final chunk or not available during streaming
         usage = Usage()
 
@@ -244,11 +270,22 @@ class ChatCompletionsTransport(ProviderTransport):
         url = f"{self.api_base}/chat/completions"
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
+            is_rate_or_capacity_limit = False
             try:
                 if stream:
                     async with self._client.stream("POST", url, json=payload) as resp:
-                        if resp.status_code in _RETRYABLE_STATUS and attempt < self.max_retries:
-                            last_exc = TransportError(f"HTTP {resp.status_code}")
+                        if resp.status_code in _RETRYABLE_STATUS:
+                            is_rate_or_capacity_limit = resp.status_code in (429, 503)
+                            body_bytes = await resp.aread()
+                            body_snippet = body_bytes.decode(errors="replace")[:300]
+                            if attempt < self.max_retries:
+                                last_exc = TransportError(f"HTTP {resp.status_code}: {body_snippet}")
+                            else:
+                                if resp.status_code == 503:
+                                    raise TransportError(
+                                        f"Remote provider worker limit reached for '{self.model_name}' (HTTP 503: {body_snippet}). The server is temporarily busy. Please retry in a moment or switch to 'meta/llama-3.2-11b-vision-instruct'."
+                                    )
+                                raise TransportError(f"HTTP {resp.status_code} from {url}: {body_snippet}")
                         elif resp.status_code >= 400:
                             body = await resp.aread()
                             raise TransportError(f"HTTP {resp.status_code} from {url}: {body.decode()[:300]}")
@@ -256,23 +293,39 @@ class ChatCompletionsTransport(ProviderTransport):
                             return await self._stream_response(resp)
                 else:
                     resp = await self._client.post(url, json=payload)
-                    if resp.status_code in _RETRYABLE_STATUS and attempt < self.max_retries:
-                        last_exc = TransportError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                    if resp.status_code in _RETRYABLE_STATUS:
+                        is_rate_or_capacity_limit = resp.status_code in (429, 503)
+                        body_snippet = resp.text[:300]
+                        if attempt < self.max_retries:
+                            last_exc = TransportError(f"HTTP {resp.status_code}: {body_snippet}")
+                        else:
+                            if resp.status_code == 503:
+                                raise TransportError(
+                                    f"Remote provider worker limit reached for '{self.model_name}' (HTTP 503: {body_snippet}). The server is temporarily busy. Please retry in a moment or switch to 'meta/llama-3.2-11b-vision-instruct'."
+                                )
+                            raise TransportError(f"HTTP {resp.status_code} from {url}: {body_snippet}")
                     elif resp.status_code >= 400:
                         raise TransportError(f"HTTP {resp.status_code} from {url}: {resp.text[:300]}")
                     else:
                         return self._parse_response(resp.json())
             except httpx.TimeoutException as exc:
                 last_exc = exc
-                if attempt >= self.max_retries:
+                # For long read timeouts (>=30s), do not retry repeatedly:
+                # each retry wastes 60s and locks up the agent turn for 4+ minutes.
+                max_timeout_attempts = 1 if self.timeout_s < 30.0 else 0
+                if attempt >= max_timeout_attempts:
                     raise TransportError(
-                        f"Request to {url} timed out after {round(self.timeout_s)}s. The model '{self.model_name}' on {self.api_base} may be experiencing extreme server load, queueing delays, or cold-start latency. Please try another model or retry."
+                        f"Request to {url} timed out after {round(self.timeout_s)}s. The model '{self.model_name}' on {self.api_base} is unresponsive or experiencing extreme queueing delays. Please switch to a fast model like 'meta/llama-3.2-11b-vision-instruct' or 'openai/gpt-oss-20b'."
                     ) from exc
             except httpx.TransportError as exc:
                 last_exc = exc
                 if attempt >= self.max_retries:
                     raise TransportError(f"Connection error to {url}: {exc}") from exc
-            backoff = min(2**attempt, 20) + random.uniform(0, 0.5)
+
+            if is_rate_or_capacity_limit:
+                backoff = 2.0 * (attempt + 1) + random.uniform(0.3, 1.0)
+            else:
+                backoff = min(2**attempt, 20) + random.uniform(0, 0.5)
             logger.warning("transport.retrying", provider="openai_compat", attempt=attempt, backoff_s=round(backoff, 2))
             await asyncio.sleep(backoff)
         raise TransportError(f"Request to {url} failed after retries: {last_exc}")

@@ -130,12 +130,12 @@ CLOUD_PROVIDERS: list[dict[str, Any]] = [
         "alt_env_var": "NVAPI_KEY",
         "placeholder": "nvapi-...",
         "models": [
+            {"id": "meta/llama-3.2-11b-vision-instruct", "name": "Llama 3.2 11B Vision Instruct (Ultra-Fast 0.5s • Recommended)", "context": "128k"},
+            {"id": "openai/gpt-oss-20b", "name": "GPT-OSS 20B (High Speed 1.2s • Recommended)", "context": "128k"},
             {"id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "name": "Nemotron 3 Nano Omni 30B (Fast Reasoning)", "context": "128k"},
-            {"id": "meta/llama-3.2-11b-vision-instruct", "name": "Llama 3.2 11B Vision Instruct (Ultra-Fast)", "context": "128k"},
-            {"id": "openai/gpt-oss-20b", "name": "GPT-OSS 20B (High Speed)", "context": "128k"},
             {"id": "meta/llama-3.2-90b-vision-instruct", "name": "Llama 3.2 90B Vision Instruct", "context": "128k"},
-            {"id": "z-ai/glm-5.3", "name": "GLM-5.3 MoE 753B (High Latency/Queue)", "context": "128k"},
-            {"id": "z-ai/glm-5.3-flash", "name": "GLM-5.3 Flash 320B", "context": "128k"},
+            {"id": "z-ai/glm-5.3-flash", "name": "GLM-5.3 Flash 320B (NIM Queue Overloaded / High Latency)", "context": "128k"},
+            {"id": "z-ai/glm-5.3", "name": "GLM-5.3 MoE 753B (NIM Queue Overloaded / High Latency)", "context": "128k"},
         ],
     },
 ]

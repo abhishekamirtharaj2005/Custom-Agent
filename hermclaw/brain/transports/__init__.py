@@ -47,7 +47,7 @@ def build_transport(model_config) -> ProviderTransport:  # ModelConfig, kept unt
             api_base=api_base,
             max_tokens=16384,  # gemma4 uses internal reasoning tokens; 4096 is too small
             timeout_s=60.0 if is_cloud else 300.0,
-            max_retries=1 if is_cloud else 2,
+            max_retries=3 if is_cloud else 2,
         )
 
     if provider == "bedrock":
