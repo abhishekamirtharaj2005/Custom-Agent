@@ -52,16 +52,31 @@ _UNITS = {"s": 1, "sec": 1, "second": 1, "seconds": 1,
 
 
 def _parse_duration(s: str) -> Optional[float]:
-    """Parse a duration string like '30m', '2h', '1 minute' into seconds."""
+    """Parse a duration string like '30m', '2h', '1 minute', 'every 1 min', or 'in 15m' into seconds."""
+    if not s or not isinstance(s, str):
+        return None
     s = s.strip()
     # Try direct number (assume seconds)
     try:
         return float(s)
     except ValueError:
         pass
-    m = _DUR_RE.match(s)
+
+    # Strip conversational prefixes: e.g. "every 1 min", "in 5 minutes", "each 30s"
+    s_cleaned = re.sub(r"^(?:every|in|each|after|for)\s+", "", s, flags=re.I).strip()
+    m = _DUR_RE.match(s_cleaned)
     if m:
         return int(m.group(1)) * _UNITS[m.group(2).lower()]
+
+    # Fallback: scan for embedded duration token e.g. "remind me in 10 minutes"
+    m_search = re.search(
+        r"\b(\d+)\s*(s|sec|second|seconds|m|min|minute|minutes|h|hr|hour|hours|d|day|days)\b",
+        s,
+        re.I,
+    )
+    if m_search:
+        return int(m_search.group(1)) * _UNITS[m_search.group(2).lower()]
+
     return None
 
 
@@ -226,15 +241,29 @@ def _get_db() -> ScheduleDB:
 class SchedulerTool(ToolABC):
     """Schedule recurring and one-shot tasks with actual timers."""
 
+    def __init__(self, db: Optional[ScheduleDB] = None) -> None:
+        self._db = db
+
+    def _get_active_db(self) -> ScheduleDB:
+        if self._db is not None:
+            return self._db
+        return _get_db()
+
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="scheduler",
             description=(
-                "Schedule tasks to run at specific times or intervals. "
-                "Actions: create (new schedule), list (active schedules), cancel, pause, resume. "
-                "Types: 'once' (run once after delay), 'interval' (run every N minutes/hours). "
-                "Examples: '30m' delay, '2h' interval, '1m' for 1 minute. "
-                "When the timer fires, a desktop notification is shown."
+                "Schedule tasks and reminders to run at specific times or recurring intervals. "
+                "Actions:\n"
+                "- 'create': create a new scheduled reminder (requires 'schedule' and 'prompt')\n"
+                "- 'list': list all active and paused schedules\n"
+                "- 'cancel': cancel a scheduled task by 'task_id'\n"
+                "- 'pause': pause a task by 'task_id'\n"
+                "- 'resume': resume a paused task by 'task_id'\n"
+                "Examples:\n"
+                "- One-time reminder: {\"action\": \"create\", \"task_type\": \"once\", \"schedule\": \"10m\", \"prompt\": \"Submit report\"}\n"
+                "- Recurring interval: {\"action\": \"create\", \"task_type\": \"interval\", \"schedule\": \"1m\", \"prompt\": \"Drink water\"}\n"
+                "When the timer fires, a desktop notification is displayed."
             ),
             parameters={
                 "type": "object",
@@ -242,52 +271,155 @@ class SchedulerTool(ToolABC):
                     "action": {
                         "type": "string",
                         "enum": ["create", "list", "cancel", "pause", "resume"],
-                    },
-                    "name": {"type": "string", "description": "Human-readable name for the schedule."},
-                    "task_type": {
-                        "type": "string",
-                        "enum": ["once", "interval"],
-                        "description": "Schedule type.",
+                        "description": "Action to perform. For 'create', you MUST ALSO provide 'schedule' and 'prompt'.",
                     },
                     "schedule": {
                         "type": "string",
-                        "description": "Timing: '30s', '1m', '2h', '1d' for delay/interval.",
+                        "description": "Timing required for 'create': duration or interval string like '30s', '1m', '15m', '2h', '1d'.",
                     },
                     "prompt": {
                         "type": "string",
-                        "description": "The reminder message to show when the timer fires.",
+                        "description": "Reminder text or message required for 'create': shown when timer fires.",
                     },
-                    "task_id": {"type": "string", "description": "Task ID for cancel/pause/resume."},
-                    "max_runs": {"type": "integer", "description": "Max runs for interval (optional)."},
+                    "task_type": {
+                        "type": "string",
+                        "enum": ["once", "interval"],
+                        "description": "Schedule type: 'once' for a one-time reminder or 'interval' for recurring repeats.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Optional human-readable title for the task (e.g. 'Water reminder').",
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "Task ID required for 'cancel', 'pause', and 'resume'.",
+                    },
+                    "max_runs": {
+                        "type": "integer",
+                        "description": "Optional maximum number of times to run for interval tasks.",
+                    },
                 },
                 "required": ["action"],
             },
         )
 
+    def _extract_create_args(self, args: dict[str, Any]) -> tuple[str, str, str, str, Optional[int]]:
+        """Extract and normalize arguments for 'create' action with generous aliasing and fallback inference.
+
+        Returns: (name, task_type, schedule, prompt, max_runs)
+        """
+        raw_name = str(args.get("name") or args.get("title") or args.get("summary") or "").strip()
+        raw_task_type = str(args.get("task_type") or args.get("type") or "").strip().lower()
+        raw_schedule = str(
+            args.get("schedule")
+            or args.get("interval")
+            or args.get("delay")
+            or args.get("time")
+            or args.get("duration")
+            or args.get("frequency")
+            or args.get("every")
+            or args.get("when")
+            or ""
+        ).strip()
+        raw_prompt = str(
+            args.get("prompt")
+            or args.get("message")
+            or args.get("reminder")
+            or args.get("text")
+            or args.get("task")
+            or args.get("content")
+            or args.get("instruction")
+            or args.get("description")
+            or ""
+        ).strip()
+        max_runs = args.get("max_runs")
+
+        # 1. Fallback duration extraction from name, prompt, or other arguments if schedule is missing
+        schedule = raw_schedule
+        if not schedule:
+            candidates = [raw_name, raw_prompt] + [
+                str(v) for k, v in args.items()
+                if k not in ("action", "max_runs") and isinstance(v, (str, int))
+            ]
+            for cand in candidates:
+                if cand:
+                    m = re.search(
+                        r"\b(?:every|in|each|after)?\s*(\d+)\s*(s|sec|second|seconds|m|min|minute|minutes|h|hr|hour|hours|d|day|days)\b",
+                        cand,
+                        re.I,
+                    )
+                    if m:
+                        schedule = m.group(0).strip()
+                        break
+
+        # 2. Infer task_type if not explicitly 'once' or 'interval'
+        task_type = raw_task_type
+        if task_type not in ("once", "interval"):
+            combined_text = f"{raw_task_type} {raw_schedule} {raw_name} {raw_prompt} {schedule}".lower()
+            if any(w in combined_text for w in ["every", "interval", "repeat", "recurring", "each"]):
+                task_type = "interval"
+            else:
+                task_type = "once"
+
+        # 3. Fallback prompt from name if prompt is missing
+        prompt = raw_prompt
+        if not prompt and raw_name and raw_name.lower() not in ("unnamed task", "task", "reminder"):
+            prompt = raw_name
+
+        # 4. Fallback name from prompt
+        name = raw_name
+        if not name:
+            if prompt:
+                name = prompt[:30] + ("..." if len(prompt) > 30 else "")
+            else:
+                name = "Hermclaw Reminder"
+
+        return name, task_type, schedule, prompt, max_runs
+
     async def execute(self, args: dict[str, Any]) -> ToolResult:
-        action = args.get("action", "")
-        db = _get_db()
+        raw_action = str(args.get("action", "")).strip().lower()
+        # Aliases for create
+        if raw_action in ("add", "new", "schedule", "remind", "set"):
+            action = "create"
+        else:
+            action = raw_action
+
+        db = self._get_active_db()
 
         try:
             if action == "create":
-                name = args.get("name", "Unnamed task")
-                task_type = args.get("task_type", "once")
-                schedule = args.get("schedule", "")
-                prompt = args.get("prompt", "")
+                name, task_type, schedule, prompt, max_runs = self._extract_create_args(args)
 
+                # Validate required fields with explicit guidance
+                missing = []
                 if not schedule:
-                    return ToolResult(ok=False, output="", error="'schedule' is required.")
+                    missing.append("'schedule' (e.g. '1m', '30s', '2h')")
                 if not prompt:
-                    return ToolResult(ok=False, output="", error="'prompt' is required.")
+                    missing.append("'prompt' (e.g. 'Drink water', 'Check inbox')")
 
-                delay_secs = _parse_duration(schedule)
-                if delay_secs is None:
+                if missing:
                     return ToolResult(
-                        ok=False, output="",
-                        error=f"Cannot parse duration: '{schedule}'. Use formats like '30s', '5m', '2h', '1d'."
+                        ok=False,
+                        output="",
+                        error=(
+                            f"Missing required parameter(s) for action='create': {', '.join(missing)}.\n"
+                            "To schedule a reminder or task, you MUST supply both 'schedule' and 'prompt'.\n"
+                            "Example call:\n"
+                            '{"action": "create", "task_type": "interval", "schedule": "1m", "prompt": "Drink water", "name": "Water reminder"}'
+                        ),
                     )
 
-                max_runs = args.get("max_runs")
+                delay_secs = _parse_duration(schedule)
+                if delay_secs is None or delay_secs <= 0:
+                    return ToolResult(
+                        ok=False,
+                        output="",
+                        error=(
+                            f"Cannot parse duration: '{schedule}'. Use formats like '30s', '1m', '5m', '2h', '1d'.\n"
+                            "Example: '1m' for 1 minute, '30s' for 30 seconds."
+                        ),
+                    )
+
                 if task_type == "once":
                     max_runs = 1
 
@@ -299,9 +431,12 @@ class SchedulerTool(ToolABC):
 
                 return ToolResult(
                     ok=True,
-                    output=f"Timer [{tid}] '{name}' set for {schedule} ({delay_secs:.0f}s)\n"
-                           f"Reminder: {prompt}\n"
-                           f"A desktop notification will pop up when it fires.",
+                    output=(
+                        f"Timer [{tid}] '{name}' set for {schedule} ({delay_secs:.0f}s)\n"
+                        f"Type: {task_type}\n"
+                        f"Reminder: {prompt}\n"
+                        f"A desktop notification will pop up when it fires."
+                    ),
                 )
 
             elif action == "list":
@@ -326,19 +461,23 @@ class SchedulerTool(ToolABC):
                 return ToolResult(ok=True, output="\n".join(lines))
 
             elif action == "cancel":
-                tid = args.get("task_id", "")
+                tid = str(args.get("task_id") or args.get("id") or args.get("tid") or "").strip()
                 if not tid:
-                    return ToolResult(ok=False, output="", error="'task_id' required.")
+                    return ToolResult(ok=False, output="", error="'task_id' required for cancel. Run action='list' to see active task IDs.")
                 ok = db.cancel(tid)
                 return ToolResult(ok=ok, output=f"Cancelled: {tid}" if ok else "", error="Task not found or not active." if not ok else None)
 
             elif action == "pause":
-                tid = args.get("task_id", "")
+                tid = str(args.get("task_id") or args.get("id") or args.get("tid") or "").strip()
+                if not tid:
+                    return ToolResult(ok=False, output="", error="'task_id' required for pause. Run action='list' to see active task IDs.")
                 ok = db.pause(tid)
                 return ToolResult(ok=ok, output=f"Paused: {tid}" if ok else "", error="Task not found or not active." if not ok else None)
 
             elif action == "resume":
-                tid = args.get("task_id", "")
+                tid = str(args.get("task_id") or args.get("id") or args.get("tid") or "").strip()
+                if not tid:
+                    return ToolResult(ok=False, output="", error="'task_id' required for resume. Run action='list' to see active task IDs.")
                 ok = db.resume(tid)
                 if ok:
                     task = db.get(tid)
@@ -350,7 +489,11 @@ class SchedulerTool(ToolABC):
                 return ToolResult(ok=ok, output=f"Resumed: {tid}" if ok else "", error="Task not found or not paused." if not ok else None)
 
             else:
-                return ToolResult(ok=False, output="", error=f"Unknown action: {action}")
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    error=f"Unknown action: '{action}'. Supported actions: 'create', 'list', 'cancel', 'pause', 'resume'.",
+                )
 
         except Exception as exc:
             return ToolResult(ok=False, output="", error=f"Scheduler error: {exc}")

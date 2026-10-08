@@ -250,6 +250,29 @@ class SelfHealingEngine:
                 f"• Recommended Next Action: Ensure all string values are properly escaped and valid JSON format is supplied."
             )
 
+        # Rule 8: Scheduler Missing Parameters or Formatting Errors
+        if tool_name == "scheduler" and any(
+            p in lower_err
+            for p in [
+                "'schedule' is required",
+                "'prompt' is required",
+                "missing required parameter",
+                "cannot parse duration",
+                "missing 'schedule'",
+            ]
+        ):
+            return (
+                "• Root Cause: The scheduler tool was invoked with missing timing ('schedule') or message ('prompt') arguments for action='create'.\n"
+                "• Recommended Next Action: Call 'scheduler' with full parameters:\n"
+                "  {\n"
+                "    \"action\": \"create\",\n"
+                "    \"task_type\": \"interval\",  // or \"once\" for single reminder\n"
+                "    \"schedule\": \"1m\",          // e.g. \"30s\", \"1m\", \"15m\", \"2h\"\n"
+                "    \"prompt\": \"Reminder text to display\",\n"
+                "    \"name\": \"Task description\"\n"
+                "  }"
+            )
+
         return None
 
     def _record_event(self, tool_name: str, event_type: str, detail: str) -> None:

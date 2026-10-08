@@ -179,3 +179,40 @@ async def test_unlimited_tool_iterations_per_turn(wired_profile) -> None:
     assert len(result.tool_calls_made) == 15
 
 
+async def test_identical_tool_loop_interception_and_halt(wired_profile) -> None:
+    from hermclaw.tools.shell import ShellTool
+    wired_profile["tool_dispatcher"].register(ShellTool(backend="local"))
+
+    # Produce 5 identical tool calls with exact same arguments
+    responses = [
+        tool_call_response("shell", {"command": "echo loop_test"})
+        for _ in range(5)
+    ]
+
+    transport = FakeTransport(responses=responses)
+    agent = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=wired_profile["tool_dispatcher"],
+        transport=transport,
+        model_config=ModelConfig(model_name="fake"),
+    )
+
+    session_id = wired_profile["memory_store"].create_session(channel="cli", model="fake")
+    result = await agent.run_turn(session_id, "Test loop breaker")
+
+    # Should halt after attempt 4 (count >= 3)
+    assert result.stop_reason == "loop_detected"
+    assert "Halting: The model executed the identical tool `shell`" in result.text
+    assert "4 times in a row" in result.text
+
+    # Verify steering feedback was injected on attempt 2
+    # In transport.calls[1], the tool result contains the loop warning
+    messages_after_repeat = transport.calls[1]["messages"]
+    tool_msgs = [m for m in messages_after_repeat if m.get("role") == "user" and isinstance(m.get("content"), list)]
+    assert any("[CRITICAL LOOP DETECTED - Attempt 2]" in str(block.get("content", "")) for tm in tool_msgs for block in tm["content"])
+
+
+

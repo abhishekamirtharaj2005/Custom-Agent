@@ -49,9 +49,11 @@ def tool_use_block(tc: ToolCallRequest) -> dict[str, Any]:
     return block
 
 
-def tool_result_block(tool_use_id: str, result: ToolResult) -> dict[str, Any]:
+def tool_result_block(tool_use_id: str, result: ToolResult, extra_note: str = "") -> dict[str, Any]:
     content = result.output if result.ok else (result.error or "Tool execution failed")
     content = str(content)
+    if extra_note:
+        content = f"{content}\n\n{extra_note}"
     # Truncate large tool outputs to prevent overwhelming small models.
     # gemma4:26b spends reasoning tokens proportional to context size;
     # 50K char PDF outputs cause max_tokens exhaustion.
@@ -858,16 +860,28 @@ class HermclawAgent:
                 break
 
             if response.tool_calls:
-                # Detect runaway identical tool loops (e.g. calling exact same tool 8+ times without making progress)
+                # Detect runaway identical tool loops (e.g. calling exact same tool with identical args)
                 call_sig = tuple((tc.name, json.dumps(tc.arguments, sort_keys=True)) for tc in response.tool_calls)
+                loop_steering_note = ""
                 if call_sig and call_sig == last_signature:
                     consecutive_identical_calls += 1
-                    if consecutive_identical_calls >= 8:
-                        logger.warning("agent.stuck_in_identical_tool_loop", count=consecutive_identical_calls, tool=call_sig[0][0])
-                        final_text = f"Halting: The model executed the identical tool `{call_sig[0][0]}` 8 times in a row without progress."
+                    if consecutive_identical_calls >= 3:
+                        logger.warning("agent.stuck_in_identical_tool_loop", count=consecutive_identical_calls + 1, tool=call_sig[0][0])
+                        final_text = (
+                            f"Halting: The model executed the identical tool `{call_sig[0][0]}` "
+                            f"{consecutive_identical_calls + 1} times in a row without making progress or modifying arguments."
+                        )
                         final_stop = "loop_detected"
                         await self.memory_store.a_add_message(session_id, "assistant", final_text)
                         break
+                    else:
+                        logger.warning("agent.identical_tool_call_detected", count=consecutive_identical_calls + 1, tool=call_sig[0][0])
+                        loop_steering_note = (
+                            f"[CRITICAL LOOP DETECTED - Attempt {consecutive_identical_calls + 1}]:\n"
+                            f"You have invoked `{call_sig[0][0]}` with identical arguments {consecutive_identical_calls + 1} times in a row.\n"
+                            "DO NOT repeat this identical call again. You MUST modify your arguments, use a different tool, "
+                            "or explain the situation directly to the user."
+                        )
                 else:
                     consecutive_identical_calls = 0
                     last_signature = call_sig
@@ -893,7 +907,7 @@ class HermclawAgent:
                         for tc, pr in zip(response.tool_calls, par_result.results):
                             result = pr["result"]
                             tool_records.append(ToolCallRecord(name=tc.name, arguments=tc.arguments, result=result))
-                            result_blocks.append(tool_result_block(tc.id, result))
+                            result_blocks.append(tool_result_block(tc.id, result, extra_note=loop_steering_note))
                             self._audit_tool_call(session_id, tc.name, result)
                             if self.context_manager:
                                 await self._record_tool_event(session_id, tc, result)
@@ -905,7 +919,7 @@ class HermclawAgent:
                         for tc in response.tool_calls:
                             result = await self.tool_dispatcher.dispatch(tc.name, tc.arguments)
                             tool_records.append(ToolCallRecord(name=tc.name, arguments=tc.arguments, result=result))
-                            result_blocks.append(tool_result_block(tc.id, result))
+                            result_blocks.append(tool_result_block(tc.id, result, extra_note=loop_steering_note))
                             self._audit_tool_call(session_id, tc.name, result)
                             if self.context_manager:
                                 await self._record_tool_event(session_id, tc, result)
@@ -913,7 +927,7 @@ class HermclawAgent:
                     for tc in response.tool_calls:
                         result = await self.tool_dispatcher.dispatch(tc.name, tc.arguments)
                         tool_records.append(ToolCallRecord(name=tc.name, arguments=tc.arguments, result=result))
-                        result_blocks.append(tool_result_block(tc.id, result))
+                        result_blocks.append(tool_result_block(tc.id, result, extra_note=loop_steering_note))
                         self._audit_tool_call(session_id, tc.name, result)
                         if self.context_manager:
                             await self._record_tool_event(session_id, tc, result)
