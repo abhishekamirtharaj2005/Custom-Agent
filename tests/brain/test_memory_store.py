@@ -33,6 +33,11 @@ def test_wal_mode_enabled(tmp_path: Path) -> None:
 
 def test_state_db_permissions_are_owner_only(tmp_path: Path) -> None:
     import stat
+    import sys
+
+    if sys.platform == "win32":
+        import pytest
+        pytest.skip("POSIX chmod permission bitmasks are not enforced on Windows")
 
     db_path = tmp_path / "state.db"
     MemoryStore(db_path)

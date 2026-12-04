@@ -8,6 +8,7 @@ self-correct immediately on the next iteration without halting.
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 from pathlib import Path
@@ -280,7 +281,7 @@ class SelfHealingEngine:
             "tool": tool_name,
             "type": event_type,
             "detail": detail,
-            "timestamp": os.environ.get("MOCK_TIME") or str(Path.cwd()),
+            "timestamp": os.environ.get("MOCK_TIME") or datetime.datetime.now(datetime.timezone.utc).isoformat(),
         })
         if len(self.healing_history) > 100:
             self.healing_history.pop(0)

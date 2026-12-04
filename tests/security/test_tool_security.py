@@ -77,6 +77,8 @@ def test_resolve_env_ref_reads_actual_environment(monkeypatch) -> None:
 
 def test_filesystem_scope_sets_working_directory() -> None:
     import asyncio
+    import os
+    from pathlib import Path
 
     async def run() -> None:
         gate = build_approval_gate(mode="off")
@@ -85,8 +87,10 @@ def test_filesystem_scope_sets_working_directory() -> None:
 
         scope = tempfile.mkdtemp()
         dispatcher.register(ShellTool(backend="local", filesystem_scope=scope))
-        result = await dispatcher.dispatch("shell", {"command": "pwd"})
-        assert result.output.strip() == scope
+        cmd = "(Get-Location).Path" if os.name == "nt" else "pwd"
+        result = await dispatcher.dispatch("shell", {"command": cmd})
+        assert result.ok
+        assert Path(result.output.strip()).resolve() == Path(scope).resolve()
 
     asyncio.run(run())
 

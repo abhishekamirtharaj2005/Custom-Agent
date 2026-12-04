@@ -42,6 +42,29 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 | `body.channels.web.enabled` | bool | `false` | Body / OpenClaw |
 | `body.channels.whatsapp.enabled` | bool | `false` | Body / OpenClaw (bridged via a Node/Baileys sidecar -- see ARCHITECTURE.md) |
 | `body.channels.whatsapp.sidecar_command` | string \| null | `null` (resolves to the bundled sidecar) | Hermclaw-original |
+| `body.channels.teams.enabled` | bool | `false` | Body / Messaging Extras |
+| `body.channels.teams.webhook_url_env` | string (env var name) | `"TEAMS_WEBHOOK_URL"` | Body / Messaging Extras |
+| `body.channels.signal.enabled` | bool | `false` | Body / Messaging Extras |
+| `body.channels.signal.api_url_env` | string (env var name) | `"SIGNAL_API_URL"` | Body / Messaging Extras |
+| `body.channels.signal.number_env` | string (env var name) | `"SIGNAL_NUMBER"` | Body / Messaging Extras |
+| `body.channels.matrix.enabled` | bool | `false` | Body / Messaging Extras |
+| `body.channels.matrix.homeserver_env` | string (env var name) | `"MATRIX_HOMESERVER"` | Body / Messaging Extras |
+| `body.channels.matrix.access_token_env` | string (env var name) | `"MATRIX_ACCESS_TOKEN"` | Body / Messaging Extras |
+| `body.channels.matrix.room_id_env` | string (env var name) | `"MATRIX_ROOM_ID"` | Body / Messaging Extras |
+| `body.channels.google_chat.enabled` | bool | `false` | Body / Messaging Extras |
+| `body.channels.google_chat.webhook_url_env` | string (env var name) | `"GOOGLE_CHAT_WEBHOOK"` | Body / Messaging Extras |
+| `body.channels.feishu.enabled` | bool | `false` | Body / Messaging Extras |
+| `body.channels.feishu.webhook_url_env` | string (env var name) | `"FEISHU_WEBHOOK"` | Body / Messaging Extras |
+| `body.channels.mattermost.enabled` | bool | `false` | Body / Messaging Extras |
+| `body.channels.mattermost.server_url_env` | string (env var name) | `"MATTERMOST_URL"` | Body / Messaging Extras |
+| `body.channels.mattermost.token_env` | string (env var name) | `"MATTERMOST_TOKEN"` | Body / Messaging Extras |
+| `body.channels.twilio.enabled` | bool | `false` | Body / Messaging Extras |
+| `body.channels.twilio.account_sid_env` | string (env var name) | `"TWILIO_ACCOUNT_SID"` | Body / Messaging Extras |
+| `body.channels.twilio.auth_token_env` | string (env var name) | `"TWILIO_AUTH_TOKEN"` | Body / Messaging Extras |
+| `body.channels.twilio.from_number_env` | string (env var name) | `"TWILIO_FROM_NUMBER"` | Body / Messaging Extras |
+| `body.channels.webhook.enabled` | bool | `false` | Body / Messaging Extras |
+| `body.channels.webhook.webhook_url_env` | string (env var name) | `"WEBHOOK_URL"` | Body / Messaging Extras |
+| `body.channels.webhook.secret_env` | string (env var name) | `"WEBHOOK_SECRET"` | Body / Messaging Extras |
 
 ## body.scheduler
 

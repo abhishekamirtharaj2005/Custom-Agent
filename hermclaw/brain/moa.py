@@ -53,16 +53,16 @@ async def run_mixture_of_agents(
     # Phase 1: Query all models in parallel
     async def _query_one(transport, model_cfg, idx: int) -> dict:
         t0 = time.monotonic()
+        model_label = getattr(model_cfg, "model_name", None) or getattr(model_cfg, "model", str(model_cfg))
         try:
             response = await transport.send(
                 messages=messages,
-                model=model_cfg.model,
-                system_prompt=system_prompt,
                 tools=[],
+                system=system_prompt,
             )
             return {
                 "index": idx,
-                "model": model_cfg.model,
+                "model": model_label,
                 "text": response.text,
                 "time_s": round(time.monotonic() - t0, 2),
                 "ok": True,
@@ -70,7 +70,7 @@ async def run_mixture_of_agents(
         except Exception as exc:
             return {
                 "index": idx,
-                "model": model_cfg.model,
+                "model": model_label,
                 "text": "",
                 "error": str(exc),
                 "time_s": round(time.monotonic() - t0, 2),
@@ -116,9 +116,8 @@ async def run_mixture_of_agents(
     try:
         merge_response = await transports[0].send(
             messages=merge_messages,
-            model=model_configs[0].model,
-            system_prompt="You are a response synthesizer. Combine multiple AI responses into one optimal answer.",
             tools=[],
+            system="You are a response synthesizer. Combine multiple AI responses into one optimal answer.",
         )
         merged_text = merge_response.text
     except Exception as exc:

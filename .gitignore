@@ -16,6 +16,8 @@ __pycache__/
 # Testing
 .pytest_cache/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
 .tox/
 .nox/
@@ -45,8 +47,11 @@ pip-wheel-metadata/
 *.db-shm
 *.db-journal
 
-# Hermclaw user data (runtime profile data, never commit)
+# Hermclaw user data (runtime profile data & local config backups, never commit)
 .hermclaw/
+hermclaw.yaml
+hermclaw.yaml.lkg
+hermclaw.yaml.rejected.*
 
 # Logs
 *.log
@@ -77,6 +82,7 @@ ehthumbs.db
 # Environment / secrets -- NEVER commit these
 .env
 .env.*
+!.env.example
 .env.local
 .env.production
 
@@ -98,6 +104,7 @@ HERMCLAW_COLLEGE_PROJECT_REPORT.md
 
 # Misc
 *.bak
+*.bak.*
 *.tmp
 *.temp
 

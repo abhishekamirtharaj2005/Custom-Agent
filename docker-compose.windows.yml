@@ -1,10 +1,11 @@
 # Docker Compose — Windows override
-# Adds Windows-specific volume mounts and paths
+# Ensures HERMCLAW_HOME and Ollama host access on Windows Docker Desktop
 
 services:
   hermclaw:
     volumes:
       - hermclaw_data:/home/hermclaw/.hermclaw
-      - ./hermclaw.yaml:/home/hermclaw/.hermclaw/hermclaw.yaml:ro
+      - ./hermclaw.example.yaml:/home/hermclaw/.hermclaw/hermclaw.yaml:ro
     environment:
-      - HERMCLAW_PLATFORM=windows
+      - HERMCLAW_HOME=/home/hermclaw/.hermclaw
+      - OLLAMA_API_BASE=${OLLAMA_API_BASE:-http://host.docker.internal:11434/v1}

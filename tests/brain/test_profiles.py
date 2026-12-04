@@ -114,8 +114,8 @@ async def test_concurrent_profiles_never_cross_contaminate(tmp_path: Path) -> No
     finally:
         io.open = orig_open
 
-    alice_touched = [p for p in opened_paths if "/alice/" in p]
-    workbot_touched = [p for p in opened_paths if "/work_bot/" in p]
+    alice_touched = [p for p in opened_paths if "alice" in Path(p).parts]
+    workbot_touched = [p for p in opened_paths if "work_bot" in Path(p).parts]
     assert alice_touched and workbot_touched
     assert not (set(alice_touched) & set(workbot_touched))
 

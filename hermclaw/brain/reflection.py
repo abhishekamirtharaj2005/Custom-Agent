@@ -24,7 +24,7 @@ from hermclaw.tools.base import ToolSpec
 
 logger = structlog.get_logger(__name__)
 
-MIN_OCCURRENCES_FOR_SKILL = 2
+MIN_OCCURRENCES_FOR_SKILL = 3
 
 SUBMIT_REFLECTION_TOOL = ToolSpec(
     name="submit_reflection",
@@ -151,7 +151,7 @@ _REFLECTION_JSON_SYSTEM = (
     '    - "description": string - what the procedure does\n'
     '    - "occurrences": integer - how many times it appeared\n'
     '    - "steps": array of strings - the steps involved\n'
-    "Include any procedure that appears 2+ times, even with different wording. "
+    f"Include any procedure that appears {MIN_OCCURRENCES_FOR_SKILL}+ times, even with different wording. "
     "If nothing qualifies, use empty arrays. Reply with ONLY the JSON."
 )
 

@@ -3,39 +3,35 @@
 </h1>
 
 <p align="center">
-  <strong>A unified, self-improving personal AI agent with 51+ tools, live screen vision, desktop control, and self-learning.</strong>
+  <strong>A unified, self-improving personal AI agent with 54 tools, a multi-channel gateway, Web Dashboard, live screen vision, and self-learning.</strong>
 </p>
 
 <p align="center">
-  <a href="#key-features">Features</a> •
+  <a href="#what-is-hermclaw">Overview</a> •
   <a href="#install">Install & Setup</a> •
   <a href="#quick-start">Quick Start</a> •
-  <a href="#tools">51+ Tools</a> •
-  <a href="#computer-use--screen-vision">Computer Control</a> •
-  <a href="#self-learning--second-brain">Self-Learning</a> •
+  <a href="#built-in-tools-54-registered">54 Tools</a> •
   <a href="#messaging-channels">14 Channels</a> •
-  <a href="#commands">Commands</a>
+  <a href="#commands">Commands</a> •
+  <a href="#configuration">Configuration</a>
 </p>
 
 ---
 
 ## What is HermClaw?
 
-HermClaw merges the autonomous ReAct cognitive loop of **Hermes ☤** with the robust multi-channel body and protocol gateway of **OpenClaw 🦞** into a single, production-grade personal AI agent:
+HermClaw merges the autonomous tool-calling cognitive engine of **Hermes ☤** with the multi-channel gateway and scheduler of **OpenClaw 🦞** into one local-first personal AI agent:
 
-- **Body** (from OpenClaw): Local-first gateway, 14 messaging channels, cron scheduler, smart home protocols (Hue, Sonos, Bluetooth, Home Assistant).
-- **Brain** (from Hermes): ReAct tool-calling loop, persistent SQLite & vector memory, context compression, self-reflection, auto-skill generation, and multi-agent swarm delegation.
+- **Body** (`hermclaw/body`): FastAPI gateway (`127.0.0.1:18789`), 14 channel adapters, APScheduler cron & heartbeat runner, MCP client/server, and hands-free voice loop.
+- **Brain** (`hermclaw/brain`): ReAct tool-calling loop, SQLite WAL + FTS5 persistent session store, vector memory, 5-stage Context Manager, Hybrid RAG, learning graph, reflection & auto-skill generation, self-healing error recovery, and sub-agent/swarm delegation.
+- **Dashboard** (`hermclaw/dashboard`): 10-tab FastAPI + SPA control center (`127.0.0.1:18790`) with streaming chat, skills, learning graph, memory editor, Kanban/todos/goals, tool runner, artifact preview, virtual pet, and diagnostics.
 
-### Key Principles
+### Key Capabilities
 
-- 🖥️ **Live Screen Awareness & Computer Control** — autonomous mouse navigation, keyboard input, hotkey macros, and vision-grounded UI element detection.
-- 🔓 **Full System Access** — unrestricted shell commands, file operations, background processes, and application launching with configurable risk policies.
-- 🧠 **Self-Learning & Second Brain** — automatic reflection loop, SQLite concept graph, auto-generated skills, and bi-directional Obsidian markdown vault synchronization.
-- 🛠️ **51+ Built-in Tools** — LSP code intelligence, deep web scraping (Firecrawl/Readability), media generation, audio/music synthesis, system diagnostics, and hardware control.
-- 🗣️ **Jarvis Voice Assistant** — hands-free conversational voice mode with live microphone listening, wake-word sensitivity, voice cloning, and spoken responses.
-- 🐝 **Multi-Agent Swarms** — coordinated sub-agent teams (Planner, Researcher, Coder, Reviewer, Synthesizer) tackling complex, multi-stage goals.
-- 💬 **14+ Messaging Channels** — seamlessly operate across Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Teams, Google Chat, Feishu/Lark, Mattermost, SMS, and Webhooks simultaneously.
-- 🏠 **Local-First & Multi-Provider** — runs 100% locally and free with Ollama, or connects to NVIDIA NIM, Claude, GPT-4o, Gemini 2.5, Groq, OpenRouter, and AWS Bedrock.
+- **Desktop & Browser Automation:** Live screen inspection (`screen_vision`), native mouse/keyboard macros (`computer`), application launching (`app_launcher`), and Playwright browser + Set-of-Mark visual grounding (`browser`, `browser_vision`).
+- **Self-Learning & Second Brain:** Periodic reflection (`hermclaw reflect`), concept graph (`learning_graph`), automatic skill drafting (`skill_growth`, `skill_crystallize`), Hybrid RAG (`rag_search`), and Markdown/Obsidian sync (`knowledge_vault`).
+- **54 Built-in Tools:** File/patch/git/LSP coding tools, DuckDuckGo/Exa/Tavily/Firecrawl/Readability web research, TTS/transcription/media, Kanban/todos/goals/briefings, and Home Assistant / Spotify / Hue / Sonos / Bluetooth integrations. *(Note: `openhue` without a bridge, `sonos`, and `blucli` control actions run in clearly marked `[SIMULATED]` fallback mode until real hardware bridges are configured; `music_generate` falls back to procedural local WAV synthesis if cloud keys are absent.)*
+- **Multi-Provider LLM Support:** Runs locally with Ollama or connects to Anthropic Claude, Google Gemini, OpenAI, Groq, DeepSeek, OpenRouter, NVIDIA NIM, or AWS Bedrock.
 
 ---
 
@@ -45,54 +41,11 @@ HermClaw merges the autonomous ReAct cognitive loop of **Hermes ☤** with the r
 |---|---|
 | **Python 3.11+** | `python --version` |
 | **Git** | `git --version` |
-| **Ollama** (recommended for local use) | `ollama --version` — [Install Ollama](https://ollama.com/download) |
+| **Ollama** (optional, for local models) | `ollama --version` |
 
 ---
 
 ## Install
-
-Clone the repository and run the unified interactive setup wizard:
-
-```bash
-git clone https://github.com/abhishekamirtharaj2005/Custom-Agent.git
-cd Custom-Agent
-python install.py
-```
-
-### 🧙 8-Step Interactive Setup Wizard
-
-The installer walks you through a comprehensive onboarding experience to configure your entire agent environment:
-
-1. **Identity & Personalization** — Set the agent's name, your name, and system language (16 languages supported).
-2. **Primary AI Model Provider** — Select between Ollama (local/free), OpenAI, Anthropic Claude, Google Gemini, Groq, OpenRouter, AWS Bedrock, or custom OpenAI-compatible endpoints.
-3. **Fallback & Auxiliary Models** — Configure vision models, ultra-fast reasoning fallback models, and local offline fallbacks.
-4. **Messaging Channels Setup** — Connect any of the 14 platforms (Telegram, Discord, Slack, Matrix, Google Chat, Feishu/Lark, Mattermost, Twilio SMS/WhatsApp, Signal, Teams, Webhooks) with guided token and credential entry.
-5. **Web Search & Research Keys** — Configure Tavily, Serper, SerpAPI, Brave Search, and Firecrawl API keys for deep web crawling.
-6. **Voice, Music & Media Keys** — Configure ElevenLabs TTS, Suno AI music generation, and Fal.ai / DALL-E image models.
-7. **Smart Home & Local Hardware** — Enter Philips Hue bridge IP & app keys, Sonos speaker IPs, and Home Assistant endpoints.
-8. **Security & Autonomy Mode** — Choose execution mode (Autonomous / No Guardrails vs Interactive Approval Mode for shell commands).
-
-Then it automatically:
-- ✅ Installs HermClaw and all required dependencies into your environment
-- ✅ Generates your fully-configured `~/.hermclaw/hermclaw.yaml`
-- ✅ Safely writes all API keys and tokens to `~/.hermclaw/.env`
-- ✅ Pulls your selected Ollama model (e.g. `gemma4:12b`)
-- ✅ Runs runtime diagnostics and self-tests
-
-### Re-run setup anytime
-
-```bash
-hermclaw setup
-```
-
----
-
-## Manual Install (Alternative)
-
-<details>
-<summary>Click to expand manual installation steps</summary>
-
-### Option 1: pip install editable
 
 ```bash
 git clone https://github.com/abhishekamirtharaj2005/Custom-Agent.git
@@ -103,430 +56,203 @@ python -m venv .venv
 pip install -e .
 ```
 
-### Option 2: Full installation with all extras
+Optional feature bundles in `pyproject.toml`:
 
 ```bash
-pip install -e ".[all]"
+pip install -e ".[dev]"                  # pytest, pytest-asyncio, ruff
+pip install -e ".[all]"                  # all providers, channels, browser, voice, pdf, mcp
+pip install -e ".[anthropic,openai,mcp]" # pick individual extras
 ```
 
-### Option 3: Targeted extras
+Or run the interactive setup wizard:
 
 ```bash
-# Model providers
-pip install -e ".[anthropic]"        # Claude
-pip install -e ".[openai]"           # OpenAI GPT-4o
-pip install -e ".[gemini]"           # Native Google Gemini
-pip install -e ".[bedrock]"          # AWS Bedrock
-
-# Automation & Vision
-pip install -e ".[browser]"          # Playwright headless browser
-pip install -e ".[vision]"           # PyAutoGUI, OpenCV, Pillow
-
-# Audio & Voice
-pip install -e ".[voice]"            # pyttsx3, SpeechRecognition, sounddevice
-
-# Channels
-pip install -e ".[telegram,discord,slack]"
+python install.py
+# or after pip install:
+hermclaw setup
 ```
 
-### Quick Start (manual verification)
+For quick initialization without the interactive wizard:
 
 ```bash
-ollama pull gemma4:12b && ollama serve
 hermclaw doctor --init
-hermclaw chat
 ```
-
-</details>
 
 ---
 
 ## Quick Start
 
-### 1. Interactive Terminal Chat
-```bash
-hermclaw chat
-```
-
-### 2. Hands-Free Jarvis Voice Mode
-Speak directly to HermClaw through your microphone and hear spoken responses in real-time:
-```bash
-hermclaw voice
-```
-
-### 3. Executive Briefing
-Generate your morning agenda, weather, active goals, and unread priority items:
-```bash
-hermclaw briefing            # Morning executive briefing
-hermclaw briefing --debrief   # Evening summary & accomplishments
-```
-
-### 4. One-Shot Command Execution
-Send a single goal or instruction directly from the command line:
-```bash
-hermclaw run "Inspect the git status, run pytest, and summarize any failing tests"
-```
-
-### 5. Multi-Channel Gateway Daemon
-Launch the background server to handle all connected chat bots, webhooks, and cron jobs:
-```bash
-hermclaw serve                       # Foreground
-hermclaw serve --daemonize           # Detached background process (POSIX)
-```
+| Task | Command |
+|---|---|
+| **Terminal Chat** | `hermclaw chat` |
+| **Web Dashboard (`:18790`)** | `hermclaw dashboard` |
+| **Gateway + Channels + Scheduler (`:18789`)** | `hermclaw serve` |
+| **One-Shot Execution** | `hermclaw run "Inspect git status and summarize changes"` |
+| **Hands-Free Voice Mode** | `hermclaw voice` |
+| **Morning / Evening Briefing** | `hermclaw briefing` / `hermclaw briefing --debrief` |
+| **MCP Stdio Tool Server** | `hermclaw mcp-server` |
 
 ---
 
-## 51+ Built-in Tools
+## Built-in Tools (54 Registered)
 
-HermClaw provides 51 registered tools out of the box, organized into functional suites:
+### File, Code & System (14 tools)
+`file_read`, `file_write`, `file_edit`, `list_dir`, `grep_search`, `patch`, `shell`, `code_exec`, `process`, `git`, `lsp`, `system_info`, `app_launcher`, `clipboard`
 
-### 📁 File & Code Intelligence (9 tools)
-| Tool | Description |
-|---|---|
-| `file_read` | Read files with selective line ranges and byte offsets |
-| `file_write` | Create or overwrite files anywhere on the filesystem |
-| `file_edit` | Surgical search-and-replace editing with validation |
-| `list_dir` | Recursive directory inspection with file sizes and counts |
-| `grep_search` | Fast regex and pattern matching across project files |
-| `code_exec` | Execute Python, JavaScript, and Bash in isolated runtimes |
-| `shell` | Direct shell command execution (PowerShell, Bash, Cmd) |
-| `git` | Complete Git version control (checkpoints, diffs, rollbacks, stashes, logs) |
-| `lsp` | **Language Server Protocol client** — diagnostics, definition jumps, hover docstrings, code completions, workspace symbols, and references |
+### Web, Browser & Research (8 tools)
+`web_search`, `url_read`, `web_readability`, `firecrawl_scrape`, `exa_search`, `tavily_search`, `browser`, `browser_vision`
 
-### 🌐 Web & Deep Scraping (5 tools)
-| Tool | Description |
-|---|---|
-| `web_search` | DuckDuckGo web search with snippet extraction |
-| `url_read` | Fetch and parse web content into readable markdown |
-| `browser` | Full Playwright automation (navigate, click, type, screenshot, evaluate JS) |
-| `web_readability` | Clean article extraction removing ads, cookie notices, and navigation noise |
-| `firecrawl_scrape` | Deep recursive crawler, sitemap discovery, and structured data extraction |
+### Memory, Knowledge & Self-Improvement (7 tools)
+`memory`, `session_search`, `rag_search`, `learning_graph`, `skill_crystallize`, `knowledge_vault`, `model_catalog`
 
-### 🖱️ Computer Control & Screen Vision (2 tools)
-| Tool | Description |
-|---|---|
-| `computer` | Complete desktop control — mouse clicks, moves, drags, typing, shortcuts, and screenshots |
-| `screen_vision` | Multimodal live screen inspection, UI element coordinate grounding, and multi-step desktop macros |
+### Media, Voice & Vision (8 tools)
+`vision`, `image_generate`, `video_generate`, `music_generate`, `tts`, `elevenlabs_tts`, `transcribe`, `pdf_read`
 
-### 🎨 Media & Creative (8 tools)
-| Tool | Description |
-|---|---|
-| `image_generate` | DALL-E 3 and fal.ai high-resolution image generation |
-| `vision` | Multimodal image and screenshot comprehension (GPT-4o / Ollama LLaVA) |
-| `tts` | Local offline text-to-speech with 15+ selectable system voices |
-| `elevenlabs_tts` | Ultra-realistic ElevenLabs cloud voice synthesis |
-| `music_generate` | AI music track generation (Suno/ElevenLabs) with local harmonic synthesis fallback |
-| `video_generate` | Prompt-to-video generation via creative generative APIs |
-| `pdf_read` | High-fidelity text and table extraction from PDF documents |
-| `transcribe` | Audio-to-text transcription via Whisper |
+### Desktop, Productivity & Delegation (7 tools)
+`computer`, `screen_vision`, `kanban`, `todo`, `goals`, `scheduler`, `briefing`, `notify`, `delegate`
 
-### 🎤 Voice & Audio Effects (2 tools)
-| Tool | Description |
-|---|---|
-| `voice_clone` | Clone distinct voices from short reference audio files |
-| `voice_effects` | Apply audio transformations (pitch shift, tempo scaling, room reverb) |
+### Protocols, Smart Home & Companion (8 tools)
+`twitter_search`, `spotify`, `home_assistant`, `openhue` *(bridge or `[SIMULATED]`)*, `sonos` *(`[SIMULATED]`)*, `blucli` *(Win PnP inspect / `[SIMULATED]`)*, `pet`, `achievements`
 
-### 🏠 Smart Home & Local Hardware (4 tools)
-| Tool | Description |
-|---|---|
-| `home_assistant` | Control Home Assistant entities (lights, climate, switches, automations) |
-| `openhue` | Philips Hue control — discover bridges, adjust brightness, colors, and trigger scenes |
-| `sonos` | Sonos speaker control — discover devices, play/pause, adjust volume, queue tracks |
-| `blucli` | Bluetooth device discovery, pairing, signal strength, and battery telemetry |
-
-### 🧠 Memory & Second Brain (5 tools)
-| Tool | Description |
-|---|---|
-| `memory` | Long-term memory store with semantic vector search and keyword fallback |
-| `knowledge_vault` | **Obsidian Second Brain integration** — bi-directional markdown vault sync, daily notes, wikilinks, and automatic indexing |
-| `learning_graph` | Dynamic SQLite concept relationship graph with confidence tracking |
-| `session_search` | Deep search across historical conversation sessions and decisions |
-| `model_catalog` | Model registry with context sizes, parameter counts, and pricing |
-
-### 📋 Projects, Swarm & Executive (5 tools)
-| Tool | Description |
-|---|---|
-| `kanban` | Full project board with columns, cards, labels, and priorities |
-| `todo` | Lightweight prioritized task management |
-| `goals` | Autonomous long-running goal tracking with milestone breakdown |
-| `delegate` | Spawn autonomous sub-agents or coordinate **multi-agent swarms** (Planner, Researcher, Coder, Reviewer) |
-| `briefing` | Executive secretary briefings — daily schedules, calendar reminders, weather, and open action items |
-
-### 🖥️ System & Automation (7 tools)
-| Tool | Description |
-|---|---|
-| `app_launcher` | Launch installed desktop applications, URLs, or files (40+ Windows shortcuts) |
-| `clipboard` | Read and manipulate the system clipboard |
-| `notify` | Send native desktop toast notifications and audio chimes |
-| `system_info` | Real-time monitoring of CPU, RAM, disk, network, GPU, and processes |
-| `scheduler` | Schedule cron expressions, recurring intervals, and one-shot reminders |
-| `patch` | Apply unified diff patches directly to files |
-| `process` | Inspect, monitor, and terminate background operating system processes |
-
-### 🔌 Protocol Integrations (2 tools)
-| Tool | Description |
-|---|---|
-| `twitter_search` | Search Twitter/X for live posts, user updates, and trending topics |
-| `spotify` | Search tracks, control playback, playlists, and volume on Spotify |
-
-### 🎮 Fun & Gamification (2 tools)
-| Tool | Description |
-|---|---|
-| `pet` | Interactive virtual crab pet with 5 evolution stages, mood, hunger, and energy |
-| `achievements` | 24 unlockable achievements across 6 progression categories |
-
----
-
-## Computer Use & Screen Vision
-
-HermClaw can directly see your screen and control your keyboard and mouse to perform real-world tasks (such as opening applications, sending messages in WhatsApp or Telegram, or clicking desktop buttons):
-
-```
-> Open WhatsApp and send "Meeting in 10 minutes" to Alex
-```
-
-### How it works:
-1. **Live Visual Capture**: Captures screen frame buffers or active application windows.
-2. **Vision Element Grounding**: Uses multimodal LLMs to identify pixel coordinates for UI elements, text inputs, buttons, and icons.
-3. **Hardware-Level Input**: Dispatches native mouse clicks, drags, smooth scrolling, hotkey combinations (e.g. `Ctrl+Enter`, `Alt+Tab`), and text typing via PyAutoGUI.
-4. **Visual Loop Verification**: Inspects subsequent frames to confirm actions succeeded before taking the next step.
-
----
-
-## Self-Learning & Second Brain
-
-HermClaw continuously improves itself without human intervention through a 3-layer architecture:
-
-### 1. The Learning Graph
-A SQLite-backed knowledge graph tracking concepts and semantic connections:
-- Stores facts with confidence ratings ($0.0 \to 1.0$) that strengthen with repeated verification.
-- Connects concepts using 11 relationship types (`depends_on`, `is_a`, `improves`, `causes`, etc.).
-- View your agent's mind at any time with ASCII visualization:
-  ```bash
-  > Show me your learning graph
-  ```
-
-### 2. Auto-Skill Growth Engine
-- **Tier 1 (Always On)**: During reflection, when the agent detects a repeated successful procedure, it writes a new `SKILL.md` file.
-- **Tier 2 (Evolution)**: Optimizes existing skills over time, refining instructions and parameter usage.
-- Deduplication prevents repetitive skills using token similarity analysis.
-
-### 3. Obsidian Second Brain Sync (`knowledge_vault`)
-HermClaw can manage your personal Obsidian vault:
-- Synchronize notes, research findings, and task summaries into organized markdown files.
-- Automatically create bi-directional `[[wikilinks]]` between related concepts.
-- Query and retrieve knowledge across your entire second brain.
+*(Core + 9 additional category tools make up all 54 registered tools dynamically routed by `select_tools_for_query`, plus any configured MCP server tools.)*
 
 ---
 
 ## Messaging Channels
 
-Run HermClaw simultaneously across 14 messaging platforms:
+Configure up to 14 channels under `body.channels` in `~/.hermclaw/hermclaw.yaml`:
 
-| Channel | Protocol / Adapter | Status | Setup |
-|---|---|---|---|
-| **Telegram** | `python-telegram-bot` (long-polling) | Native | Set `TELEGRAM_BOT_TOKEN` |
-| **Discord** | `discord.py` (WebSocket gateway) | Native | Set `DISCORD_BOT_TOKEN` |
-| **Slack** | Slack Bolt API (Socket Mode) | Native | Set `SLACK_BOT_TOKEN` + `SLACK_APP_TOKEN` |
-| **Matrix** | Matrix Client-Server REST API | Native | Set `MATRIX_HOMESERVER` + `MATRIX_ACCESS_TOKEN` |
-| **Google Chat** | Google Chat Webhook / Bot API | Native | Set `GOOGLE_CHAT_WEBHOOK_URL` |
-| **Feishu / Lark** | Lark Open Platform API | Native | Set `FEISHU_APP_ID` + `FEISHU_APP_SECRET` |
-| **Mattermost** | Mattermost REST & WebSocket API | Native | Set `MATTERMOST_URL` + `MATTERMOST_BOT_TOKEN` |
-| **Twilio (SMS/WhatsApp)** | Twilio Messaging API | Native | Set `TWILIO_ACCOUNT_SID` + `TWILIO_AUTH_TOKEN` |
-| **Signal** | `signal-cli` REST daemon | Native | Set `SIGNAL_HTTP_URL` + `SIGNAL_PHONE_NUMBER` |
-| **Microsoft Teams** | Bot Framework Webhook | Native | Set `TEAMS_WEBHOOK_URL` |
-| **Generic Webhooks** | HTTP POST Inbound / Outbound | Native | Configured in `hermclaw.yaml` |
-| **HTTP REST API** | FastAPI / Starlette on port 8080 | Native | Included with `hermclaw serve` |
-| **Interactive CLI** | Rich terminal interface | Native | `hermclaw chat` |
-| **Jarvis Voice** | Real-time audio stream | Native | `hermclaw voice` |
+| Channel | Implementation | Credentials / Setup |
+|---|---|---|
+| **CLI** | Built-in terminal REPL (`CliChannel`) | Enabled by default |
+| **Web** | Built-in WebSocket widget (`WebChannel`) | `body.channels.web.enabled: true` |
+| **Telegram** | `python-telegram-bot` polling/webhook | `TELEGRAM_BOT_TOKEN` |
+| **Discord** | `discord.py` WebSocket gateway | `DISCORD_BOT_TOKEN` |
+| **Slack** | `slack_bolt` Socket Mode | `SLACK_BOT_TOKEN` + `SLACK_APP_TOKEN` |
+| **WhatsApp** | Node `@whiskeysockets/baileys` JSON-RPC sidecar | QR link via WhatsApp Linked Devices |
+| **Microsoft Teams** | Incoming webhook Adaptive Cards (`TeamsAdapter`) | `TEAMS_WEBHOOK_URL` |
+| **Signal** | `signal-cli-rest-api` (`SignalAdapter`) | `SIGNAL_API_URL` + `SIGNAL_NUMBER` |
+| **Matrix** | Client-Server REST API (`MatrixAdapter`) | `MATRIX_HOMESERVER` + `MATRIX_ACCESS_TOKEN` + `MATRIX_ROOM_ID` |
+| **Google Chat** | Webhook adapter (`GoogleChatAdapter`) | `GOOGLE_CHAT_WEBHOOK` |
+| **Feishu / Lark** | Custom bot webhook (`FeishuLarkAdapter`) | `FEISHU_WEBHOOK` |
+| **Mattermost** | Webhook / REST v4 (`MattermostAdapter`) | `MATTERMOST_URL` + `MATTERMOST_TOKEN` |
+| **Twilio** | Programmable SMS REST API (`TwilioSMSAdapter`) | `TWILIO_ACCOUNT_SID` + `TWILIO_AUTH_TOKEN` + `TWILIO_FROM_NUMBER` |
+| **Webhook** | Generic HMAC-SHA256 outbound webhook (`GenericWebhookAdapter`) | `WEBHOOK_URL` + `WEBHOOK_SECRET` |
 
 ---
 
 ## Commands
 
-### CLI Entry Points
+### CLI Commands
 
 | Command | Purpose |
 |---|---|
-| `hermclaw chat` | Interactive terminal conversation session |
-| `hermclaw voice` | **Hands-free Jarvis voice mode** with live microphone and speaker |
-| `hermclaw briefing` | Generate morning executive briefing (use `--debrief` for evening review) |
-| `hermclaw run "prompt"` | Run a one-shot command or goal and print output |
-| `hermclaw serve` | Start the full gateway (all channels + scheduler + HTTP API) |
-| `hermclaw setup` | Interactive 8-step setup wizard (providers, channels, keys, hardware) |
-| `hermclaw doctor` | Diagnostics, health checks, first-run wizard (`--init`), auto-fix (`--fix`) |
-| `hermclaw reflect` | Manually trigger the self-learning reflection loop |
-| `hermclaw models` | List all supported models, context limits, and pricing |
-| `hermclaw skills` | List, inspect, validate, and test custom agent skills |
-| `hermclaw sessions` | Manage conversation sessions (list, export, inspect, delete) |
-| `hermclaw plugins` | Discover, install, validate, and create HermClaw plugins |
+| `hermclaw chat` | Interactive terminal chat for one profile |
+| `hermclaw run "<prompt>"` | One-shot execution of a prompt |
+| `hermclaw voice` | Hands-free voice assistant loop |
+| `hermclaw briefing` | Morning briefing (`--debrief` for evening review) |
+| `hermclaw serve` | Start gateway, enabled channels, scheduler, and `/health` + `/config` API (`:18789`) |
+| `hermclaw dashboard` | Start FastAPI Web Dashboard (`:18790`) |
+| `hermclaw mcp-server` | Expose HermClaw tools over MCP stdio |
+| `hermclaw doctor` | Health checks (`--init`, `--fix`, `--json`) |
+| `hermclaw setup` | Launch interactive setup wizard |
+| `hermclaw reflect` | Manually run session reflection and skill drafting |
+| `hermclaw models` | Display model catalog & pricing |
+| `hermclaw skills [list\|validate\|show]` | Manage skills for a profile |
+| `hermclaw sessions [list\|show\|export]` | Inspect or export past sessions |
+| `hermclaw plugins [list\|install\|uninstall\|create]` | Manage tool plugins |
 
 ### In-Chat Slash Commands
 
 | Command | Action |
 |---|---|
-| `/models` | List all configured and available models |
-| `/model <name>` | Switch active model mid-conversation (e.g. `/model claude-sonnet-4-6`) |
-| `/cost` | Display cumulative token usage and estimated API cost |
-| `/clear` | Clear the current conversation context window |
-| `/save <file>` | Export current conversation session to a JSON/markdown file |
-| `/load <file>` | Load and resume a previously saved conversation session |
-| `/exit` | Exit the chat session |
+| `/models` | Print available models and pricing |
+| `/model <name>` | Switch active model mid-session |
+| `/cost` | Show session cost summary |
+| `/exit` (`/quit`, `/q`) | Exit interactive chat |
 
 ---
 
 ## Configuration
 
-All agent settings are managed via `~/.hermclaw/hermclaw.yaml`. Core defaults:
+Settings live at `~/.hermclaw/hermclaw.yaml` (validated strictly by Pydantic `HermclawConfig`; see [docs/CONFIG_REFERENCE.md](docs/CONFIG_REFERENCE.md) and [hermclaw.example.yaml](hermclaw.example.yaml)):
 
 ```yaml
 agent:
-  name: "HermClaw"
-  language: "en"
-  workdir: "."
+  name: "hermclaw"
+  default_profile: "default"
+  list: []
+
+body:
+  gateway:
+    bind: "loopback"
+    host: "127.0.0.1"
+    port: 18789
+    auth:
+      mode: "token"
+      token_env: "HERMCLAW_GATEWAY_TOKEN"
 
 brain:
   model:
     provider: "openai_compat"
     model_name: "gemma4:12b"
+    api_key_env: "OLLAMA_API_KEY"
     api_base_env: "OLLAMA_API_BASE"
-  memory:
-    max_history_turns: 50
-    compression_threshold: 0.3
-  self_learning:
+    context_window: 131072
+  reflection:
     enabled: true
-    auto_skills: true
-    reflection_interval: 10
+    trigger_every_n_turns: 10
 
-security:
-  allow_shell: true
-  require_approval: false
-  risk_policy: "permissive"
-```
-
-See [`hermclaw.example.yaml`](hermclaw.example.yaml) for a fully-annotated reference file.
-
----
-
-## Model Providers
-
-### Ollama (Default — Local & 100% Free)
-```bash
-ollama pull gemma4:12b
-ollama serve
-hermclaw chat
-```
-
-### Anthropic Claude
-```bash
-export ANTHROPIC_API_KEY="sk-ant-..."
-```
-```yaml
-brain:
-  model:
-    provider: "anthropic"
-    model_name: "claude-sonnet-4-6"
-```
-
-### Google Gemini
-```bash
-export GOOGLE_API_KEY="AIza..."
-```
-```yaml
-brain:
-  model:
-    provider: "gemini"
-    model_name: "gemini-2.5-flash"
-```
-
-### OpenAI
-```bash
-export OPENAI_API_KEY="sk-..."
-```
-```yaml
-brain:
-  model:
-    provider: "openai_compat"
-    model_name: "gpt-4o"
-```
-
-### Groq (Ultra-Fast Cloud Inference)
-```bash
-export GROQ_API_KEY="gsk_..."
-```
-```yaml
-brain:
-  model:
-    provider: "openai_compat"
-    model_name: "llama-3.3-70b-versatile"
-    api_base: "https://api.groq.com/openai/v1"
-```
-
-### NVIDIA NIM (Llama 3.3 70B, Llama 3.1 405B, DeepSeek-R1, Nemotron, Mistral)
-```bash
-export NVIDIA_API_KEY="nvapi-..."          # Linux / macOS
-$env:NVIDIA_API_KEY = "nvapi-..."           # Windows PowerShell
-```
-```yaml
-brain:
-  model:
-    provider: "openai_compat"
-    model_name: "meta/llama-3.3-70b-instruct"
-    api_key_env: "NVIDIA_API_KEY"
-    api_base_env: "NVIDIA_API_BASE"        # defaults to https://integrate.api.nvidia.com/v1
+tools:
+  shell_enabled: true
+  approvals:
+    mode: "off"
+  backend: "local"
+  filesystem_scope: "~"
 ```
 
 ---
 
 ## Project Architecture
 
-```
+```text
 hermclaw/
 ├── hermclaw/
-│   ├── brain/                        # Agent Cognitive Engine
-│   │   ├── agent_loop.py             # ReAct tool-calling loop
-│   │   ├── agent_core.py             # Agent abstractions & state
-│   │   ├── memory/                   # SQLite memory, vector store, compressor
-│   │   ├── learning_graph.py         # SQLite concept relationship graph
-│   │   ├── skill_growth.py           # Auto-skill generator & evolution
-│   │   ├── reflection.py             # Self-learning reflection loop
-│   │   ├── swarm.py                  # Multi-agent swarm orchestrator
-│   │   ├── transports/               # Ollama, Anthropic, Gemini, OpenAI, Bedrock
-│   │   └── ...
-│   ├── body/                         # Gateway, Channels & Protocols
-│   │   ├── gateway.py                # Multi-channel unified router
-│   │   ├── channels/                 # 14 platform adapters (Discord, Telegram, Slack, Matrix, etc.)
-│   │   ├── scheduler.py              # Cron & interval scheduler
-│   │   └── voice_mode.py             # Hands-free microphone voice assistant
-│   ├── tools/                        # 51+ Built-in Tools
-│   │   ├── file_tools.py             # File I/O, search, and editing
-│   │   ├── lsp_tool.py               # Language Server Protocol client
-│   │   ├── computer_tool.py          # Mouse, keyboard, and screen automation
-│   │   ├── protocol_tools.py         # Hue, Sonos, Bluetooth, Home Assistant
-│   │   ├── web_tools.py              # Firecrawl, Readability, DuckDuckGo, Playwright
-│   │   ├── media_extra.py            # AI music & audio generation
-│   │   ├── memory_extra.py           # Obsidian vault & executive briefing
-│   │   └── ...
-│   ├── security/                     # Audit logging, risk policy, secret management
-│   ├── skills/                       # User & auto-evolved skill definitions
-│   ├── cli.py                        # Terminal CLI entry point (12 subcommands)
-│   ├── runtime.py                    # Runtime builder & dependency injection
-│   └── config.py                     # Pydantic configuration schemas
-├── tests/                            # Comprehensive unit & integration tests
-├── install.py                        # 8-step interactive installer
-├── hermclaw.example.yaml             # Master configuration template
-└── README.md
+│   ├── brain/              # AgentLoop, ContextManager, HybridRAG, Reflection, SkillGrowth, Crystallizer, Transports
+│   ├── body/               # Gateway (:18789), 14 Channel adapters, Scheduler, MCP Client/Server, VoiceAssistant
+│   ├── dashboard/          # FastAPI Web Dashboard (:18790), DashboardService, SPA static UI
+│   ├── tools/              # 54 tools & execution backends (local, docker, ssh, stubs)
+│   ├── security/           # Approvals, audit, secret redaction, privacy guard, URL safety
+│   ├── skills/             # SKILL.md loader & registry
+│   ├── plugins/            # Plugin manager & manifest loader
+│   ├── cli.py              # Typer CLI entrypoints
+│   ├── config.py           # Pydantic schema & hot-reloading ConfigWatcher
+│   └── runtime.py          # Profile runtime assembly
+├── docs/                   # Configuration reference, skill authoring & guides
+├── scripts/                # Schema/config helper scripts
+├── tests/                  # Unit, contract, gateway, security, MCP & integration tests
+├── Dockerfile & docker-compose.yml
+├── hermclaw.example.yaml
+└── install.py
 ```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) and [MERGE_DECISIONS.md](MERGE_DECISIONS.md) for design background.
 
 ---
 
-## Development & Testing
+## Development, Testing & Docker
 
-Run the full test suite across all tools, channels, and cognitive components:
+Run tests locally:
 
 ```bash
 pip install -e ".[dev]"
-pytest
+pytest -q
+```
+
+Run via Docker Compose:
+
+```bash
+docker compose up --build
 ```
 
 ---

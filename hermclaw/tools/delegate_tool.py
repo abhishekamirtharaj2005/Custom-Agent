@@ -158,8 +158,9 @@ class DelegateTool(ToolABC):
                         task.status = "failed"
                     finally:
                         task.completed_at = time.time()
+                        _registry._running.pop(task_id, None)
 
-                asyncio.create_task(_run())
+                _registry._running[task_id] = asyncio.create_task(_run())
             else:
                 task.status = "completed"
                 task.result = f"[Sub-agent would process: {prompt}] (agent_factory not configured)"

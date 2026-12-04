@@ -60,6 +60,7 @@ class Gateway:
         self.agents_registry: Optional[AgentsRegistry] = None
         self.runtimes: dict[str, AgentRuntime] = {}
         self._last_contact: dict[str, tuple[str, str]] = {}  # profile -> (channel, external_user_id)
+        self._sessions: dict[tuple[str, str, str], str] = {}  # (profile, channel, external_user_id) -> session_id
         self._watcher: Optional[ConfigWatcher] = None
         self._watcher_task: Optional[asyncio.Task] = None
         self._started_at: Optional[datetime.datetime] = None
@@ -300,9 +301,13 @@ class Gateway:
                 logger.warning("gateway.no_runtime_for_profile", profile=agent_entry.profile, channel=channel_name)
                 return
 
-            session_id = await runtime.memory_store.a_create_session(
-                channel=channel_name, model=runtime.agent.model_config.model_name,
-            )
+            session_key = (agent_entry.profile, channel_name, msg.external_user_id)
+            session_id = self._sessions.get(session_key)
+            if session_id is None or await runtime.memory_store.a_get_session(session_id) is None:
+                session_id = await runtime.memory_store.a_create_session(
+                    channel=channel_name, model=runtime.agent.model_config.model_name,
+                )
+                self._sessions[session_key] = session_id
             result = await runtime.agent.run_turn(session_id, msg.text)
             if result.text.strip():
                 await self.channels[channel_name].send(OutgoingMessage(text=result.text, reply_to=msg.external_user_id))

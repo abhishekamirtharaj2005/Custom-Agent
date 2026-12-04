@@ -140,7 +140,9 @@ async def _chat_impl(config_path: Path, profile: str) -> None:
     catalog = ModelCatalog()
     cost_tracker = CostTracker()
 
+    from hermclaw.banner import get_banner
     model_name = result.config.brain.model.model_name
+    console.print(f"[cyan]{get_banner('small')}[/cyan]")
     console.print(f"[bold]Hermclaw[/bold] -- profile: [cyan]{profile}[/cyan], model: {model_name}")
     console.print("Type a message and press Enter. Ctrl-D or Ctrl-C to exit.")
     console.print("[dim]Commands: /model <name>, /models, /cost, /exit[/dim]\n")
@@ -935,7 +937,7 @@ def mcp_server_command(
     from hermclaw.body.mcp_server import run_mcp_stdio
 
     async def _run_mcp() -> None:
-        config = _load_config(ctx.obj["config_path"])
+        config = _load_or_die(ctx.obj["config_path"]).config
         runtime = await build_agent_runtime(ctx.obj["profile"], config)
         try:
             await run_mcp_stdio(runtime.tool_dispatcher)
@@ -970,13 +972,14 @@ def dashboard_command(
 
     if open_browser:
         import threading
+        import time
+
         def _open():
             time.sleep(1.0)
             try:
                 webbrowser.open(url)
             except Exception:
                 pass
-        import time
         threading.Thread(target=_open, daemon=True).start()
 
     uvicorn.run(app_instance, host=host, port=port, log_level="warning")

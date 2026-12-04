@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "hermclaw"
 version = "0.1.0"
-description = "A unified, self-improving personal AI agent with 28 tools, no guardrails, and self-learning capabilities. Merges OpenClaw's gateway with Hermes Agent's reasoning brain."
+description = "A unified, self-improving personal AI agent with 54 tools, a multi-channel gateway, Web Dashboard, and self-learning capabilities. Merges OpenClaw's gateway with Hermes Agent's reasoning brain."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

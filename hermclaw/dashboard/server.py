@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -270,6 +270,16 @@ def create_dashboard_app(
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/chat/stream")
+    async def post_chat_stream(req: ChatRequest) -> StreamingResponse:
+        return StreamingResponse(
+            svc.stream_message(
+                req.session_id, req.message, model=req.model, provider=req.provider
+            ),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
 
     # ------------------------------------------------------------------

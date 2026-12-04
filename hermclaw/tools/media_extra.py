@@ -407,11 +407,13 @@ class MusicGenerateTool(ToolABC):
             return ToolResult(
                 ok=True,
                 output=(
-                    f"🎵 AI Music generated successfully ({duration}s, style: {genre}):\n"
+                    f"🎵 Music synthesized via local procedural harmonic fallback ({duration}s, style: {genre}; "
+                    f"set ELEVENLABS_API_KEY or SUNO_API_KEY for AI generation):\n"
                     f"- File: {output_path}\n"
                     f"- Prompt: \"{prompt}\"\n"
                     f"- Format: Stereo 44.1kHz PCM Audio"
                 ),
+                metadata={"synthesized_fallback": True, "path": output_path},
             )
         except Exception as exc:
             return ToolResult(ok=False, output="", error=f"Procedural audio synthesis failed: {exc}")

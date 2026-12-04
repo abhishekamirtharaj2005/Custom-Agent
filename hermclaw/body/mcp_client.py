@@ -6,8 +6,11 @@ no separate code path, no separate trust model.
 
 from __future__ import annotations
 
+import os
 import shlex
+import shutil
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Any, Optional
 
 import structlog
@@ -18,6 +21,58 @@ from mcp.client.stdio import stdio_client
 from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 
 logger = structlog.get_logger(__name__)
+
+
+def _split_stdio_command(command: str) -> list[str]:
+    """Split an MCP stdio command string safely on both POSIX and Windows.
+
+    Handles quoted paths as well as unquoted Windows executable/script paths
+    containing spaces (e.g. 'C:\\VS CODE\\...\\python.exe C:\\VS CODE\\...\\srv.py').
+    """
+    is_win = os.name == "nt"
+    raw_parts = shlex.split(command, posix=not is_win)
+    parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ('"', "'") else p for p in raw_parts if p]
+    if not is_win or len(parts) <= 1:
+        return parts
+
+    # Check if the first token is already a valid binary or path
+    def _exists_bin(tok: str) -> bool:
+        return bool(shutil.which(tok)) or Path(tok).is_file()
+
+    resolved: list[str] = []
+    idx = 0
+    if not _exists_bin(parts[0]):
+        # Try combining consecutive prefix tokens for an unquoted path with spaces
+        found = False
+        for end in range(2, len(parts) + 1):
+            candidate = " ".join(parts[:end])
+            if _exists_bin(candidate):
+                resolved.append(candidate)
+                idx = end
+                found = True
+                break
+        if not found:
+            return parts
+    else:
+        resolved.append(parts[0])
+        idx = 1
+
+    # Re-combine remaining tokens if consecutive slices point to an existing file path
+    while idx < len(parts):
+        matched_end = None
+        if not Path(parts[idx]).exists() and not parts[idx].startswith("-"):
+            for end in range(len(parts), idx + 1, -1):
+                candidate = " ".join(parts[idx:end])
+                if Path(candidate).exists():
+                    resolved.append(candidate)
+                    matched_end = end
+                    break
+        if matched_end is not None:
+            idx = matched_end
+        else:
+            resolved.append(parts[idx])
+            idx += 1
+    return resolved
 
 
 class McpToolAdapter(ToolABC):
@@ -72,7 +127,7 @@ class McpClientManager:
         if server.transport == "stdio":
             if not server.command:
                 raise ValueError(f"MCP server {server.name!r}: transport=stdio requires 'command'")
-            parts = shlex.split(server.command)
+            parts = _split_stdio_command(server.command)
             params = StdioServerParameters(command=parts[0], args=parts[1:])
             read, write = await self._exit_stack.enter_async_context(stdio_client(params))
         elif server.transport == "sse":

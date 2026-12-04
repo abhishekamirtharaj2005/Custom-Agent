@@ -8,7 +8,8 @@ in-process via an ASGI transport, no real socket required.
 from __future__ import annotations
 
 import uuid
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
 
 import structlog
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect

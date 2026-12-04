@@ -55,92 +55,7 @@ from hermclaw.tools.virtual_pet import MOOD_EMOTES, PET_ART, VirtualPet
 
 logger = structlog.get_logger(__name__)
 
-CLOUD_PROVIDERS: list[dict[str, Any]] = [
-    {
-        "id": "openai",
-        "name": "OpenAI",
-        "env_var": "OPENAI_API_KEY",
-        "placeholder": "sk-proj-...",
-        "models": [
-            {"id": "gpt-4o", "name": "GPT-4o (Omni Flagship)", "context": "128k"},
-            {"id": "gpt-4o-mini", "name": "GPT-4o Mini (Fast & Cheap)", "context": "128k"},
-            {"id": "o1", "name": "o1 (Deep Reasoning)", "context": "200k"},
-            {"id": "o3-mini", "name": "o3-mini (STEM & Code)", "context": "200k"},
-            {"id": "gpt-4-turbo", "name": "GPT-4 Turbo", "context": "128k"},
-        ],
-    },
-    {
-        "id": "anthropic",
-        "name": "Anthropic Claude",
-        "env_var": "ANTHROPIC_API_KEY",
-        "placeholder": "sk-ant-api03-...",
-        "models": [
-            {"id": "claude-3-7-sonnet-latest", "name": "Claude 3.7 Sonnet (Hybrid Reasoning)", "context": "200k"},
-            {"id": "claude-3-5-sonnet-latest", "name": "Claude 3.5 Sonnet", "context": "200k"},
-            {"id": "claude-3-5-haiku-latest", "name": "Claude 3.5 Haiku (Ultra-Fast)", "context": "200k"},
-            {"id": "claude-sonnet-4-20250514", "name": "Claude Sonnet 4", "context": "200k"},
-        ],
-    },
-    {
-        "id": "gemini",
-        "name": "Google Gemini",
-        "env_var": "GEMINI_API_KEY",
-        "alt_env_var": "GOOGLE_API_KEY",
-        "placeholder": "AIzaSy...",
-        "models": [
-            {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash (Fast & Active)", "context": "1M"},
-            {"id": "gemini-3.5-flash", "name": "Gemini 3.5 Flash", "context": "1M"},
-            {"id": "gemini-3-flash-preview", "name": "Gemini 3 Flash Preview", "context": "1M"},
-            {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro (Reasoning & Coding)", "context": "1M"},
-            {"id": "gemini-flash-latest", "name": "Gemini Flash Latest", "context": "1M"},
-            {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "context": "1M"},
-            {"id": "gemini-1.5-pro", "name": "Gemini 1.5 Pro", "context": "2M"},
-        ],
-    },
-    {
-        "id": "groq",
-        "name": "Groq",
-        "env_var": "GROQ_API_KEY",
-        "placeholder": "gsk_...",
-        "models": [
-            {"id": "llama-3.3-70b-versatile", "name": "Groq Llama 3.3 70B (High Speed)", "context": "128k"},
-        ],
-    },
-    {
-        "id": "deepseek",
-        "name": "DeepSeek",
-        "env_var": "DEEPSEEK_API_KEY",
-        "placeholder": "sk-...",
-        "models": [
-            {"id": "deepseek-chat", "name": "DeepSeek V3 (Chat & Coding)", "context": "64k"},
-            {"id": "deepseek-reasoner", "name": "DeepSeek R1 (Reasoner)", "context": "64k"},
-        ],
-    },
-    {
-        "id": "openrouter",
-        "name": "OpenRouter",
-        "env_var": "OPENROUTER_API_KEY",
-        "placeholder": "sk-or-v1-...",
-        "models": [
-            {"id": "openrouter/auto", "name": "OpenRouter Auto-Routing", "context": "128k"},
-        ],
-    },
-    {
-        "id": "nvidia",
-        "name": "NVIDIA NIM",
-        "env_var": "NVIDIA_API_KEY",
-        "alt_env_var": "NVAPI_KEY",
-        "placeholder": "nvapi-...",
-        "models": [
-            {"id": "meta/llama-3.2-11b-vision-instruct", "name": "Llama 3.2 11B Vision Instruct (Ultra-Fast 0.5s • Recommended)", "context": "128k"},
-            {"id": "openai/gpt-oss-20b", "name": "GPT-OSS 20B (High Speed 1.2s • Recommended)", "context": "128k"},
-            {"id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "name": "Nemotron 3 Nano Omni 30B (Fast Reasoning)", "context": "128k"},
-            {"id": "meta/llama-3.2-90b-vision-instruct", "name": "Llama 3.2 90B Vision Instruct", "context": "128k"},
-            {"id": "z-ai/glm-5.3-flash", "name": "GLM-5.3 Flash 320B (NIM Queue Overloaded / High Latency)", "context": "128k"},
-            {"id": "z-ai/glm-5.3", "name": "GLM-5.3 MoE 753B (NIM Queue Overloaded / High Latency)", "context": "128k"},
-        ],
-    },
-]
+from hermclaw.dashboard.provider_catalog import CLOUD_PROVIDERS
 
 
 class DashboardService:
@@ -1042,6 +957,42 @@ class DashboardService:
                 conn.close()
         return sid
 
+    def _build_turn_payload(self, session_id: str, turn_result: Any, elapsed: float) -> dict[str, Any]:
+        tools_executed = []
+        for tc_rec in getattr(turn_result, "tool_calls_made", []):
+            res = getattr(tc_rec, "result", None)
+            out_text = ""
+            if res is not None:
+                out_text = res.output if getattr(res, "ok", True) else (res.error or res.output or "")
+            tools_executed.append({
+                "name": getattr(tc_rec, "name", "tool"),
+                "arguments": getattr(tc_rec, "arguments", {}) or {},
+                "output": str(out_text)[:1000],
+                "ok": bool(getattr(res, "ok", True)) if res is not None else True,
+            })
+
+        return {
+            "text": turn_result.text,
+            "session_id": session_id,
+            "elapsed_seconds": elapsed,
+            "input_tokens": turn_result.usage.input_tokens if turn_result.usage else 0,
+            "output_tokens": turn_result.usage.output_tokens if turn_result.usage else 0,
+            "tools_executed": tools_executed,
+        }
+
+    def _format_turn_error(self, err_msg: str) -> str:
+        active_m = getattr(self, "_current_model", "model")
+        active_p = getattr(self, "_current_provider", "provider")
+        help_tip = ""
+        if "gemini" in str(active_m).lower() or "gemini" in str(active_p).lower():
+            if "404" in err_msg or "not found" in err_msg.lower():
+                help_tip = "\n\n💡 *Tip: If this model is experiencing issues, try `gemini-3.8-flash`, `gemini-3.5-flash`, or `gemini-2.5-pro` in Doctor & Settings -> AI Engine Config.*"
+            elif "503" in err_msg or "demand" in err_msg.lower():
+                help_tip = "\n\n💡 *Tip: Google Gemini API reported temporary high demand (503). Retrying shortly or switching to `gemini-3.8-flash` / `gemini-3.5-flash` may help.*"
+            elif "API key" in err_msg or "400" in err_msg or "403" in err_msg:
+                help_tip = "\n\n💡 *Tip: Please verify your Google Gemini API key in Doctor & Settings -> AI Engine Config.*"
+        return f"⚠️ **Agent Error:** {err_msg}{help_tip}"
+
     async def send_message(
         self,
         session_id: str,
@@ -1058,48 +1009,16 @@ class DashboardService:
         try:
             turn_result = await runtime.agent.run_turn(session_id, message)
             elapsed = round(time.time() - start_time, 2)
-
-            # Extract tool calls performed in this turn
-            tools_executed = []
-            for step in getattr(turn_result, "steps", []):
-                if hasattr(step, "tool_call"):
-                    tc = step.tool_call
-                    tools_executed.append({
-                        "name": tc.name if hasattr(tc, "name") else getattr(tc, "tool_name", "tool"),
-                        "arguments": tc.arguments if hasattr(tc, "arguments") else {},
-                        "output": str(getattr(step, "tool_result", ""))[:1000],
-                    })
-
-            return {
-                "text": turn_result.text,
-                "session_id": session_id,
-                "elapsed_seconds": elapsed,
-                "input_tokens": turn_result.usage.input_tokens if turn_result.usage else 0,
-                "output_tokens": turn_result.usage.output_tokens if turn_result.usage else 0,
-                "tools_executed": tools_executed,
-            }
+            return self._build_turn_payload(session_id, turn_result, elapsed)
         except Exception as exc:
             elapsed = round(time.time() - start_time, 2)
             err_msg = str(exc)
             logger.error("agent.turn_failed", error=err_msg, session_id=session_id)
-
-            active_m = getattr(self, "_current_model", "model")
-            active_p = getattr(self, "_current_provider", "provider")
-            help_tip = ""
-            if "gemini" in str(active_m).lower() or "gemini" in str(active_p).lower():
-                if "404" in err_msg or "not found" in err_msg.lower():
-                    help_tip = "\n\n💡 *Tip: If this model is experiencing issues, try `gemini-3.8-flash`, `gemini-3.5-flash`, or `gemini-2.5-pro` in Doctor & Settings -> AI Engine Config.*"
-                elif "503" in err_msg or "demand" in err_msg.lower():
-                    help_tip = "\n\n💡 *Tip: Google Gemini API reported temporary high demand (503). Retrying shortly or switching to `gemini-3.8-flash` / `gemini-3.5-flash` may help.*"
-                elif "API key" in err_msg or "400" in err_msg or "403" in err_msg:
-                    help_tip = "\n\n💡 *Tip: Please verify your Google Gemini API key in Doctor & Settings -> AI Engine Config.*"
-
-            formatted_text = f"⚠️ **Agent Error:** {err_msg}{help_tip}"
+            formatted_text = self._format_turn_error(err_msg)
             try:
                 await runtime.memory_store.a_add_message(session_id, "assistant", formatted_text)
             except Exception:
                 pass
-
             return {
                 "text": formatted_text,
                 "session_id": session_id,
@@ -1109,6 +1028,80 @@ class DashboardService:
                 "tools_executed": [],
                 "error": err_msg,
             }
+
+    async def stream_message(
+        self,
+        session_id: str,
+        message: str,
+        model: Optional[str] = None,
+        provider: Optional[str] = None,
+    ):
+        """Run an agent turn with incremental SSE chunk emission."""
+        if model and model.strip():
+            await self.switch_model(model.strip(), provider=provider)
+        runtime = await self.get_runtime()
+
+        queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
+        emitted_chunks = False
+        transport = runtime.agent.transport
+        has_hook = hasattr(transport, "on_stream_chunk")
+        prev_cb = getattr(transport, "on_stream_chunk", None) if has_hook else None
+        loop = asyncio.get_running_loop()
+
+        def _on_chunk(chunk: str) -> None:
+            nonlocal emitted_chunks
+            if not chunk:
+                return
+            emitted_chunks = True
+            payload = json.dumps({"type": "chunk", "content": chunk})
+            loop.call_soon_threadsafe(queue.put_nowait, f"data: {payload}\n\n")
+
+        if has_hook:
+            transport.on_stream_chunk = _on_chunk
+
+        async def _runner() -> None:
+            start_time = time.time()
+            try:
+                turn_result = await runtime.agent.run_turn(session_id, message, stream=True)
+                elapsed = round(time.time() - start_time, 2)
+                data = self._build_turn_payload(session_id, turn_result, elapsed)
+                if not emitted_chunks and data["text"]:
+                    await queue.put(f"data: {json.dumps({'type': 'chunk', 'content': data['text']})}\n\n")
+                await queue.put(f"data: {json.dumps({'type': 'done', 'data': data})}\n\n")
+            except Exception as exc:
+                elapsed = round(time.time() - start_time, 2)
+                err_msg = str(exc)
+                logger.error("agent.stream_turn_failed", error=err_msg, session_id=session_id)
+                formatted_text = self._format_turn_error(err_msg)
+                try:
+                    await runtime.memory_store.a_add_message(session_id, "assistant", formatted_text)
+                except Exception:
+                    pass
+                err_payload = {
+                    "text": formatted_text,
+                    "session_id": session_id,
+                    "elapsed_seconds": elapsed,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "tools_executed": [],
+                    "error": err_msg,
+                }
+                await queue.put(f"data: {json.dumps({'type': 'done', 'data': err_payload})}\n\n")
+            finally:
+                if has_hook:
+                    transport.on_stream_chunk = prev_cb
+                await queue.put(None)
+
+        task = asyncio.create_task(_runner())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield item
+        finally:
+            if not task.done():
+                task.cancel()
 
     async def delete_session(self, session_id: str) -> bool:
         """Delete a session from state.db."""
@@ -1197,8 +1190,12 @@ class DashboardService:
     # Learning Graph
     # ------------------------------------------------------------------
 
+    def _learning_graph_db_path(self) -> Path:
+        paths = self.pm.ensure_profile(self.profile)
+        return paths.state_db.parent / "learning_graph.db"
+
     def _get_learning_graph_db(self) -> sqlite3.Connection:
-        db_path = hermclaw_home() / "learning_graph.db"
+        db_path = self._learning_graph_db_path()
         db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
@@ -1276,7 +1273,7 @@ class DashboardService:
     def add_learning_concept(self, name: str, category: str = "general", description: str = "", confidence: float = 0.5) -> str:
         """Add a concept to the learning graph."""
         from hermclaw.brain.learning_graph import LearningGraph
-        graph = LearningGraph()
+        graph = LearningGraph(self._learning_graph_db_path())
         try:
             return graph.add_concept(name, category, description, confidence)
         finally:
@@ -1285,7 +1282,7 @@ class DashboardService:
     def add_learning_relationship(self, source_name: str, target_name: str, relation_type: str = "related_to", strength: float = 0.5) -> str:
         """Add a relation between two concepts."""
         from hermclaw.brain.learning_graph import LearningGraph
-        graph = LearningGraph()
+        graph = LearningGraph(self._learning_graph_db_path())
         try:
             return graph.add_relationship(source_name, target_name, relation_type, strength)
         finally:
@@ -1336,7 +1333,7 @@ class DashboardService:
         try:
             runtime = await self.get_runtime()
             if runtime.vector_memory is not None:
-                results = await runtime.vector_memory.a_search(query, limit=limit)
+                results = await runtime.vector_memory.search(query, limit=limit)
                 return [
                     {
                         "content": r.content if hasattr(r, "content") else str(r),

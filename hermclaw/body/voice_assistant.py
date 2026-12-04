@@ -40,6 +40,7 @@ class VoiceAssistantSession:
         self.voice_preset = voice_preset
         self.listen_timeout = listen_timeout
         self.is_running = False
+        self._session_id: Optional[str] = None
 
     async def speak(self, text: str) -> None:
         """Speak response aloud using TTSTool or native system voice."""
@@ -93,10 +94,14 @@ class VoiceAssistantSession:
                 print("⏳ Thinking & executing...")
 
                 # Run full agent turn
-                result = await self.runtime.agent.run_turn(
-                    user_input=effective_prompt,
-                    session_id="voice_session",
-                )
+                if not self._session_id:
+                    store = getattr(self.runtime, "memory_store", None)
+                    if store is not None and hasattr(store, "a_create_session"):
+                        model_name = getattr(getattr(self.runtime.agent, "model_config", None), "model_name", None)
+                        self._session_id = await store.a_create_session(channel="voice", model=model_name)
+                    else:
+                        self._session_id = "voice_session"
+                result = await self.runtime.agent.run_turn(self._session_id, effective_prompt)
                 response_text = result.text or "I have completed the task."
                 print(f"🤖 Hermclaw: {response_text}\n")
 

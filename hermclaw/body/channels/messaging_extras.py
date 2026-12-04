@@ -40,9 +40,24 @@ class WeChatAdapter(ChannelAdapter):
     name = "wechat"
 
     def __init__(self, api_url: str = "http://localhost:8788", token: str = "") -> None:
+        super().__init__()
         self._api_url = api_url.rstrip("/")
         self._token = token
         self._client = httpx.AsyncClient(timeout=30.0)
+        self._started = False
+
+    async def start(self) -> None:
+        self._started = True
+
+    async def stop(self) -> None:
+        self._started = False
+        await self._client.aclose()
+
+    async def send(self, message: OutgoingMessage) -> None:
+        await self.send_message(message.reply_to, message.text)
+
+    def health(self) -> ChannelHealth:
+        return ChannelHealth(connected=self._started, detail=f"WeChat API: {self._api_url}")
 
     async def send_message(self, contact: str, text: str, **kwargs: Any) -> bool:
         try:
@@ -83,9 +98,24 @@ class QQBotAdapter(ChannelAdapter):
     name = "qqbot"
 
     def __init__(self, api_url: str = "http://localhost:5700", token: str = "") -> None:
+        super().__init__()
         self._api_url = api_url.rstrip("/")
         self._token = token
         self._client = httpx.AsyncClient(timeout=30.0)
+        self._started = False
+
+    async def start(self) -> None:
+        self._started = True
+
+    async def stop(self) -> None:
+        self._started = False
+        await self._client.aclose()
+
+    async def send(self, message: OutgoingMessage) -> None:
+        await self.send_message(message.reply_to, message.text)
+
+    def health(self) -> ChannelHealth:
+        return ChannelHealth(connected=self._started, detail=f"QQBot API: {self._api_url}")
 
     async def send_message(self, target: str, text: str, **kwargs: Any) -> bool:
         group_id = kwargs.get("group_id")
@@ -124,11 +154,26 @@ class YuanbaoAdapter(ChannelAdapter):
     name = "yuanbao"
 
     def __init__(self, api_url: str = "", app_id: str = "", app_secret: str = "") -> None:
+        super().__init__()
         self._api_url = api_url
         self._app_id = app_id
         self._app_secret = app_secret
         self._client = httpx.AsyncClient(timeout=30.0)
         self._sticker_cache: dict[str, str] = {}
+        self._started = False
+
+    async def start(self) -> None:
+        self._started = True
+
+    async def stop(self) -> None:
+        self._started = False
+        await self._client.aclose()
+
+    async def send(self, message: OutgoingMessage) -> None:
+        await self.send_message(message.reply_to, message.text)
+
+    def health(self) -> ChannelHealth:
+        return ChannelHealth(connected=bool(self._started and self._api_url), detail="Yuanbao API")
 
     async def send_message(self, target: str, text: str, **kwargs: Any) -> bool:
         if not self._api_url:
@@ -160,10 +205,25 @@ class DingTalkAdapter(ChannelAdapter):
     name = "dingtalk"
 
     def __init__(self, webhook_url: str = "", access_token: str = "", secret: str = "") -> None:
+        super().__init__()
         self._webhook = webhook_url
         self._token = access_token
         self._secret = secret
         self._client = httpx.AsyncClient(timeout=30.0)
+        self._started = False
+
+    async def start(self) -> None:
+        self._started = True
+
+    async def stop(self) -> None:
+        self._started = False
+        await self._client.aclose()
+
+    async def send(self, message: OutgoingMessage) -> None:
+        await self.send_message(message.reply_to, message.text)
+
+    def health(self) -> ChannelHealth:
+        return ChannelHealth(connected=bool(self._started and self._webhook), detail="DingTalk webhook")
 
     async def send_message(self, target: str, text: str, **kwargs: Any) -> bool:
         url = target or self._webhook
@@ -199,8 +259,23 @@ class WhatsAppWebBridge(ChannelAdapter):
     name = "whatsapp_web"
 
     def __init__(self, bridge_url: str = "http://localhost:3000") -> None:
+        super().__init__()
         self._url = bridge_url.rstrip("/")
         self._client = httpx.AsyncClient(timeout=30.0)
+        self._started = False
+
+    async def start(self) -> None:
+        self._started = True
+
+    async def stop(self) -> None:
+        self._started = False
+        await self._client.aclose()
+
+    async def send(self, message: OutgoingMessage) -> None:
+        await self.send_message(message.reply_to, message.text)
+
+    def health(self) -> ChannelHealth:
+        return ChannelHealth(connected=self._started, detail=f"WhatsAppWeb bridge: {self._url}")
 
     async def send_message(self, chat_id: str, text: str, **kwargs: Any) -> bool:
         try:

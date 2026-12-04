@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import pytest
 
+pytest.importorskip("playwright", reason="Playwright is required for browser_vision tests")
+
 from hermclaw.tools.browser_tool import BrowserTool
 from hermclaw.tools.browser_vision import BrowserVisionTool
 

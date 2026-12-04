@@ -7,7 +7,7 @@ can never wire a profile up differently by accident.
 from __future__ import annotations
 
 import dataclasses
-from typing import Optional
+from typing import Any, Optional
 
 import structlog
 
@@ -79,6 +79,7 @@ class AgentRuntime:
     context_manager: Optional[ContextManager] = None
     rag_engine: Optional[Any] = None
     crystallizer: Optional[Any] = None
+    learning_graph: Optional[Any] = None
 
     async def aclose(self) -> None:
         if self.mcp_manager is not None:
@@ -89,6 +90,8 @@ class AgentRuntime:
             self.rag_engine.close()
         if self.context_manager is not None:
             self.context_manager.close()
+        if self.learning_graph is not None:
+            self.learning_graph.close()
         self.memory_store.close()
 
 
@@ -153,8 +156,9 @@ async def build_agent_runtime(
     dispatcher.register(KanbanTool())
     dispatcher.register(TodoTool())
 
-    # Multi-agent delegation
-    dispatcher.register(DelegateTool())
+    # Multi-agent delegation (factory wired below once agent & transports exist)
+    delegate_tool = DelegateTool()
+    dispatcher.register(delegate_tool)
 
     # Vector memory -- semantic search
     vector_db_path = paths.state_db.parent / "vector_memory.db"
@@ -198,9 +202,10 @@ async def build_agent_runtime(
     # PDF extraction
     dispatcher.register(PDFTool())
 
-    # Learning graph
-    from hermclaw.brain.learning_graph import LearningGraphTool
-    dispatcher.register(LearningGraphTool())
+    # Learning graph (isolated per profile)
+    from hermclaw.brain.learning_graph import LearningGraph, LearningGraphTool
+    learning_graph = LearningGraph(paths.state_db.parent / "learning_graph.db")
+    dispatcher.register(LearningGraphTool(learning_graph))
 
     # Fun / gamification
     dispatcher.register(VirtualPetTool())
@@ -313,12 +318,45 @@ async def build_agent_runtime(
     agent.skill_growth_engine = skill_growth_engine
     agent.reflection_config = config.brain.reflection
 
+    async def _subagent_factory(sub_prompt: str, preferred_tools: Optional[list[str]] = None) -> str:
+        child_dispatcher = ToolDispatcher(gate, self_healing_engine=dispatcher.self_healing)
+        allowed = set(preferred_tools) if preferred_tools else None
+        for tool_name, tool_obj in dispatcher._tools.items():
+            if tool_name == "delegate":
+                continue
+            if allowed is not None and tool_name not in allowed and tool_name not in ("file_read", "list_dir", "grep_search", "memory"):
+                continue
+            child_dispatcher.register(tool_obj)
+        child_agent = HermclawAgent(
+            profile=profile,
+            memory_store=memory_store,
+            identity_files=identity_files,
+            skill_registry=skill_registry,
+            tool_dispatcher=child_dispatcher,
+            transport=agent.transport,
+            model_config=agent.model_config,
+            fallbacks=agent.fallbacks,
+            max_tool_iterations=10,
+            vector_memory=vector_memory,
+            rag_engine=rag_engine,
+        )
+        child_sid = await memory_store.a_create_session(
+            channel="delegate",
+            model=agent.model_config.model_name,
+            title=f"Subagent: {sub_prompt[:50]}",
+        )
+        sub_result = await child_agent.run_turn(child_sid, sub_prompt)
+        return sub_result.text
+
+    delegate_tool._agent_factory = _subagent_factory
+
     return AgentRuntime(
         profile=profile, paths=paths, memory_store=memory_store, identity_files=identity_files,
         skill_registry=skill_registry, skill_growth_engine=skill_growth_engine,
         tool_dispatcher=dispatcher, agent=agent, mcp_manager=mcp_manager,
         vector_memory=vector_memory, context_manager=context_manager,
         rag_engine=rag_engine, crystallizer=crystallizer,
+        learning_graph=learning_graph,
     )
 
 

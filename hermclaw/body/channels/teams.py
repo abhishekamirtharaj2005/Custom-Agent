@@ -11,7 +11,7 @@ from typing import Any, Optional
 import httpx
 import structlog
 
-from hermclaw.body.channels.base import ChannelAdapter
+from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth, IncomingMessage, OutgoingMessage
 
 logger = structlog.get_logger(__name__)
 
@@ -22,10 +22,27 @@ class TeamsAdapter(ChannelAdapter):
     name = "teams"
 
     def __init__(self, webhook_url: str = "", tenant_id: str = "", client_id: str = "") -> None:
+        super().__init__()
         self._webhook_url = webhook_url
         self._tenant_id = tenant_id
         self._client_id = client_id
         self._client = httpx.AsyncClient(timeout=30.0)
+        self._started = False
+
+    async def start(self) -> None:
+        self._started = True
+        logger.info("teams.started")
+
+    async def stop(self) -> None:
+        self._started = False
+        await self._client.aclose()
+
+    async def send(self, message: OutgoingMessage) -> None:
+        await self.send_message(message.reply_to, message.text)
+
+    def health(self) -> ChannelHealth:
+        connected = bool(self._started and self._webhook_url)
+        return ChannelHealth(connected=connected, detail="Microsoft Teams webhook configured" if self._webhook_url else "webhook_url missing")
 
     async def send_message(self, channel: str, text: str, **kwargs: Any) -> bool:
         if not self._webhook_url:
@@ -62,9 +79,25 @@ class IMESSAGEAdapter(ChannelAdapter):
     name = "imessage"
 
     def __init__(self, api_url: str = "http://localhost:1234", password: str = "") -> None:
+        super().__init__()
         self._api_url = api_url.rstrip("/")
         self._password = password
         self._client = httpx.AsyncClient(timeout=30.0)
+        self._started = False
+
+    async def start(self) -> None:
+        self._started = True
+        logger.info("imessage.started", api_url=self._api_url)
+
+    async def stop(self) -> None:
+        self._started = False
+        await self._client.aclose()
+
+    async def send(self, message: OutgoingMessage) -> None:
+        await self.send_message(message.reply_to, message.text)
+
+    def health(self) -> ChannelHealth:
+        return ChannelHealth(connected=self._started, detail=f"BlueBubbles: {self._api_url}")
 
     async def send_message(self, chat_guid: str, text: str, **kwargs: Any) -> bool:
         try:
@@ -90,10 +123,26 @@ class GenericWebhookAdapter(ChannelAdapter):
     name = "webhook"
 
     def __init__(self, url: str = "", headers: dict[str, str] | None = None, method: str = "POST") -> None:
+        super().__init__()
         self._url = url
         self._headers = headers or {}
         self._method = method.upper()
         self._client = httpx.AsyncClient(timeout=30.0)
+        self._started = False
+
+    async def start(self) -> None:
+        self._started = True
+        logger.info("webhook.started")
+
+    async def stop(self) -> None:
+        self._started = False
+        await self._client.aclose()
+
+    async def send(self, message: OutgoingMessage) -> None:
+        await self.send_message(message.reply_to, message.text)
+
+    def health(self) -> ChannelHealth:
+        return ChannelHealth(connected=bool(self._started and self._url), detail=f"Webhook: {self._url[:40]}")
 
     async def send_message(self, target: str, text: str, **kwargs: Any) -> bool:
         url = target or self._url

@@ -89,8 +89,8 @@ class SkillCrystallizer:
         slug = _slugify(name)
         candidate_slug = slug
         counter = 2
-        # If directory already exists and isn't auto-generated, find unique name
-        while (self.skills_dir / candidate_slug).exists() and not (self.skills_dir / candidate_slug / "SKILL.md").exists():
+        # Find a unique directory slug so existing hand-authored or prior skills are never overwritten
+        while (self.skills_dir / candidate_slug).exists():
             candidate_slug = f"{slug}-{counter}"
             counter += 1
         slug = candidate_slug

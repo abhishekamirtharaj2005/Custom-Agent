@@ -269,6 +269,31 @@ def compact_ui_observation(content: str | list | dict) -> str:
         return f"[UI State: Window='{title}', Elements={len(elements)} interactive controls]"
 
     if isinstance(content, list):
+        has_tool_blocks = any(
+            isinstance(item, dict) and item.get("type") in ("tool_use", "tool_result")
+            for item in content
+        )
+        if has_tool_blocks:
+            compacted_blocks: list[dict[str, Any]] = []
+            for item in content:
+                if not isinstance(item, dict):
+                    compacted_blocks.append({"type": "text", "text": str(item)})
+                    continue
+                btype = item.get("type")
+                if btype == "tool_use":
+                    compacted_blocks.append(item)
+                elif btype == "tool_result":
+                    item_copy = dict(item)
+                    raw_c = item.get("content", "")
+                    if isinstance(raw_c, (str, list, dict)):
+                        item_copy["content"] = compact_ui_observation(raw_c)
+                    compacted_blocks.append(item_copy)
+                elif btype == "image_url" or "image" in item:
+                    compacted_blocks.append({"type": "text", "text": "[Screenshot captured: Full resolution stored externally]"})
+                elif "text" in item:
+                    compacted_blocks.append({"type": "text", "text": str(item["text"])})
+            return compacted_blocks
+
         text_parts = []
         for item in content:
             if isinstance(item, dict):
@@ -304,6 +329,8 @@ def normalize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 normalized[-1]["content"] = prev_content + content
             elif isinstance(prev_content, list):
                 normalized[-1]["content"] = prev_content + [{"type": "text", "text": str(content)}]
+            elif isinstance(content, list):
+                normalized[-1]["content"] = [{"type": "text", "text": str(prev_content)}] + content
             else:
                 normalized[-1]["content"] = [
                     {"type": "text", "text": str(prev_content)},
@@ -672,9 +699,18 @@ class ContextManager:
 
         injected_header = "\n\n".join(context_header_parts)
 
-        # 4. Working memory: keep the N most recent exchanges
+        # 4. Working memory: keep the N most recent exchanges without splitting tool_use/tool_result pairs
         keep_n = getattr(self.config, "recent_interactions_count", 4) * 2
-        working_tail = all_messages[-keep_n:] if len(all_messages) > keep_n else all_messages
+        if len(all_messages) > keep_n:
+            start_idx = len(all_messages) - keep_n
+            first_c = all_messages[start_idx].get("content")
+            if isinstance(first_c, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in first_c
+            ) and start_idx > 0:
+                start_idx -= 1
+            working_tail = all_messages[start_idx:]
+        else:
+            working_tail = all_messages
 
         assembled: list[dict[str, Any]] = []
 

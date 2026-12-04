@@ -146,10 +146,10 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "cpu": ["system_info"],
     "ram": ["system_info"],
     "disk": ["system_info"],
-    "code": ["code_exec"],
-    "python": ["code_exec"],
-    "execute": ["code_exec"],
-    "run": ["code_exec"],
+    "code": ["code_exec", "file_edit", "lsp"],
+    "python": ["code_exec", "lsp"],
+    "execute": ["code_exec", "shell"],
+    "run": ["code_exec", "shell"],
     "remember": ["memory", "session_search"],
     "recall": ["memory", "session_search"],
     "forget": ["memory"],
@@ -221,12 +221,8 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "patch": ["patch"],
     "diff": ["patch"],
     "apply": ["patch"],
-    "run": ["code_exec", "shell"],
-    "execute": ["code_exec", "shell"],
     "sandbox": ["code_exec"],
-    "python": ["code_exec"],
     "javascript": ["code_exec"],
-    "code": ["code_exec", "file_edit"],
     "process": ["process"],
     "background": ["process"],
     "screenshot": ["computer"],
@@ -307,6 +303,16 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "symbol": ["lsp"],
     "thermostat": ["home_assistant"],
     "home assistant": ["home_assistant"],
+    "browser vision": ["browser_vision", "browser"],
+    "som": ["browser_vision", "browser"],
+    "inspect page": ["browser_vision", "browser"],
+    "set of mark": ["browser_vision"],
+    "rag": ["rag_search"],
+    "codebase": ["rag_search", "grep_search"],
+    "index": ["rag_search"],
+    "crystallize": ["skill_crystallize"],
+    "save skill": ["skill_crystallize"],
+    "create skill": ["skill_crystallize"],
     "model": ["model_catalog"],
     "models": ["model_catalog"],
     "switch model": ["model_catalog"],
@@ -319,7 +325,7 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
 }
 
 # Maximum total tools to send to the model
-_MAX_TOOLS = 8
+_MAX_TOOLS = 10
 
 
 def select_tools_for_query(
@@ -328,9 +334,12 @@ def select_tools_for_query(
 ) -> list:  # list[ToolSpec]
     """Pick the most relevant tools for a user message.
 
-    Always includes _CORE_TOOLS. Adds extras based on keyword matches
-    in the user message, up to _MAX_TOOLS total.
+    Always includes _CORE_TOOLS. Adds keyword-matched tools first, then
+    ranks remaining specs by query-token overlap against tool name and
+    description up to _MAX_TOOLS total.
     """
+    import re
+
     msg_lower = user_message.lower()
     selected_names: set[str] = set(_CORE_TOOLS)
 
@@ -344,6 +353,29 @@ def select_tools_for_query(
     extras = [s for s in all_specs if s.name in selected_names and s.name not in _CORE_TOOLS]
 
     result = core + extras
+
+    # Semantic/token-overlap fallback against tool names & descriptions so
+    # paraphrased prompts still discover tools even without exact keyword hits.
+    if len(result) < _MAX_TOOLS:
+        query_tokens = {
+            t for t in re.findall(r"[a-z0-9]{3,}", msg_lower)
+            if t not in {"the", "and", "for", "with", "that", "this", "from", "you", "can", "please", "what", "how"}
+        }
+        if query_tokens:
+            already = {s.name for s in result}
+            scored: list[tuple[int, Any]] = []
+            for s in all_specs:
+                if s.name in already:
+                    continue
+                haystack = f"{s.name.replace('_', ' ')} {s.description}".lower()
+                hay_tokens = set(re.findall(r"[a-z0-9]{3,}", haystack))
+                score = len(query_tokens & hay_tokens)
+                if score > 0:
+                    scored.append((score, s))
+            scored.sort(key=lambda pair: pair[0], reverse=True)
+            for _score, s in scored[: _MAX_TOOLS - len(result)]:
+                result.append(s)
+
     if len(result) > _MAX_TOOLS:
         result = result[:_MAX_TOOLS]
 
@@ -673,9 +705,6 @@ class HermclawAgent:
 
         recent_summary = await self._build_recent_summary(session_id)
 
-        # Auto-recall: search persistent memory for relevant context
-        recalled_facts = await self._auto_recall(user_message)
-
         # Hybrid RAG: retrieve relevant skills, workspace code, and past solutions
         rag_context_block = ""
         if self.rag_engine is not None:
@@ -706,16 +735,18 @@ class HermclawAgent:
                 )
             except Exception as exc:
                 logger.warning("agent.budgeted_context_failed_fallback", error=str(exc))
-        elif recalled_facts and messages:
-            facts_text = "\n".join(f"- {f}" for f in recalled_facts)
-            augmented_content = (
-                f"{user_message}\n\n"
-                f"[Your memory recalls these relevant facts about the user. "
-                f"USE them in your response:]\n{facts_text}"
-            )
-            if messages[-1].get("role") == "user":
-                messages[-1] = {"role": "user", "content": augmented_content}
-            logger.info("agent.memory_recalled", facts_count=len(recalled_facts))
+        else:
+            recalled_facts = await self._auto_recall(user_message)
+            if recalled_facts and messages:
+                facts_text = "\n".join(f"- {f}" for f in recalled_facts)
+                augmented_content = (
+                    f"{user_message}\n\n"
+                    f"[Your memory recalls these relevant facts about the user. "
+                    f"USE them in your response:]\n{facts_text}"
+                )
+                if messages[-1].get("role") == "user":
+                    messages[-1] = {"role": "user", "content": augmented_content}
+                logger.info("agent.memory_recalled", facts_count=len(recalled_facts))
 
         all_tools = self.tool_dispatcher.specs()
         tools = select_tools_for_query(all_tools, user_message)
@@ -771,8 +802,8 @@ class HermclawAgent:
                         final_text = "I used several tools but couldn't produce a final answer. Please try rephrasing your question."
                 break
 
-            # Only stream the final response (not intermediate tool-use rounds)
-            use_stream = stream and len(tool_records) == 0
+            # Stream response deltas when requested
+            use_stream = stream
 
             # Retry up to 2 times if model returns completely empty
             response = None

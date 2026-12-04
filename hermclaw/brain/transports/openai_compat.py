@@ -87,7 +87,8 @@ class ChatCompletionsTransport(ProviderTransport):
             if tool_results:
                 for tr in tool_results:
                     out.append({"role": "tool", "tool_call_id": tr["tool_use_id"], "content": tr["content"]})
-                continue
+                if not text_parts and not tool_calls:
+                    continue
 
             msg: dict[str, Any] = {"role": role, "content": "\n".join(text_parts) if text_parts else ""}
             if tool_calls:

@@ -134,20 +134,27 @@ async def run_mcp_stdio(tool_dispatcher: Any) -> None:
     processes them, and writes responses to stdout.
     """
     server = MCPServer(tool_dispatcher)
+
+    use_pipe = sys.platform != "win32"
     reader = asyncio.StreamReader()
+    if use_pipe:
+        try:
+            loop = asyncio.get_running_loop()
+            await loop.connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(reader),
+                sys.stdin.buffer,
+            )
+        except NotImplementedError:
+            use_pipe = False
 
-    # Set up stdin reader
-    loop = asyncio.get_event_loop()
-    await loop.connect_read_pipe(
-        lambda: asyncio.StreamReaderProtocol(reader),
-        sys.stdin.buffer,
-    )
-
-    logger.info("mcp.server_started", transport="stdio")
+    logger.info("mcp.server_started", transport="stdio", pipe=use_pipe)
 
     while True:
         try:
-            line = await reader.readline()
+            if use_pipe:
+                line = await reader.readline()
+            else:
+                line = await asyncio.to_thread(sys.stdin.buffer.readline)
             if not line:
                 break  # EOF
 

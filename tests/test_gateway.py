@@ -109,10 +109,11 @@ async def test_post_config_rejects_invalid_and_leaves_running_config_untouched(g
     gw = Gateway()
     await gw.start()
     try:
+        before_config = gw.config.model_dump()
         client = TestClient(gw.app)
         r = client.post("/config", content="agent:\n  bogus_key_not_allowed: true\n")
         assert r.status_code == 422
-        assert gw.config.tools.shell_enabled is False
+        assert gw.config.model_dump() == before_config
     finally:
         await gw.stop()
 

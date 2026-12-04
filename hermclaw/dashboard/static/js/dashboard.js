@@ -460,7 +460,7 @@ function setupChatHandlers() {
       const selectedOpt = modelSelectEl?.selectedOptions ? modelSelectEl.selectedOptions[0] : null;
       const selectedModel = selectedOpt?.value || modelSelectEl?.value;
       const selectedProvider = selectedOpt?.dataset?.provider;
-      const res = await fetch('/api/chat', {
+      const res = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -470,16 +470,16 @@ function setupChatHandlers() {
           provider: selectedProvider || undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        showToast(data.detail || 'Error from agent', 'error');
+      if (!res.ok || !res.body) {
+        const errData = await res.json().catch(() => ({}));
+        showToast(errData.detail || 'Error from agent', 'error');
         const errRow = document.createElement('div');
         errRow.className = 'chat-msg-row assistant';
         errRow.innerHTML = `
           <div class="msg-avatar assistant">⚠️</div>
           <div class="msg-bubble" style="border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.08);">
             <div style="color: #f87171; font-weight: 600; margin-bottom: 0.3rem;">Agent Error</div>
-            <div style="color: #fca5a5; font-size: 0.9rem;">${escapeHtml(data.detail || 'Error from agent')}</div>
+            <div style="color: #fca5a5; font-size: 0.9rem;">${escapeHtml(errData.detail || 'Error from agent')}</div>
           </div>
         `;
         stream.appendChild(errRow);
@@ -487,8 +487,53 @@ function setupChatHandlers() {
         return;
       }
 
+      const agentRow = document.createElement('div');
+      agentRow.className = 'chat-msg-row assistant';
+      const liveBubble = document.createElement('div');
+      liveBubble.className = 'msg-bubble';
+      liveBubble.textContent = '';
+      agentRow.innerHTML = `<div class="msg-avatar assistant">🦞</div>`;
+      agentRow.appendChild(liveBubble);
+      stream.appendChild(agentRow);
 
-      // Append assistant bubble
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = '';
+      let streamedText = '';
+      let data = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        const events = sseBuffer.split('\n\n');
+        sseBuffer = events.pop() || '';
+        for (const ev of events) {
+          for (const line of ev.split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            const raw = line.slice(5).trim();
+            if (!raw) continue;
+            try {
+              const msg = JSON.parse(raw);
+              if (msg.type === 'chunk' && msg.content) {
+                streamedText += msg.content;
+                liveBubble.innerHTML = formatMarkdown(streamedText);
+                stream.scrollTop = stream.scrollHeight;
+              } else if (msg.type === 'done' && msg.data) {
+                data = msg.data;
+              }
+            } catch (_) {
+              // Ignore malformed partial SSE frame
+            }
+          }
+        }
+      }
+
+      if (!data) {
+        data = { text: streamedText, tools_executed: [], elapsed_seconds: 0, output_tokens: 0 };
+      }
+
+      // Render final enriched assistant bubble
       let toolsHtml = '';
       if (data.tools_executed && data.tools_executed.length > 0) {
         toolsHtml = data.tools_executed.map(te => {
@@ -525,20 +570,14 @@ function setupChatHandlers() {
         setTimeout(loadArtifactsList, 500);
       }
 
-      const agentRow = document.createElement('div');
-      agentRow.className = 'chat-msg-row assistant';
-      agentRow.innerHTML = `
-        <div class="msg-avatar assistant">🦞</div>
-        <div class="msg-bubble">
-          ${toolsHtml}
-          <div>${formatMarkdown(data.text || '(empty response)')}</div>
-          ${previewBtnHtml}
-          <div class="text-dim text-sm" style="margin-top: 0.4rem; font-family: var(--font-mono);">
-            ⏱️ ${data.elapsed_seconds || 0}s • 🔢 ${data.output_tokens || 0} tokens
-          </div>
+      liveBubble.innerHTML = `
+        ${toolsHtml}
+        <div>${formatMarkdown(data.text || '(empty response)')}</div>
+        ${previewBtnHtml}
+        <div class="text-dim text-sm" style="margin-top: 0.4rem; font-family: var(--font-mono);">
+          ⏱️ ${data.elapsed_seconds || 0}s • 🔢 ${data.output_tokens || 0} tokens
         </div>
       `;
-      stream.appendChild(agentRow);
       stream.scrollTop = stream.scrollHeight;
     } catch (err) {
       showToast('Error communicating with agent', 'error');

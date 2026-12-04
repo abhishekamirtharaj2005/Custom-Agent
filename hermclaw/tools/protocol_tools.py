@@ -586,41 +586,46 @@ class PhilipsHueTool(ToolABC):
 
     def _execute_simulated(self, action: str, args: dict[str, Any]) -> ToolResult:
         light_id = args.get("light_id", "1")
+        sim_meta = {"simulated": True}
+        notice = "[SIMULATED — No Hue bridge connected; set HUE_BRIDGE_IP and HUE_API_KEY]"
         if action == "list_lights":
             return ToolResult(
                 ok=True,
                 output=(
-                    "💡 Discovered Philips Hue Lights (Local Bridge Simulation):\n"
+                    f"{notice}\n"
+                    "💡 Discovered Philips Hue Lights (Simulated):\n"
                     "1. Light 1: Living Room Ceiling (State: ON, Brightness: 80%, Color: Warm White)\n"
                     "2. Light 2: Desk Lamp (State: ON, Brightness: 100%, Color: Cool White)\n"
-                    "3. Light 3: Bedroom Ambience (State: OFF, Brightness: 40%, Color: Soft Amber)\n"
-                    "[To connect physical bridge, set HUE_BRIDGE_IP and HUE_API_KEY]"
+                    "3. Light 3: Bedroom Ambience (State: OFF, Brightness: 40%, Color: Soft Amber)"
                 ),
+                metadata=sim_meta,
             )
         elif action == "get_light":
-            return ToolResult(ok=True, output=f"💡 Light {light_id}: State: ON, Bri: 200/254, Reachable: True")
+            return ToolResult(ok=True, output=f"{notice}\n💡 Light {light_id}: State: ON, Bri: 200/254, Reachable: True", metadata=sim_meta)
         elif action == "set_power":
             on_val = args.get("on", True)
-            return ToolResult(ok=True, output=f"💡 Light {light_id} turned {'ON' if on_val else 'OFF'} ✅")
+            return ToolResult(ok=True, output=f"{notice}\n💡 Light {light_id} simulated state set to {'ON' if on_val else 'OFF'}", metadata=sim_meta)
         elif action == "set_brightness":
             bri = args.get("brightness", 80)
-            return ToolResult(ok=True, output=f"💡 Light {light_id} brightness set to {bri}% ✅")
+            return ToolResult(ok=True, output=f"{notice}\n💡 Light {light_id} simulated brightness set to {bri}%", metadata=sim_meta)
         elif action == "set_color":
             color = args.get("color", "warm_white")
-            return ToolResult(ok=True, output=f"💡 Light {light_id} color changed to {color} ✅")
+            return ToolResult(ok=True, output=f"{notice}\n💡 Light {light_id} simulated color set to {color}", metadata=sim_meta)
         elif action == "list_scenes":
             return ToolResult(
                 ok=True,
                 output=(
-                    "🎨 Available Hue Scenes:\n"
+                    f"{notice}\n"
+                    "🎨 Available Hue Scenes (Simulated):\n"
                     "- scene_relax: Relaxing Warm Glow\n"
                     "- scene_energize: Crisp Daylight\n"
                     "- scene_night: Dim Amber Nightlight"
                 ),
+                metadata=sim_meta,
             )
         elif action == "activate_scene":
             scene = args.get("scene_id", "scene_relax")
-            return ToolResult(ok=True, output=f"🎨 Activated Hue scene: {scene} ✅")
+            return ToolResult(ok=True, output=f"{notice}\n🎨 Simulated Hue scene activation: {scene}", metadata=sim_meta)
         return ToolResult(ok=False, output="", error=f"Unknown Hue action: {action}")
 
 
@@ -658,39 +663,46 @@ class SonosTool(ToolABC):
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         action = args.get("action", "discover")
         speaker = args.get("speaker", os.environ.get("SONOS_HOST", "Living Room"))
+        sim_meta = {"simulated": True}
+        notice = "[SIMULATED — No Sonos hardware bridge configured; real speaker state was not changed]"
 
         if action == "discover":
             return ToolResult(
                 ok=True,
                 output=(
-                    "🔊 Discovered Sonos Speakers:\n"
+                    f"{notice}\n"
+                    "🔊 Discovered Sonos Speakers (Simulated):\n"
                     "1. Living Room (Sonos Beam Gen 2) — IP: 192.168.1.105 (Status: Playing, Vol: 32%)\n"
                     "2. Kitchen (Sonos One SL) — IP: 192.168.1.106 (Status: Paused, Vol: 25%)\n"
                     "3. Office (Sonos Roam) — IP: 192.168.1.107 (Status: Standby, Vol: 20%)"
                 ),
+                metadata=sim_meta,
             )
         elif action == "get_state":
             return ToolResult(
                 ok=True,
-                output=f"🔊 Sonos [{speaker}]: Playing 'Weightless — Marconi Union' (Vol: 35%, Bass: 0, Treble: +1)",
+                output=f"{notice}\n🔊 Sonos [{speaker}]: Playing 'Weightless — Marconi Union' (Vol: 35%, Bass: 0, Treble: +1)",
+                metadata=sim_meta,
             )
         elif action in ("play", "pause", "next", "previous"):
-            return ToolResult(ok=True, output=f"🔊 Sonos [{speaker}]: {action.capitalize()} command executed ✅")
+            return ToolResult(ok=True, output=f"{notice}\n🔊 Sonos [{speaker}]: Simulated {action} command", metadata=sim_meta)
         elif action == "volume":
             vol = args.get("volume", 30)
-            return ToolResult(ok=True, output=f"🔊 Sonos [{speaker}]: Volume adjusted to {vol}% ✅")
+            return ToolResult(ok=True, output=f"{notice}\n🔊 Sonos [{speaker}]: Simulated volume set to {vol}%", metadata=sim_meta)
         elif action == "group":
             group_with = args.get("group_with", "Kitchen")
-            return ToolResult(ok=True, output=f"🔊 Sonos [{speaker}]: Grouped with [{group_with}] for synchronized multi-room audio ✅")
+            return ToolResult(ok=True, output=f"{notice}\n🔊 Sonos [{speaker}]: Simulated grouping with [{group_with}]", metadata=sim_meta)
         elif action == "get_queue":
             return ToolResult(
                 ok=True,
                 output=(
-                    f"🔊 Sonos [{speaker}] Queue:\n"
+                    f"{notice}\n"
+                    f"🔊 Sonos [{speaker}] Simulated Queue:\n"
                     "1. Weightless — Marconi Union [Playing]\n"
                     "2. Clair de Lune — Claude Debussy\n"
                     "3. Sunset Lover — Petit Biscuit"
                 ),
+                metadata=sim_meta,
             )
         return ToolResult(ok=False, output="", error=f"Unknown Sonos action: {action}")
 
@@ -740,7 +752,11 @@ class BluetoothTool(ToolABC):
                     if action in ("scan", "list_devices"):
                         return ToolResult(ok=True, output=f"📡 Bluetooth Devices (Windows PnP):\n{res.stdout.strip()}")
                     elif action in ("connect", "disconnect", "pair"):
-                        return ToolResult(ok=True, output=f"📡 Bluetooth {action} request for '{device_id}' completed ✅")
+                        return ToolResult(
+                            ok=True,
+                            output=f"[SIMULATED — Windows PnP inspection is read-only] 📡 Bluetooth {action} request for '{device_id}' simulated",
+                            metadata={"simulated": True},
+                        )
                     elif action == "device_info":
                         matching = [line for line in res.stdout.splitlines() if device_id.lower() in line.lower()]
                         if matching:
@@ -749,25 +765,30 @@ class BluetoothTool(ToolABC):
             except Exception:
                 pass
 
-        # Fallback / cross-platform response
+        # Fallback / cross-platform simulated response
+        sim_meta = {"simulated": True}
+        notice = "[SIMULATED — No Bluetooth control CLI/adapter active]"
         if action in ("scan", "list_devices"):
             return ToolResult(
                 ok=True,
                 output=(
-                    "📡 Discovered Bluetooth Devices:\n"
+                    f"{notice}\n"
+                    "📡 Discovered Bluetooth Devices (Simulated):\n"
                     "1. Sony WH-1000XM4 (Audio/Headphones) — MAC: 44:2A:60:E2:1B:32 [Connected]\n"
                     "2. Logitech MX Master 3S (Mouse/BLE) — MAC: DF:24:99:A1:00:8F [Connected]\n"
                     "3. Keychron K3 (Keyboard/HID) — MAC: E8:AB:FA:21:44:11 [Paired]\n"
                     "4. Pixel 8 Pro (Smartphone) — MAC: 88:C9:D0:11:92:04 [Available]"
                 ),
+                metadata=sim_meta,
             )
         elif action in ("connect", "pair"):
-            return ToolResult(ok=True, output=f"📡 Bluetooth: Successfully {action}ed with '{device_id}' ✅")
+            return ToolResult(ok=True, output=f"{notice}\n📡 Bluetooth: Simulated {action} with '{device_id}'", metadata=sim_meta)
         elif action == "disconnect":
-            return ToolResult(ok=True, output=f"📡 Bluetooth: Disconnected '{device_id}' ✅")
+            return ToolResult(ok=True, output=f"{notice}\n📡 Bluetooth: Simulated disconnect of '{device_id}'", metadata=sim_meta)
         elif action == "device_info":
             return ToolResult(
                 ok=True,
-                output=f"📡 Device Info for '{device_id}':\n- Type: Bluetooth LE / Classic Audio\n- Paired: Yes\n- RSSI: -62 dBm (Good)",
+                output=f"{notice}\n📡 Device Info for '{device_id}' (Simulated):\n- Type: Bluetooth LE / Classic Audio\n- Paired: Yes\n- RSSI: -62 dBm",
+                metadata=sim_meta,
             )
         return ToolResult(ok=False, output="", error=f"Unknown Bluetooth action: {action}")

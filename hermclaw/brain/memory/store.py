@@ -267,3 +267,6 @@ class MemoryStore:
 
     async def a_end_session(self, session_id: str) -> None:
         await asyncio.to_thread(self.end_session, session_id)
+
+    async def a_get_session(self, session_id: str) -> Optional[SessionRow]:
+        return await asyncio.to_thread(self.get_session, session_id)

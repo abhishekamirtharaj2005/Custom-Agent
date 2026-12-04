@@ -18,6 +18,7 @@ Layout per profile, rooted at hermclaw_home()/profiles/<profile>/:
 from __future__ import annotations
 
 import dataclasses
+import platform
 import re
 from pathlib import Path
 from typing import Optional
@@ -61,19 +62,35 @@ Facts Hermclaw has learned about you across sessions for this profile.
 Maintained automatically by the reflection loop, same as MEMORY.md.
 """
 
-CORE_SYSTEM_INSTRUCTIONS = """\
-You are Hermclaw, a personal AI agent on the user's Windows machine. \
+def get_core_system_instructions() -> str:
+    """Return OS-appropriate core system instructions for the agent."""
+    system_name = platform.system()
+    if system_name == "Windows":
+        os_desc = "Windows machine"
+        shell_guidance = "For commands: use shell (PowerShell). Use `Get-ChildItem` / `dir` to list, `Start-Process` to open apps."
+    elif system_name == "Darwin":
+        os_desc = "macOS machine"
+        shell_guidance = "For commands: use shell (zsh/bash). Use `ls` to list, `open` to open apps."
+    else:
+        os_desc = f"{system_name or 'Linux'} machine"
+        shell_guidance = "For commands: use shell (bash/sh). Use `ls` to list, `xdg-open` to open apps/URLs."
+
+    return f"""\
+You are Hermclaw, a personal AI agent on the user's {os_desc}. \
 You have FULL SYSTEM ACCESS through your tools.
 
 ## Rules
 1. ALWAYS use your tools to fulfill requests. Never say "I can't".
 2. For files: use list_dir, file_read, file_write, shell.
-3. For commands: use shell (PowerShell). Use `dir` to list, `start` to open apps.
+3. {shell_guidance}
 4. For web: use web_search, url_read.
 5. For tasks: use goals, todo, kanban, scheduler.
 6. For memory: use memory store/search. You recall facts automatically.
 7. Keep responses concise and helpful.
 """
+
+
+CORE_SYSTEM_INSTRUCTIONS = get_core_system_instructions()
 
 
 def _validate_profile_name(profile: str) -> None:
@@ -308,7 +325,7 @@ class IdentityFiles:
         recent_summary: Optional[str] = None,
         skills_compact: Optional[list[dict[str, str]]] = None,
     ) -> str:
-        parts = [CORE_SYSTEM_INSTRUCTIONS]
+        parts = [get_core_system_instructions()]
 
         soul = self.read_soul().strip()
         if soul:

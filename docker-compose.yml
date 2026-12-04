@@ -5,24 +5,24 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: hermclaw
+    container_name: hermclaw-gateway
     restart: unless-stopped
+    command: ["hermclaw", "serve"]
     ports:
-      - "8765:8765"   # WebSocket gateway
-      - "8080:8080"   # HTTP API
+      - "18789:18789"   # Gateway HTTP & WebSocket API
     volumes:
       - hermclaw_data:/home/hermclaw/.hermclaw
-      - ./hermclaw.yaml:/home/hermclaw/.hermclaw/hermclaw.yaml:ro
+      - ./hermclaw.example.yaml:/home/hermclaw/.hermclaw/hermclaw.yaml:ro
     environment:
+      - HERMCLAW_HOME=/home/hermclaw/.hermclaw
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
-      - BRAVE_API_KEY=${BRAVE_API_KEY:-}
-      - ELEVENLABS_API_KEY=${ELEVENLABS_API_KEY:-}
-      - XAI_API_KEY=${XAI_API_KEY:-}
-      - HERMCLAW_LOG_LEVEL=${HERMCLAW_LOG_LEVEL:-INFO}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OLLAMA_API_BASE=${OLLAMA_API_BASE:-http://host.docker.internal:11434/v1}
+      - OLLAMA_API_KEY=${OLLAMA_API_KEY:-ollama}
     healthcheck:
-      test: ["CMD", "hermclaw", "status"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18789/health')"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -32,6 +32,33 @@ services:
         limits:
           memory: 2G
           cpus: "2.0"
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hermclaw-dashboard
+    restart: unless-stopped
+    command: ["hermclaw", "dashboard", "--host", "0.0.0.0", "--port", "18790", "--no-open-browser"]
+    ports:
+      - "18790:18790"   # Web Dashboard SPA
+    volumes:
+      - hermclaw_data:/home/hermclaw/.hermclaw
+      - ./hermclaw.example.yaml:/home/hermclaw/.hermclaw/hermclaw.yaml:ro
+    environment:
+      - HERMCLAW_HOME=/home/hermclaw/.hermclaw
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OLLAMA_API_BASE=${OLLAMA_API_BASE:-http://host.docker.internal:11434/v1}
+      - OLLAMA_API_KEY=${OLLAMA_API_KEY:-ollama}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18790/api/overview')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
 volumes:
   hermclaw_data:
