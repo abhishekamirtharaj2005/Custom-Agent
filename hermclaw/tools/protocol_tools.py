@@ -419,16 +419,22 @@ class HomeAssistantTool(ToolABC):
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
-        ha_url = os.environ.get("HA_URL", "http://localhost:8123")
+        ha_url = os.environ.get("HA_URL", "http://localhost:8123").rstrip("/")
         ha_token = os.environ.get("HA_TOKEN")
         if not ha_token:
             return ToolResult(ok=False, output="", error="HA_TOKEN not set.")
 
+        from urllib.parse import urlparse
+        parsed_ha = urlparse(ha_url)
+        if parsed_ha.scheme not in ("http", "https") or not parsed_ha.hostname:
+            return ToolResult(ok=False, output="", error="Invalid HA_URL configuration.")
+
         headers = {"Authorization": f"Bearer {ha_token}", "Content-Type": "application/json"}
         action = args["action"]
+        safe_seg = re.compile(r"^[A-Za-z0-9_.\-]{1,120}$")
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 if action == "list_entities":
                     resp = await client.get(f"{ha_url}/api/states", headers=headers)
                     entities = resp.json()
@@ -436,13 +442,17 @@ class HomeAssistantTool(ToolABC):
                     return ToolResult(ok=True, output="\n".join(lines))
 
                 elif action == "get_state":
-                    entity_id = args.get("entity_id", "")
+                    entity_id = str(args.get("entity_id", "")).strip()
+                    if not safe_seg.match(entity_id):
+                        return ToolResult(ok=False, output="", error=f"Invalid entity_id: {entity_id!r}")
                     resp = await client.get(f"{ha_url}/api/states/{entity_id}", headers=headers)
                     data = resp.json()
                     return ToolResult(ok=True, output=f"{entity_id}: {data.get('state', 'unknown')}")
 
                 elif action in ("toggle", "turn_on", "turn_off"):
-                    entity_id = args.get("entity_id", "")
+                    entity_id = str(args.get("entity_id", "")).strip()
+                    if not safe_seg.match(entity_id):
+                        return ToolResult(ok=False, output="", error=f"Invalid entity_id: {entity_id!r}")
                     domain = entity_id.split(".")[0] if "." in entity_id else "homeassistant"
                     resp = await client.post(
                         f"{ha_url}/api/services/{domain}/{action}",
@@ -451,8 +461,10 @@ class HomeAssistantTool(ToolABC):
                     return ToolResult(ok=True, output=f"✅ {action} {entity_id}")
 
                 elif action == "call_service":
-                    domain = args.get("domain", "")
-                    service = args.get("service", "")
+                    domain = str(args.get("domain", "")).strip()
+                    service = str(args.get("service", "")).strip()
+                    if not (safe_seg.match(domain) and safe_seg.match(service)):
+                        return ToolResult(ok=False, output="", error="Invalid Home Assistant domain or service name.")
                     data = args.get("service_data", {})
                     resp = await client.post(
                         f"{ha_url}/api/services/{domain}/{service}",
@@ -515,6 +527,12 @@ class PhilipsHueTool(ToolABC):
         action = args.get("action", "list_lights")
         bridge_ip = str(args.get("bridge_ip") or os.environ.get("HUE_BRIDGE_IP", "")).strip()
         api_key = os.environ.get("HUE_API_KEY", "").strip()
+        if bridge_ip:
+            import ipaddress
+            try:
+                ipaddress.ip_address(bridge_ip)
+            except ValueError:
+                return ToolResult(ok=False, output="", error=f"Invalid Philips Hue bridge IP address: {bridge_ip!r}")
 
         if action == "discover_bridge":
             bridges = await discover_hue_bridges(timeout=2.0)

@@ -82,6 +82,7 @@ class AgentRuntime:
     crystallizer: Optional[Any] = None
     learning_graph: Optional[Any] = None
     web_policy: Optional[WebSearchPolicy] = None
+    sentinel: Optional[Any] = None
 
     async def aclose(self) -> None:
         if self.mcp_manager is not None:
@@ -94,6 +95,8 @@ class AgentRuntime:
             self.context_manager.close()
         if self.learning_graph is not None:
             self.learning_graph.close()
+        if self.sentinel is not None and getattr(self.sentinel, "store", None) is not None:
+            self.sentinel.store.close()
         self.memory_store.close()
 
 
@@ -117,9 +120,36 @@ async def build_agent_runtime(
 
     web_policy = WebSearchPolicy.from_config(config.tools)
     gate = build_approval_gate(mode=config.tools.approvals.mode)
-    dispatcher = ToolDispatcher(gate, web_policy=web_policy)
+    from hermclaw.sentinel.behavior import BehaviorThresholds
+    from hermclaw.sentinel.gateway import SentinelGateway
+
+    sentinel = SentinelGateway(
+        web_policy=web_policy,
+        filesystem_scope=config.tools.filesystem_scope,
+        shell_enabled=config.tools.shell_enabled,
+        network_enabled=config.tools.network_enabled,
+        opa_url=config.sentinel.opa.url if config.sentinel.opa.enabled else None,
+        opa_fail_closed=config.sentinel.opa.fail_closed,
+        intent_lock_ttl_seconds=float(config.sentinel.intent_lock_ttl_seconds),
+        approval_timeout_seconds=float(config.sentinel.approval_timeout_seconds),
+        approval_gate_mode=config.tools.approvals.mode,
+        thresholds=BehaviorThresholds(
+            low_risk=config.sentinel.thresholds.low_risk,
+            suspicious=config.sentinel.thresholds.suspicious,
+            high_risk=config.sentinel.thresholds.high_risk,
+            critical=config.sentinel.thresholds.critical,
+        ),
+        enable_behavior=config.sentinel.enabled,
+        enable_memory_guard=config.sentinel.enabled and config.sentinel.memory_protection_enabled,
+        enable_recovery=config.sentinel.enabled and config.sentinel.reversible_snapshots_enabled,
+        enable_agent_isolation=config.sentinel.enabled and config.sentinel.strict_subagent_isolation,
+    )
+    if sentinel.memory_guard is not None:
+        identity_files.memory_guard = sentinel.memory_guard
+    dispatcher = ToolDispatcher(gate, web_policy=web_policy, sentinel=sentinel)
 
     workspace = str(paths.workspace_dir)
+    fs_scope = config.tools.filesystem_scope
 
     if config.tools.shell_enabled:
         dispatcher.register(
@@ -134,12 +164,12 @@ async def build_agent_runtime(
             )
         )
 
-    # File tools -- structured file manipulation
-    dispatcher.register(FileReadTool())
-    dispatcher.register(FileWriteTool())
-    dispatcher.register(FileEditTool())
-    dispatcher.register(ListDirTool())
-    dispatcher.register(GrepSearchTool())
+    # File tools -- structured file manipulation (scoped by tools.filesystem_scope)
+    dispatcher.register(FileReadTool(filesystem_scope=fs_scope))
+    dispatcher.register(FileWriteTool(filesystem_scope=fs_scope))
+    dispatcher.register(FileEditTool(filesystem_scope=fs_scope))
+    dispatcher.register(ListDirTool(filesystem_scope=fs_scope))
+    dispatcher.register(GrepSearchTool(filesystem_scope=fs_scope))
 
     # Web tools -- search and URL reading (all bound to shared WebSearchPolicy)
     dispatcher.register(WebSearchTool(web_policy=web_policy))
@@ -185,6 +215,9 @@ async def build_agent_runtime(
     # Vector memory -- semantic search
     vector_db_path = paths.state_db.parent / "vector_memory.db"
     vector_memory = VectorMemory(vector_db_path, chat_model_name=config.brain.model.model_name)
+    vector_memory.profile = profile
+    if sentinel.memory_guard is not None:
+        vector_memory.memory_guard = sentinel.memory_guard
     dispatcher.register(MemoryManageTool(vector_memory))
 
     # Hybrid RAG & Dynamic Skill Crystallization
@@ -219,7 +252,7 @@ async def build_agent_runtime(
     dispatcher.register(PatchTool(filesystem_scope=workspace))
 
     # Git checkpoint management
-    dispatcher.register(GitTool())
+    dispatcher.register(GitTool(default_cwd=workspace))
 
     # PDF extraction
     dispatcher.register(PDFTool())
@@ -327,6 +360,8 @@ async def build_agent_runtime(
         config=config.brain.memory,
         vector_memory=vector_memory,
     )
+    if sentinel.memory_guard is not None:
+        context_manager.memory_guard = sentinel.memory_guard
 
     agent = HermclawAgent(
         profile=profile, memory_store=memory_store, identity_files=identity_files,
@@ -349,8 +384,66 @@ async def build_agent_runtime(
             gate,
             self_healing_engine=dispatcher.self_healing,
             web_policy=web_policy,
+            sentinel=sentinel,
         )
+        from hermclaw.sentinel.models import ExecutionContext, TrustLevel, get_current_context
+
+        parent_ctx = get_current_context() or ExecutionContext(
+            principal_id="owner:local",
+            agent_id="primary",
+            profile=profile,
+            channel="direct",
+            source_trust=TrustLevel.USER_AUTHORIZED,
+        )
+        child_sid = await memory_store.a_create_session(
+            channel="delegate",
+            model=agent.model_config.model_name,
+            title=f"Subagent: {sub_prompt[:50]}",
+        )
+
+        # Determine strict attenuated persona & toolset via AgentIsolationManager
         allowed = set(preferred_tools) if preferred_tools else None
+        persona_name = "worker"
+        if allowed is not None:
+            if "file_write" in allowed or "patch" in allowed or "shell" in allowed:
+                persona_name = "coder"
+            elif "lsp" in allowed:
+                persona_name = "reviewer"
+            elif "web_search" in allowed or "url_read" in allowed:
+                persona_name = "researcher"
+
+        if sentinel.agent_isolation is not None:
+            sub_ctx, isolated_tools, _tok = sentinel.agent_isolation.issue_subagent_identity(
+                parent_context=parent_ctx,
+                role_persona=persona_name,
+                parent_tools=list(dispatcher._tools.keys()),
+                requested_tools=preferred_tools,
+                working_dir=working_dir,
+            )
+            if not working_dir:
+                # Preserve existing repo readability unless isolated worktree explicitly requested
+                sub_ctx.workspace_scope = None
+            sub_ctx.session_id = child_sid
+        else:
+            isolated_tools = {
+                t for t in dispatcher._tools
+                if t not in ("delegate", "plan_verify", "playbook")
+                and (allowed is None or t in allowed)
+            }
+            sub_ctx = ExecutionContext(
+                principal_id=parent_ctx.principal_id,
+                agent_id=f"sub_{child_sid[:10]}",
+                profile=profile,
+                session_id=child_sid,
+                task_id=f"subtask_{child_sid[:10]}",
+                channel="delegate",
+                source_trust=parent_ctx.source_trust,
+                interactive_approver=parent_ctx.interactive_approver,
+                parent_agent_id=parent_ctx.agent_id,
+                workspace_scope=working_dir,
+                is_background=parent_ctx.is_background,
+                surface="delegate",
+            )
 
         # If isolated in a git worktree / custom working_dir, bind workspace tools strictly to working_dir
         scoped_overrides: dict[str, Any] = {}
@@ -376,9 +469,7 @@ async def build_agent_runtime(
                 )
 
         for tool_name, tool_obj in dispatcher._tools.items():
-            if tool_name in ("delegate", "plan_verify", "playbook"):
-                continue
-            if allowed is not None and tool_name not in allowed and tool_name not in ("file_read", "list_dir", "grep_search", "memory", "file_write", "file_edit", "patch", "shell", "git"):
+            if tool_name not in isolated_tools:
                 continue
             child_dispatcher.register(scoped_overrides.get(tool_name, tool_obj))
 
@@ -395,17 +486,12 @@ async def build_agent_runtime(
             vector_memory=vector_memory,
             rag_engine=rag_engine,
         )
-        child_sid = await memory_store.a_create_session(
-            channel="delegate",
-            model=agent.model_config.model_name,
-            title=f"Subagent: {sub_prompt[:50]}",
-        )
         effective_prompt = (
             f"[Workspace Directory: {working_dir} — use paths inside this directory]\n\n{sub_prompt}"
             if working_dir
             else sub_prompt
         )
-        sub_result = await child_agent.run_turn(child_sid, effective_prompt)
+        sub_result = await child_agent.run_turn(child_sid, effective_prompt, execution_context=sub_ctx)
         return sub_result.text
 
     delegate_tool._agent_factory = _subagent_factory
@@ -420,7 +506,7 @@ async def build_agent_runtime(
         tool_dispatcher=dispatcher, agent=agent, mcp_manager=mcp_manager,
         vector_memory=vector_memory, context_manager=context_manager,
         rag_engine=rag_engine, crystallizer=crystallizer,
-        learning_graph=learning_graph, web_policy=web_policy,
+        learning_graph=learning_graph, web_policy=web_policy, sentinel=sentinel,
     )
 
 

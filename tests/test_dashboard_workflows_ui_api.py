@@ -28,7 +28,7 @@ def _init_git_repo(repo_dir: Path) -> None:
 def test_workflows_tab_markup_and_js_served(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("hermclaw.dashboard.service.hermclaw_home", lambda: tmp_path)
     app = create_dashboard_app(service=DashboardService())
-    client = TestClient(app)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
 
     html = client.get("/").text
     assert 'id="nav-workflows"' in html
@@ -74,7 +74,8 @@ def test_dashboard_swarm_and_worktree_lifecycle(monkeypatch, tmp_path: Path):
         return fake_runtime
 
     monkeypatch.setattr(svc, "get_runtime", _fake_get_runtime)
-    client = TestClient(create_dashboard_app(service=svc))
+    app = create_dashboard_app(service=svc)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
 
     # 1. Swarm roles
     roles_res = client.get("/api/swarm/roles")

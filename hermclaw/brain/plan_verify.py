@@ -347,13 +347,21 @@ class PlanVerifyEngine:
         run_lsp: bool = True,
         checkpoint: Optional[WorkspaceCheckpoint] = None,
         cmd_runner: Optional[Callable[[str, str], Awaitable[Any]]] = None,
+        lsp_runner: Optional[Callable[[str], Awaitable[Any]]] = None,
     ) -> VerificationReport:
+        from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
+        from hermclaw.tools.base import check_dangerous_command
+
         ws = Path(os.path.expanduser(str(workspace))).resolve()
         target_files: list[Path] = []
         if files:
             for f in files:
                 p = Path(f)
                 fp = (ws / p).resolve() if not p.is_absolute() else p.resolve()
+                try:
+                    ensure_within_scope(fp, ws)
+                except PathOutsideScopeError:
+                    continue
                 if fp.is_file():
                     target_files.append(fp)
         else:
@@ -372,7 +380,10 @@ class PlanVerifyEngine:
                 if fp.suffix.lower() not in supported_exts:
                     continue
                 files_checked.append(str(fp))
-                diag_res = await self._lsp.execute({"action": "diagnostics", "file_path": str(fp)})
+                if lsp_runner is not None:
+                    diag_res = await lsp_runner(str(fp))
+                else:
+                    diag_res = await self._lsp.execute({"action": "diagnostics", "file_path": str(fp)})
                 if not diag_res.ok:
                     lsp_errors.append(f"{fp.name}: {diag_res.error or diag_res.output}")
                 elif "[Error]" in diag_res.output or "SyntaxError" in diag_res.output:
@@ -383,6 +394,17 @@ class PlanVerifyEngine:
         test_ok = True
         if test_command and test_command.strip():
             run_cmd = test_command
+            is_hardline, _, matched = check_dangerous_command(run_cmd)
+            if is_hardline:
+                return VerificationReport(
+                    passed=False,
+                    files_checked=files_checked,
+                    lsp_diagnostics=lsp_errors,
+                    test_command=test_command,
+                    test_returncode=1,
+                    test_output=f"Blocked by hardline command guard: {matched}",
+                    diff_stat="",
+                )
             if os.name == "nt" and run_cmd.lstrip().startswith(('"', "'")):
                 run_cmd = f"& {run_cmd.lstrip()}"
             if cmd_runner is not None:
@@ -424,6 +446,7 @@ class PlanVerifyEngine:
         verify_each_step: bool = False,
         files: Optional[list[str]] = None,
         cmd_runner: Optional[Callable[[str, str], Awaitable[Any]]] = None,
+        lsp_runner: Optional[Callable[[str], Awaitable[Any]]] = None,
         context_manager: Optional[Any] = None,
         session_id: Optional[str] = None,
     ) -> PlanVerifyRun:
@@ -444,7 +467,7 @@ class PlanVerifyEngine:
             if verify_each_step:
                 report = await self.verify_workspace(
                     run.workspace, files=files, test_command=test_command,
-                    checkpoint=run.checkpoint, cmd_runner=cmd_runner,
+                    checkpoint=run.checkpoint, cmd_runner=cmd_runner, lsp_runner=lsp_runner,
                 )
                 run.latest_verification = report
                 step.status = "verified" if report.passed else "failed"
@@ -454,7 +477,7 @@ class PlanVerifyEngine:
         # Final verification + retry loop
         report = await self.verify_workspace(
             run.workspace, files=files, test_command=test_command,
-            checkpoint=run.checkpoint, cmd_runner=cmd_runner,
+            checkpoint=run.checkpoint, cmd_runner=cmd_runner, lsp_runner=lsp_runner,
         )
         run.latest_verification = report
 
@@ -471,7 +494,7 @@ class PlanVerifyEngine:
             await agent_executor(fix_prompt)
             report = await self.verify_workspace(
                 run.workspace, files=files, test_command=test_command,
-                checkpoint=run.checkpoint, cmd_runner=cmd_runner,
+                checkpoint=run.checkpoint, cmd_runner=cmd_runner, lsp_runner=lsp_runner,
             )
             run.latest_verification = report
 

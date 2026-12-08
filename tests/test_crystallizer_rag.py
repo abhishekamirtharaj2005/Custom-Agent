@@ -182,7 +182,7 @@ def test_dashboard_crystallize_and_rag_endpoints():
     from hermclaw.dashboard.server import create_dashboard_app
 
     app = create_dashboard_app()
-    client = TestClient(app)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
 
     # 1. Stats endpoint
     stats_res = client.get("/api/skills/crystallize/stats")

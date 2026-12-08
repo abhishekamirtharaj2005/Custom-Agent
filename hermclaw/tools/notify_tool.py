@@ -40,6 +40,7 @@ class NotifyTool(ToolABC):
                 },
                 "required": ["message"],
             },
+            requires_approval_gate=True,
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
@@ -57,7 +58,18 @@ class NotifyTool(ToolABC):
 
             elif system == "Darwin":
                 subprocess.run(
-                    ["osascript", "-e", f'display notification "{message}" with title "{title}"'],
+                    [
+                        "osascript",
+                        "-e",
+                        "on run argv",
+                        "-e",
+                        "display notification (item 1 of argv) with title (item 2 of argv)",
+                        "-e",
+                        "end run",
+                        "--",
+                        message,
+                        title,
+                    ],
                     timeout=5,
                 )
             else:

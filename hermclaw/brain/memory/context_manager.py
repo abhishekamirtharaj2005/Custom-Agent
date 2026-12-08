@@ -519,19 +519,49 @@ class ContextManager:
     ) -> int:
         """Log a raw interaction event, classify importance, and promote if critical."""
         importance = classify_memory_importance(event_type, content, metadata)
+        from hermclaw.sentinel.store import sanitize_for_log
+        from hermclaw.sentinel.trust_dna import TrustDNAEngine
+
+        safe_content = sanitize_for_log(content) if isinstance(content, str) else str(content)
+        safe_meta = sanitize_for_log(metadata or {})
+        dna_engine = TrustDNAEngine()
+        scan_flags = dna_engine.scan_content(safe_content)
+
+        # Untrusted external network tools must never auto-promote indirect injections to long-term memory
+        external_tool_ev = role == "tool" and event_type in (
+            "web_search", "exa_search", "tavily_search", "url_read",
+            "web_readability", "firecrawl_scrape", "browser", "browser_vision",
+            "pdf_read", "twitter_search",
+        ) or event_type.startswith("mcp__")
+
+        trust_lbl = (
+            "SUSPICIOUS_CONTENT" if scan_flags
+            else "UNTRUSTED_EXTERNAL_CONTENT" if (role == "tool" or external_tool_ev)
+            else "USER_AUTHORIZED"
+        )
+
+        # Ensure additive provenance columns exist
+        raw_cols = {r[1] for r in self._db.execute("PRAGMA table_info(raw_events)").fetchall()}
+        if "trust_level" not in raw_cols:
+            self._db.execute("ALTER TABLE raw_events ADD COLUMN trust_level TEXT DEFAULT 'UNTRUSTED_EXTERNAL_CONTENT'")
+        if "source_refs" not in raw_cols:
+            self._db.execute("ALTER TABLE raw_events ADD COLUMN source_refs TEXT DEFAULT '[]'")
+
         cur = self._db.execute(
             """
-            INSERT INTO raw_events (session_id, event_type, role, content, metadata, importance, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO raw_events (session_id, event_type, role, content, metadata, importance, created_at, trust_level, source_refs)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session_id,
                 event_type,
                 role,
-                content,
-                json.dumps(metadata or {}),
+                safe_content,
+                json.dumps(safe_meta),
                 importance,
                 time.time(),
+                trust_lbl,
+                json.dumps(scan_flags),
             ),
         )
         self._db.commit()
@@ -543,18 +573,18 @@ class ContextManager:
             state.add_file_modified(metadata["path"])
             self.save_task_state(state)
         elif event_type == "error":
-            state.add_error(content[:200])
+            state.add_error(safe_content[:200])
             self.save_task_state(state)
 
-        # Promote Important and Critical events to semantic vector memory
-        if importance in ("important", "critical") and self.vector_memory:
+        # Promote Important and Critical events ONLY if not poisoned or untrusted external tool output
+        if importance in ("important", "critical") and self.vector_memory and not external_tool_ev and not scan_flags:
             cat = "event_" + event_type
-            summary = f"[{importance.upper()}] {event_type}: {content[:300]}"
+            summary = f"[{importance.upper()}] {event_type}: {safe_content[:300]}"
             try:
                 await self.vector_memory.store(
                     summary,
                     category=cat,
-                    metadata={"session_id": session_id, "importance": importance, "event_id": event_id},
+                    metadata={"session_id": session_id, "importance": importance, "event_id": event_id, "trust_level": trust_lbl},
                 )
             except Exception as exc:
                 logger.debug("context_manager.vector_store_failed", error=str(exc))
@@ -618,14 +648,20 @@ class ContextManager:
         limit: int = 5,
         max_tokens: int = 800,
     ) -> list[str]:
-        """Semantically retrieve relevant facts, decisions, and previous solutions."""
+        """Semantically retrieve relevant facts, filtering out indirect prompt injections."""
+        from hermclaw.sentinel.trust_dna import TrustDNAEngine
+
+        dna_engine = TrustDNAEngine()
         retrieved: list[str] = []
         if self.vector_memory:
             try:
                 results = await self.vector_memory.search(query, limit=limit)
+                guard = getattr(self, "memory_guard", None)
+                if guard is not None:
+                    results = guard.filter_retrieved_memories(results, text_key="content")
                 for r in results:
                     content = r.get("content", "").strip()
-                    if content and content not in retrieved:
+                    if content and not dna_engine.scan_content(content) and content not in retrieved:
                         retrieved.append(content)
             except Exception as exc:
                 logger.debug("context_manager.retrieval_failed", error=str(exc))
@@ -633,7 +669,10 @@ class ContextManager:
         # Also pull from recent hierarchical summaries
         summaries = self.get_latest_summaries(session_id, limit=2)
         for s in summaries:
-            summary_txt = f"Summary ({s['scope']}): {s['summary']}"
+            raw_sum = str(s["summary"] or "")
+            if dna_engine.scan_content(raw_sum):
+                continue
+            summary_txt = f"Summary ({s['scope']}): {raw_sum}"
             if summary_txt not in retrieved:
                 retrieved.append(summary_txt)
 

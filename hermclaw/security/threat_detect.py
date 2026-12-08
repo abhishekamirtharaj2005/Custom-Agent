@@ -14,6 +14,7 @@ Also includes:
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import ssl
 import socket
@@ -45,9 +46,6 @@ class ThreatMatch:
     pattern: str
     description: str
     matched_text: str
-
-
-import dataclasses
 
 
 _SHELL_THREATS = [

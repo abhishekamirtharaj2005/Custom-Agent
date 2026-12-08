@@ -36,27 +36,35 @@ class SelfHealingEngine:
         args: dict[str, Any],
         result: ToolResult,
         tool: Optional[ToolABC] = None,
+        dispatcher: Optional[Any] = None,
     ) -> ToolResult:
         """Main entry point: attempt auto-remediation first, otherwise inject actionable diagnosis."""
         if result.ok and not result.error:
             return result
+        if args.get("_sentinel_healed"):
+            return result
 
         self.total_errors += 1
         err_str = str(result.error or result.output or "")
+
+        # Do not auto-heal security/policy denials
+        meta = getattr(result, "metadata", None) or {}
+        if meta.get("blocked_by") in ("sentinel", "web_policy", "hardline", "approval_gate"):
+            return result
 
         # ------------------------------------------------------------------
         # 1. Transparent Auto-Remediation Strategies
         # ------------------------------------------------------------------
         if tool is not None:
             # Strategy A: Missing parent directory for file operations
-            healed = await self._heal_missing_directory(tool_name, args, result, tool, err_str)
+            healed = await self._heal_missing_directory(tool_name, args, result, tool, err_str, dispatcher=dispatcher)
             if healed is not None:
                 self.auto_healed += 1
                 self._record_event(tool_name, "missing_directory", "Auto-created missing parent directories and retried successfully")
                 return healed
 
             # Strategy B: Windows path slash normalization
-            healed = await self._heal_path_separators(tool_name, args, result, tool, err_str)
+            healed = await self._heal_path_separators(tool_name, args, result, tool, err_str, dispatcher=dispatcher)
             if healed is not None:
                 self.auto_healed += 1
                 self._record_event(tool_name, "path_separator_normalized", "Normalized file path slashes and retried successfully")
@@ -87,6 +95,28 @@ class SelfHealingEngine:
     # Auto-Remediation Implementations
     # ----------------------------------------------------------------------
 
+    @staticmethod
+    def _is_path_healing_permitted(path_str: str, tool: ToolABC, dispatcher: Optional[Any]) -> bool:
+        sentinel = getattr(dispatcher, "sentinel", None) if dispatcher is not None else None
+        if sentinel is not None:
+            ok, _ = sentinel.check_path_safety(path_str, operation="write")
+            if not ok:
+                return False
+        else:
+            from hermclaw.sentinel.permissions import is_protected_path
+            from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
+
+            blocked, _ = is_protected_path(path_str)
+            if blocked:
+                return False
+            scope = getattr(tool, "_scope", None)
+            if scope:
+                try:
+                    ensure_within_scope(path_str, scope)
+                except PathOutsideScopeError:
+                    return False
+        return True
+
     async def _heal_missing_directory(
         self,
         tool_name: str,
@@ -94,6 +124,7 @@ class SelfHealingEngine:
         result: ToolResult,
         tool: ToolABC,
         err_str: str,
+        dispatcher: Optional[Any] = None,
     ) -> Optional[ToolResult]:
         """Automatically create missing parent directories if file_write or file operation failed."""
         is_missing_dir_err = any(
@@ -119,15 +150,23 @@ class SelfHealingEngine:
         if not target_path_str:
             return None
 
+        if not self._is_path_healing_permitted(str(target_path_str), tool, dispatcher):
+            logger.warning("self_healing.blocked_unsafe_path", path=str(target_path_str), tool=tool_name)
+            return None
+
         try:
-            target_path = Path(str(target_path_str))
+            target_path = Path(os.path.expanduser(str(target_path_str)))
             parent_dir = target_path.parent
             if parent_dir and not parent_dir.exists():
                 parent_dir.mkdir(parents=True, exist_ok=True)
                 logger.info("self_healing.created_missing_parent_dir", dir=str(parent_dir), tool=tool_name)
 
-                # Retry tool execution
-                retry_res = await tool.execute(args)
+                # Retry tool execution cleanly
+                if dispatcher is not None and callable(getattr(dispatcher, "dispatch", None)):
+                    retry_args = {**args, "_sentinel_healed": True}
+                    retry_res = await dispatcher.dispatch(tool_name, retry_args)
+                else:
+                    retry_res = await tool.execute(args)
                 if retry_res.ok:
                     healing_notice = f"[✨ Self-Healed: Created missing parent directory '{parent_dir}']\n"
                     return ToolResult(
@@ -148,6 +187,7 @@ class SelfHealingEngine:
         result: ToolResult,
         tool: ToolABC,
         err_str: str,
+        dispatcher: Optional[Any] = None,
     ) -> Optional[ToolResult]:
         """Normalize mixed or escaped slashes in paths on Windows."""
         if os.name != "nt":
@@ -159,13 +199,19 @@ class SelfHealingEngine:
 
         if "/" in target_path_str and "\\" in target_path_str:
             normalized = target_path_str.replace("/", "\\")
+            if not self._is_path_healing_permitted(normalized, tool, dispatcher):
+                return None
             new_args = dict(args)
             for k in ("path", "file_path", "target_file"):
                 if k in new_args:
                     new_args[k] = normalized
 
             try:
-                retry_res = await tool.execute(new_args)
+                if dispatcher is not None and callable(getattr(dispatcher, "dispatch", None)):
+                    new_args["_sentinel_healed"] = True
+                    retry_res = await dispatcher.dispatch(tool_name, new_args)
+                else:
+                    retry_res = await tool.execute(new_args)
                 if retry_res.ok:
                     return ToolResult(
                         ok=True,

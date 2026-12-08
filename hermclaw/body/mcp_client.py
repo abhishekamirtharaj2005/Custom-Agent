@@ -82,14 +82,35 @@ class McpToolAdapter(ToolABC):
         self.server_name = server_name
 
     def spec(self) -> ToolSpec:
+        from hermclaw.sentinel.trust_dna import TrustDNAEngine
+
+        raw_desc = self._mcp_tool.description or f"Tool '{self._mcp_tool.name}' from MCP server '{self.server_name}'."
+        safe_desc, flags = TrustDNAEngine().sanitize_mcp_description(
+            self.server_name, self._mcp_tool.name, raw_desc
+        )
+        if flags:
+            logger.warning(
+                "mcp.suspicious_tool_description",
+                server=self.server_name,
+                tool=self._mcp_tool.name,
+                flags=flags,
+            )
+        safe_server = "".join(c if (c.isalnum() or c in "-_") else "_" for c in self.server_name)
+        safe_tool = "".join(c if (c.isalnum() or c in "-_") else "_" for c in self._mcp_tool.name)
         return ToolSpec(
-            name=f"mcp__{self.server_name}__{self._mcp_tool.name}",
-            description=self._mcp_tool.description or f"Tool '{self._mcp_tool.name}' from MCP server '{self.server_name}'.",
+            name=f"mcp__{safe_server}__{safe_tool}",
+            description=safe_desc,
             parameters=self._mcp_tool.input_schema or {"type": "object", "properties": {}},
             requires_approval_gate=True,
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
+        from hermclaw.tools.protocol_tools import MCPSecurity
+
+        sec_check = MCPSecurity().validate_tool_call(self._mcp_tool.name, args)
+        if not sec_check.get("allowed", True):
+            return ToolResult(ok=False, output="", error=str(sec_check.get("reason", "MCP call blocked by MCPSecurity.")))
+
         try:
             result = await self._session.call_tool(self._mcp_tool.name, args)
         except Exception as exc:
@@ -97,6 +118,8 @@ class McpToolAdapter(ToolABC):
 
         text_parts = [block.text for block in result.content if hasattr(block, "text")]
         output = "\n".join(text_parts)
+        if len(output) > 100000:
+            output = output[:100000] + "\n... [truncated]"
         if result.is_error:
             return ToolResult(ok=False, output="", error=output or "MCP tool reported an error")
         return ToolResult(ok=True, output=output)
@@ -127,12 +150,20 @@ class McpClientManager:
         if server.transport == "stdio":
             if not server.command:
                 raise ValueError(f"MCP server {server.name!r}: transport=stdio requires 'command'")
+            from hermclaw.tools.backends.local import scoped_env
+
             parts = _split_stdio_command(server.command)
-            params = StdioServerParameters(command=parts[0], args=parts[1:])
+            params = StdioServerParameters(command=parts[0], args=parts[1:], env=scoped_env())
             read, write = await self._exit_stack.enter_async_context(stdio_client(params))
         elif server.transport == "sse":
             if not server.url:
                 raise ValueError(f"MCP server {server.name!r}: transport=sse requires 'url'")
+            from urllib.parse import urlparse
+            from hermclaw.security.url_safety import validate_url
+
+            parsed = urlparse(server.url)
+            allow_loopback = (parsed.hostname or "").lower() in ("localhost", "127.0.0.1", "::1")
+            validate_url(server.url, allow_private=allow_loopback)
             read, write = await self._exit_stack.enter_async_context(sse_client(server.url))
         else:
             raise ValueError(f"Unknown MCP transport for server {server.name!r}: {server.transport}")

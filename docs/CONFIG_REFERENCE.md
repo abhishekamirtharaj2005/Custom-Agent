@@ -138,6 +138,25 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 | `tools.websearch.blocked_domains` | list of domain strings | `[]` | Hermclaw-original -- websites always blocked across all modes |
 | `tools.websearch.enforce_on_fetch` | bool | `true` | Hermclaw-original -- also apply websearch policy to `url_read`, `web_readability`, `firecrawl_scrape`, and `browser` |
 
+## sentinel
+
+| Field | Type | Default | Source |
+|---|---|---|---|
+| `sentinel.enabled` | bool | `true` | SENTINEL security gateway |
+| `sentinel.intent_lock_ttl_seconds` | int | `1800` | SENTINEL Intent Lock TTL |
+| `sentinel.approval_timeout_seconds` | int | `120` | SENTINEL human approval wait timeout |
+| `sentinel.dashboard_auth_required` | bool | `true` | SENTINEL dashboard auth enforcement |
+| `sentinel.memory_protection_enabled` | bool | `true` | SENTINEL Memory Firewall |
+| `sentinel.reversible_snapshots_enabled` | bool | `true` | SENTINEL Reversible Action Engine |
+| `sentinel.strict_subagent_isolation` | bool | `true` | SENTINEL Multi-Agent Zero-Trust |
+| `sentinel.thresholds.low_risk` | int | `20` | SENTINEL behavioral low-risk score cutoff |
+| `sentinel.thresholds.suspicious` | int | `40` | SENTINEL behavioral suspicious score cutoff |
+| `sentinel.thresholds.high_risk` | int | `60` | SENTINEL behavioral high-risk score cutoff |
+| `sentinel.thresholds.critical` | int | `80` | SENTINEL behavioral critical containment cutoff |
+| `sentinel.opa.enabled` | bool | `false` | Optional Open Policy Agent evaluator toggle |
+| `sentinel.opa.url` | string \| null | `null` | Optional OPA server base URL |
+| `sentinel.opa.fail_closed` | bool | `true` | Fail closed if OPA endpoint is unreachable |
+
 ## profiles
 
 | Field | Type | Default | Source |

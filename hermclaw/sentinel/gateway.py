@@ -1,0 +1,776 @@
+"""SENTINEL Security Gateway: independent pre/post mediation choke point."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import time
+from typing import Any, Callable, Coroutine, Optional
+
+import structlog
+
+from hermclaw.security.audit import get_audit_logger
+from hermclaw.security.url_safety import UnsafeURLError, validate_url
+from hermclaw.security.web_policy import WebSearchPolicy
+from hermclaw.sentinel.agent_isolation import AgentIsolationManager
+from hermclaw.sentinel.behavior import BehaviorThresholds, BehavioralDeviationDetector
+from hermclaw.sentinel.emergency import EmergencyController
+from hermclaw.sentinel.intent_lock import IntentLockEngine
+from hermclaw.sentinel.memory_guard import MemoryGuard
+from hermclaw.sentinel.models import (
+    ApprovalRequest,
+    ExecutionContext,
+    GatewayDecision,
+    IntentLock,
+    TrustDNA,
+    TrustLevel,
+    get_current_context,
+)
+from hermclaw.sentinel.permissions import (
+    PermissionEngine,
+    classify_operation,
+    extract_all_strings,
+    is_protected_path,
+)
+from hermclaw.sentinel.recovery import ReversibleActionEngine
+from hermclaw.sentinel.store import SentinelStore, sanitize_for_log
+from hermclaw.sentinel.trust_dna import TrustDNAEngine
+
+logger = structlog.get_logger(__name__)
+
+InteractiveApprover = Callable[[ApprovalRequest], Coroutine[Any, Any, bool]]
+
+
+class SentinelGateway:
+    """Central SENTINEL enforcement engine sitting outside the LLM."""
+
+    def __init__(
+        self,
+        *,
+        store: Optional[SentinelStore] = None,
+        web_policy: Optional[WebSearchPolicy] = None,
+        filesystem_scope: Optional[str] = None,
+        shell_enabled: bool = True,
+        network_enabled: bool = True,
+        opa_url: Optional[str] = None,
+        opa_fail_closed: bool = True,
+        intent_lock_ttl_seconds: float = 1800.0,
+        approval_timeout_seconds: float = 120.0,
+        interactive_approver: Optional[InteractiveApprover] = None,
+        approval_gate_mode: str = "smart",
+        thresholds: Optional[BehaviorThresholds] = None,
+        enable_behavior: bool = True,
+        enable_memory_guard: bool = True,
+        enable_recovery: bool = True,
+        enable_agent_isolation: bool = True,
+    ) -> None:
+        self.store = store or SentinelStore()
+        self.trust_dna = TrustDNAEngine()
+        self.intent_locks = IntentLockEngine(self.store, default_ttl_seconds=intent_lock_ttl_seconds)
+        from hermclaw.sentinel.permissions import OpaPolicyAdapter
+
+        opa_adapter = OpaPolicyAdapter(opa_url=opa_url, fail_closed=opa_fail_closed)
+        self.permissions = PermissionEngine(
+            filesystem_scope=filesystem_scope,
+            web_policy=web_policy,
+            shell_enabled=shell_enabled,
+            network_enabled=network_enabled,
+            opa_adapter=opa_adapter,
+        )
+        self.approval_timeout_seconds = float(approval_timeout_seconds)
+        self.approval_gate_mode = approval_gate_mode
+        self._interactive_approver = interactive_approver
+        self._pending_futures: dict[str, asyncio.Future[bool]] = {}
+        self._active_turn_locks: dict[str, IntentLock] = {}
+        self._turn_dna_chains: dict[str, list[TrustDNA]] = {}
+        self._policy_epoch: int = 1
+        self.event_listener: Optional[Callable[[dict[str, Any]], Any]] = None
+
+        self.agent_isolation: Optional[AgentIsolationManager] = (
+            AgentIsolationManager(self.store) if enable_agent_isolation else None
+        )
+        self.emergency_controller: Optional[EmergencyController] = EmergencyController(
+            self.store,
+            web_policy=web_policy,
+            agent_isolation=self.agent_isolation,
+            notify_callback=self._emit_event,
+        )
+        self.behavior_detector: Optional[BehavioralDeviationDetector] = (
+            BehavioralDeviationDetector(
+                self.store,
+                thresholds=thresholds,
+                emergency_controller=self.emergency_controller,
+            )
+            if enable_behavior
+            else None
+        )
+        self.memory_guard: Optional[MemoryGuard] = (
+            MemoryGuard(
+                self.store,
+                trust_dna=self.trust_dna,
+                emergency_controller=self.emergency_controller,
+            )
+            if enable_memory_guard
+            else None
+        )
+        self.reversible_engine: Optional[ReversibleActionEngine] = (
+            ReversibleActionEngine(self.store) if enable_recovery else None
+        )
+
+    @property
+    def policy_epoch(self) -> int:
+        ws_ver = self.permissions.web_policy.version if self.permissions.web_policy is not None else 0
+        return self._policy_epoch + ws_ver
+
+    def bump_policy_epoch(self) -> None:
+        self._policy_epoch += 1
+
+    def set_interactive_approver(self, approver: Optional[InteractiveApprover]) -> None:
+        self._interactive_approver = approver
+
+    def update_web_policy(self, web_policy: Optional[WebSearchPolicy]) -> None:
+        self.permissions.web_policy = web_policy
+        if self.emergency_controller is not None:
+            self.emergency_controller._web_policy = web_policy
+        self.bump_policy_epoch()
+
+    def begin_task_lock(
+        self,
+        *,
+        user_prompt: str,
+        context: ExecutionContext,
+        workspace: str,
+        registered_tools: list[str],
+        ttl_seconds: Optional[float] = None,
+    ) -> IntentLock:
+        """Create and bind an immutable signed IntentLock for a task/turn."""
+        domains = []
+        if self.permissions.web_policy is not None:
+            domains = list(self.permissions.web_policy.active_allowlist())
+        lock = self.intent_locks.create_lock(
+            user_prompt=user_prompt,
+            context=context,
+            workspace=workspace,
+            all_registered_tools=registered_tools,
+            allowed_domains=domains,
+            ttl_seconds=ttl_seconds,
+        )
+        key = f"{context.session_id or 'default'}:{context.agent_id}"
+        self._active_turn_locks[key] = lock
+        context.intent_lock_id = lock.lock_id
+        self.store.append_audit_event(
+            profile=context.profile,
+            agent_id=context.agent_id,
+            principal_id=context.principal_id,
+            task_id=context.task_id,
+            session_id=context.session_id,
+            tool_name=None,
+            requested_action="intent_lock_created",
+            target_resource=lock.lock_id,
+            authorization_result="allow",
+            risk_score=0,
+            risk_level="normal",
+            trust_classification=context.source_trust.value,
+            policy_applied="intent_lock",
+            execution_outcome="success",
+            details={
+                "objective": lock.objective[:160],
+                "permitted_tools_count": len(lock.permitted_tools),
+                "permitted_operations": lock.permitted_operations,
+                "prohibited_operations": lock.prohibited_operations,
+                "expires_at": lock.expires_at,
+            },
+        )
+        self.bump_policy_epoch()
+        return lock
+
+    def get_active_lock(self, context: ExecutionContext) -> Optional[IntentLock]:
+        if context.intent_lock_id:
+            lock = self.store.get_intent_lock(context.intent_lock_id)
+            if lock is not None:
+                return lock
+        key = f"{context.session_id or 'default'}:{context.agent_id}"
+        return self._active_turn_locks.get(key)
+
+    def _default_context(self) -> ExecutionContext:
+        ctx = get_current_context()
+        if ctx is not None:
+            return ctx
+        return ExecutionContext(
+            principal_id="owner:local",
+            agent_id="primary",
+            profile="default",
+            channel="direct",
+            source_trust=TrustLevel.USER_AUTHORIZED,
+            interactive_approver=(self._interactive_approver is not None),
+        )
+
+    def check_path_safety(self, path: str, *, operation: str = "write", context: Optional[ExecutionContext] = None) -> tuple[bool, str]:
+        """Validate path against protected paths & active scope (used by SelfHealing, Vault, etc.)."""
+        ctx = context or self._default_context()
+        blocked, reason = is_protected_path(path)
+        if blocked:
+            self.store.append_audit_event(
+                profile=ctx.profile,
+                agent_id=ctx.agent_id,
+                principal_id=ctx.principal_id,
+                task_id=ctx.task_id,
+                session_id=ctx.session_id,
+                tool_name="path_guard",
+                requested_action=operation,
+                target_resource=path,
+                authorization_result="deny",
+                risk_score=90,
+                risk_level="critical",
+                trust_classification=ctx.source_trust.value,
+                policy_applied="protected_path",
+                execution_outcome="blocked",
+                details={"reason": reason},
+            )
+            return False, reason
+
+        scope = ctx.workspace_scope or self.permissions.filesystem_scope
+        if scope:
+            from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
+
+            try:
+                ensure_within_scope(path, scope)
+            except PathOutsideScopeError as exc:
+                return False, str(exc)
+        return True, ""
+
+    def check_url_safety(self, url: str, *, allow_local_preview: bool = False) -> tuple[bool, str]:
+        """Validate outbound URL across WebSearchPolicy and SSRF guards."""
+        wp = self.permissions.web_policy
+        if wp is not None and not allow_local_preview:
+            dec = wp.is_url_allowed(
+                url,
+                for_fetch=True,
+                allow_local_preview=False,
+                check_ssrf=True,
+                record_stats=False,
+            )
+            return dec.allowed, dec.reason
+        if not self.permissions.network_enabled and not allow_local_preview:
+            return False, "Network access is disabled (`tools.network_enabled: false`)."
+        if allow_local_preview and url.startswith(("http://localhost", "http://127.0.0.1")):
+            return True, ""
+        try:
+            validate_url(url, allow_private=False)
+            return True, ""
+        except UnsafeURLError as exc:
+            return False, str(exc)
+
+    async def request_human_approval(
+        self,
+        *,
+        context: ExecutionContext,
+        tool_name: str,
+        decision: GatewayDecision,
+        args: dict[str, Any],
+        legacy_confirm_callback: Optional[Callable[[str, dict[str, Any]], Any]] = None,
+    ) -> tuple[bool, Optional[str]]:
+        """Persist ApprovalRequest and obtain explicit human authorization (fail closed if none)."""
+        diff_preview = None
+        is_rev = False
+        if self.reversible_engine is not None:
+            is_rev = self.reversible_engine.is_action_reversible(tool_name, args)
+            if is_rev:
+                diff_preview = self.reversible_engine.preview_file_change(
+                    tool_name, args, workspace_scope=context.workspace_scope
+                )
+
+        req = ApprovalRequest(
+            task_id=context.task_id or "",
+            agent_id=context.agent_id,
+            tool_name=tool_name,
+            action=decision.operation,
+            target_resource=decision.target_resource,
+            args_summary=sanitize_for_log(args),
+            reason=decision.reason,
+            risk_score=decision.risk_score,
+            diff_preview=diff_preview,
+            reversible=is_rev,
+            expires_at=time.time() + self.approval_timeout_seconds,
+        )
+        self.store.save_approval_request(req)
+        self._emit_event({"type": "approval_required", "approval": req.model_dump()})
+
+        # Non-interactive background/untrusted surfaces must never self-approve
+        if context.is_background or context.channel in ("scheduler", "heartbeat"):
+            req.status = "denied"
+            req.decided_by = "policy:non_interactive_deny"
+            req.decided_at = time.time()
+            self.store.save_approval_request(req)
+            return False, req.approval_id
+
+        # Wait on configured SENTINEL interactive approver OR legacy confirm_callback
+        if self._interactive_approver is not None:
+            try:
+                approved = bool(await asyncio.wait_for(
+                    self._interactive_approver(req), timeout=self.approval_timeout_seconds
+                ))
+            except asyncio.TimeoutError:
+                req.status = "expired"
+                req.decided_at = time.time()
+                self.store.save_approval_request(req)
+                return False, req.approval_id
+            req.status = "approved" if approved else "denied"
+            req.decided_by = context.principal_id
+            req.decided_at = time.time()
+            self.store.save_approval_request(req)
+            return approved, req.approval_id
+
+        if legacy_confirm_callback is not None:
+            approved = bool(await legacy_confirm_callback(tool_name, args))
+            req.status = "approved" if approved else "denied"
+            req.decided_by = context.principal_id
+            req.decided_at = time.time()
+            self.store.save_approval_request(req)
+            return approved, req.approval_id
+
+        # No interactive approver wired: check if UI WebSocket / REST waiter resolved future
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[bool] = loop.create_future()
+        self._pending_futures[req.approval_id] = fut
+        try:
+            # Fail closed immediately unless a live listener can actually prompt a human
+            if self.event_listener is None:
+                req.status = "denied"
+                req.decided_by = "system:no_approver"
+                req.decided_at = time.time()
+                self.store.save_approval_request(req)
+                return False, req.approval_id
+            approved = bool(await asyncio.wait_for(fut, timeout=self.approval_timeout_seconds))
+            req.status = "approved" if approved else "denied"
+            req.decided_at = time.time()
+            self.store.save_approval_request(req)
+            return approved, req.approval_id
+        except asyncio.TimeoutError:
+            req.status = "expired"
+            req.decided_at = time.time()
+            self.store.save_approval_request(req)
+            return False, req.approval_id
+        finally:
+            self._pending_futures.pop(req.approval_id, None)
+
+    def resolve_approval(self, approval_id: str, approved: bool, decided_by: str = "operator") -> bool:
+        """Resolve a pending approval future from Dashboard REST/WebSocket."""
+        reqs = self.store.list_approvals(status=None, limit=500)
+        target = next((r for r in reqs if r.approval_id == approval_id), None)
+        if target is None:
+            return False
+        target.status = "approved" if approved else "denied"
+        target.decided_by = decided_by
+        target.decided_at = time.time()
+        self.store.save_approval_request(target)
+        fut = self._pending_futures.get(approval_id)
+        if fut is not None and not fut.done():
+            fut_loop = fut.get_loop()
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if running_loop is fut_loop:
+                fut.set_result(approved)
+            else:
+                fut_loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(approved))
+        self.store.append_audit_event(
+            profile="default",
+            agent_id=target.agent_id,
+            principal_id=decided_by,
+            task_id=target.task_id,
+            tool_name=target.tool_name,
+            requested_action="human_approval_decision",
+            target_resource=approval_id,
+            authorization_result="approved" if approved else "deny",
+            risk_score=target.risk_score,
+            risk_level="suspicious",
+            policy_applied="human_approval",
+            approval_id=approval_id,
+            execution_outcome="success",
+            details={"decision": target.status},
+        )
+        return True
+
+    async def authorize_tool_call(
+        self,
+        *,
+        tool_name: str,
+        args: dict[str, Any],
+        parameters: dict[str, Any],
+        requires_approval_gate: bool,
+        approval_mode: str = "smart",
+        legacy_confirm_callback: Optional[Callable[[str, dict[str, Any]], Any]] = None,
+        context: Optional[ExecutionContext] = None,
+    ) -> GatewayDecision:
+        """Run full SENTINEL pre-execution gate outside the LLM."""
+        ctx = context or self._default_context()
+
+        # 0. Emergency Controller check (wired in Phase 4 / active if present)
+        if self.emergency_controller is not None:
+            emg_block = self.emergency_controller.check_tool_allowed(tool_name)
+            if emg_block is not None:
+                self._record_block(ctx, tool_name, emg_block)
+                return emg_block
+
+        # 0.5 Zero-Trust Agent Isolation: enforce per-subagent allowed tool boundaries
+        if self.agent_isolation is not None and ctx.agent_id and ctx.agent_id != "primary":
+            iso_ok, iso_reason = self.agent_isolation.is_tool_permitted(ctx.agent_id, tool_name)
+            if not iso_ok:
+                iso_dec = GatewayDecision(
+                    allowed=False,
+                    decision="deny",
+                    reason=iso_reason,
+                    policy_applied="agent_isolation",
+                    risk_score=85,
+                    risk_level="critical",
+                    operation=classify_operation(tool_name, args),
+                    target_resource=str(args.get("path") or args.get("command") or tool_name),
+                )
+                self._record_block(ctx, tool_name, iso_dec)
+                return iso_dec
+
+        # 1. Dynamic DB permission rules + static PermissionEngine evaluation
+        dyn_rules = self.store.list_permission_rules(enabled_only=True)
+        decision = await self.permissions.evaluate(
+            tool_name=tool_name,
+            args=args,
+            parameters=parameters,
+            context=ctx,
+            dynamic_rules=dyn_rules,
+        )
+        if decision.decision == "deny":
+            self._record_block(ctx, tool_name, decision)
+            return decision
+
+        # 2. Task IntentLock enforcement
+        lock = self.get_active_lock(ctx)
+        if lock is not None:
+            arg_text = "\n".join(extract_all_strings(args))
+            lock_ok, lock_mode, lock_reason = self.intent_locks.evaluate(
+                lock,
+                tool_name=tool_name,
+                operation=decision.operation,
+                target_resource=decision.target_resource,
+                arg_text=arg_text,
+            )
+            if not lock_ok:
+                if lock_mode == "deny":
+                    deny_dec = GatewayDecision(
+                        allowed=False,
+                        decision="deny",
+                        reason=lock_reason,
+                        policy_applied=f"intent_lock:{lock.lock_id}",
+                        risk_score=max(decision.risk_score, 85),
+                        risk_level="critical",
+                        operation=decision.operation,
+                        target_resource=decision.target_resource,
+                    )
+                    self._record_block(ctx, tool_name, deny_dec)
+                    return deny_dec
+                # Outside lock -> escalate to require_approval
+                decision = GatewayDecision(
+                    allowed=False,
+                    decision="require_approval",
+                    reason=lock_reason,
+                    policy_applied=f"intent_lock:{lock.lock_id}",
+                    risk_score=max(decision.risk_score, 55),
+                    risk_level="suspicious",
+                    requires_snapshot=(decision.operation == "write"),
+                    operation=decision.operation,
+                    target_resource=decision.target_resource,
+                )
+
+        # 3. Behavioral Deviation Detector (Phase 4 attachable hook)
+        if self.behavior_detector is not None:
+            beh_dec = await self.behavior_detector.assess(
+                tool_name=tool_name,
+                args=args,
+                base_decision=decision,
+                context=ctx,
+            )
+            decision = beh_dec
+            if decision.decision == "contained":
+                self._record_block(ctx, tool_name, decision)
+                return decision
+            if decision.decision == "deny":
+                self._record_block(ctx, tool_name, decision)
+                return decision
+
+        # 3.5 Turn Taint Escalation: prompt injection ingested earlier in turn escalates execution/mutation tools
+        turn_key = f"{ctx.session_id or 'default'}:{ctx.agent_id}"
+        turn_chain = self._turn_dna_chains.get(turn_key, [])
+        if any(d.trust_classification == TrustLevel.SUSPICIOUS_CONTENT for d in turn_chain):
+            if decision.operation in ("execute", "desktop", "delegate") or tool_name in (
+                "shell", "code_exec", "process", "patch", "clipboard", "notify", "app_launcher",
+            ):
+                decision = GatewayDecision(
+                    allowed=False,
+                    decision="require_approval",
+                    reason=(
+                        f"Blocked unconfirmed execution of '{tool_name}' after suspicious/injected "
+                        "content was observed earlier in this turn."
+                    ),
+                    policy_applied=f"{decision.policy_applied}+taint_escalation",
+                    risk_score=max(decision.risk_score, 70),
+                    risk_level="high",
+                    requires_snapshot=decision.requires_snapshot,
+                    operation=decision.operation,
+                    target_resource=decision.target_resource,
+                    risk_factors=decision.risk_factors,
+                )
+
+        # 4. Approval Gate & explicit manual/smart/require_approval handling
+        needs_human = decision.decision == "require_approval"
+        if approval_mode == "manual" and requires_approval_gate:
+            needs_human = True
+
+        # Non-trusted external channel origins always require human approval for gated/escalated ops
+        if ctx.source_trust not in (TrustLevel.USER_AUTHORIZED, TrustLevel.SYSTEM_POLICY) and requires_approval_gate:
+            if decision.operation in ("write", "execute", "desktop", "delegate", "smart_home"):
+                needs_human = True
+
+        # Check legacy smart_classifier when mode == 'smart' and not yet flagged
+        if not needs_human and approval_mode == "smart" and requires_approval_gate:
+            if getattr(self, "_legacy_smart_classifier", None) is not None:
+                if await self._legacy_smart_classifier(tool_name, args):
+                    needs_human = True
+
+        if needs_human:
+            # Explicit 'off' mode skips interactive prompt ONLY when NOT triggered by
+            # an IntentLock boundary, high risk (>= 60), or untrusted external channel
+            allow_off_skip = (
+                approval_mode == "off"
+                and decision.risk_score < 60
+                and not decision.policy_applied.startswith("intent_lock:")
+                and ctx.source_trust in (TrustLevel.USER_AUTHORIZED, TrustLevel.SYSTEM_POLICY)
+            )
+            if not allow_off_skip:
+                approved, approval_id = await self.request_human_approval(
+                    context=ctx,
+                    tool_name=tool_name,
+                    decision=decision,
+                    args=args,
+                    legacy_confirm_callback=legacy_confirm_callback,
+                )
+                if not approved:
+                    deny_dec = GatewayDecision(
+                        allowed=False,
+                        decision="deny",
+                        reason=f"Human approval denied or unavailable: {decision.reason}",
+                        policy_applied=decision.policy_applied,
+                        risk_score=decision.risk_score,
+                        risk_level=decision.risk_level,
+                        approval_id=approval_id,
+                        operation=decision.operation,
+                        target_resource=decision.target_resource,
+                    )
+                    self._record_block(ctx, tool_name, deny_dec)
+                    return deny_dec
+
+                # Expand IntentLock strictly for the approved tool/operation/path
+                if lock is not None and decision.policy_applied.startswith("intent_lock:"):
+                    self.intent_locks.expand_with_approval(
+                        lock.lock_id,
+                        tool_name=tool_name,
+                        operation=decision.operation,
+                        path=decision.target_resource if decision.operation == "write" else None,
+                    )
+                return GatewayDecision(
+                    allowed=True,
+                    decision="allow",
+                    reason="Approved by authorized human operator.",
+                    policy_applied=f"{decision.policy_applied}+approved",
+                    risk_score=decision.risk_score,
+                    risk_level=decision.risk_level,
+                    approval_id=approval_id,
+                    requires_snapshot=decision.requires_snapshot,
+                    operation=decision.operation,
+                    target_resource=decision.target_resource,
+                )
+
+        return decision.model_copy(update={"allowed": True, "decision": "allow"})
+
+    def precheck_cached_read(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        context: Optional[ExecutionContext] = None,
+    ) -> Optional[str]:
+        """Fast synchronous guard run before serving any cached read-only ToolResult."""
+        ctx = context or self._default_context()
+        if self.emergency_controller is not None:
+            emg_block = self.emergency_controller.check_tool_allowed(tool_name)
+            if emg_block is not None:
+                return emg_block.reason
+        for p_key in ("path", "file_path", "directory", "folder", "workspace", "vault_path"):
+            val = args.get(p_key)
+            if isinstance(val, str) and val.strip():
+                ok, reason = self.check_path_safety(val.strip(), operation="read", context=ctx)
+                if not ok:
+                    return reason
+        lock = self.get_active_lock(ctx)
+        if lock is not None:
+            ok, _mode, reason = self.intent_locks.evaluate(
+                lock,
+                tool_name=tool_name,
+                operation=classify_operation(tool_name, args),
+                target_resource=str(args.get("path") or args.get("url") or ""),
+                arg_text="\n".join(extract_all_strings(args)),
+            )
+            if not ok:
+                return reason
+        return None
+
+    def _record_block(self, ctx: ExecutionContext, tool_name: str, decision: GatewayDecision) -> None:
+        logger.warning(
+            "sentinel.blocked",
+            tool=tool_name,
+            policy=decision.policy_applied,
+            risk=decision.risk_score,
+            reason=decision.reason,
+        )
+        if self.behavior_detector is not None:
+            try:
+                self.behavior_detector.record_denial(
+                    agent_id=ctx.agent_id,
+                    task_id=ctx.task_id,
+                    tool_name=tool_name,
+                    reason=decision.reason,
+                )
+            except Exception:
+                pass
+        self.store.append_audit_event(
+            profile=ctx.profile,
+            agent_id=ctx.agent_id,
+            principal_id=ctx.principal_id,
+            task_id=ctx.task_id,
+            session_id=ctx.session_id,
+            tool_name=tool_name,
+            requested_action=decision.operation,
+            target_resource=decision.target_resource,
+            authorization_result=decision.decision,
+            risk_score=decision.risk_score,
+            risk_level=decision.risk_level,
+            trust_classification=ctx.source_trust.value,
+            policy_applied=decision.policy_applied,
+            approval_id=decision.approval_id,
+            execution_outcome="blocked",
+            details={"reason": decision.reason},
+        )
+        try:
+            get_audit_logger().log(
+                event_type="sentinel_blocked",
+                tool_name=tool_name,
+                session_id=ctx.session_id,
+                profile=ctx.profile,
+                details={"policy": decision.policy_applied, "reason": decision.reason[:200], "risk_score": decision.risk_score},
+                risk_level=decision.risk_level,
+                outcome="blocked",
+            )
+        except Exception:
+            pass
+        self._emit_event({
+            "type": "tool_blocked",
+            "tool_name": tool_name,
+            "reason": decision.reason,
+            "risk_score": decision.risk_score,
+            "risk_level": decision.risk_level,
+            "policy_applied": decision.policy_applied,
+        })
+
+    def record_tool_outcome(
+        self,
+        *,
+        decision: GatewayDecision,
+        tool_name: str,
+        args: dict[str, Any],
+        output_text: str,
+        ok: bool,
+        error: Optional[str],
+        elapsed_s: float,
+        context: Optional[ExecutionContext] = None,
+    ) -> TrustDNA:
+        """Mint TrustDNA for output, detect embedded prompt injection, and log audit event."""
+        ctx = context or self._default_context()
+        verified_domains = ()
+        if self.permissions.web_policy is not None:
+            verified_domains = self.permissions.web_policy.active_allowlist()
+
+        turn_key = f"{ctx.session_id or 'default'}:{ctx.agent_id}"
+        parent_dnas = self._turn_dna_chains.get(turn_key, [])[-3:]
+
+        dna = self.trust_dna.classify_tool_output(
+            tool_name=tool_name,
+            args=args,
+            output_text=output_text,
+            verified_domains=verified_domains,
+            parent_dnas=parent_dnas,
+        )
+        self._turn_dna_chains.setdefault(turn_key, []).append(dna)
+        if len(self._turn_dna_chains[turn_key]) > 20:
+            self._turn_dna_chains[turn_key] = self._turn_dna_chains[turn_key][-20:]
+
+        risk_score = decision.risk_score
+        risk_level = decision.risk_level
+        outcome = "success" if ok else "error"
+        if dna.trust_classification == TrustLevel.SUSPICIOUS_CONTENT:
+            risk_score = max(risk_score, 70)
+            risk_level = "high"
+
+        self.store.append_audit_event(
+            profile=ctx.profile,
+            agent_id=ctx.agent_id,
+            principal_id=ctx.principal_id,
+            task_id=ctx.task_id,
+            session_id=ctx.session_id,
+            tool_name=tool_name,
+            requested_action=decision.operation,
+            target_resource=decision.target_resource,
+            authorization_result=decision.decision,
+            risk_score=risk_score,
+            risk_level=risk_level,
+            trust_classification=dna.trust_classification.value,
+            trust_provenance=dna.model_dump(),
+            policy_applied=decision.policy_applied,
+            approval_id=decision.approval_id,
+            execution_outcome=outcome,
+            details={
+                "ok": ok,
+                "elapsed_s": round(elapsed_s, 3),
+                "output_len": len(output_text),
+                "taint_flags": dna.taint_flags,
+                "error": (error or "")[:200] if error else None,
+            },
+        )
+        try:
+            get_audit_logger().log(
+                event_type="tool_call",
+                tool_name=tool_name,
+                session_id=ctx.session_id,
+                profile=ctx.profile,
+                details={"ok": ok, "risk_score": risk_score, "trust": dna.trust_classification.value},
+                risk_level=risk_level,
+                outcome=outcome,
+            )
+        except Exception:
+            pass
+        self._emit_event({
+            "type": "tool_executed",
+            "tool_name": tool_name,
+            "ok": ok,
+            "risk_score": risk_score,
+            "risk_level": risk_level,
+            "trust": dna.trust_classification.value,
+            "taint_flags": dna.taint_flags,
+            "elapsed_s": round(elapsed_s, 3),
+        })
+        return dna
+
+    def _emit_event(self, payload: dict[str, Any]) -> None:
+        if self.event_listener is not None:
+            try:
+                self.event_listener(payload)
+            except Exception:
+                pass

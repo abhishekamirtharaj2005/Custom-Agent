@@ -219,10 +219,22 @@ class ToolDispatcher:
         approval_gate: ApprovalGate,
         self_healing_engine: Optional[Any] = None,
         web_policy: Optional[WebSearchPolicy] = None,
+        sentinel: Optional[Any] = None,
     ) -> None:
         self._tools: dict[str, ToolABC] = {}
         self._approval_gate = approval_gate
         self._web_policy = web_policy
+        if sentinel is not None:
+            self._sentinel = sentinel
+        else:
+            from hermclaw.sentinel.gateway import SentinelGateway
+
+            self._sentinel = SentinelGateway(
+                web_policy=web_policy,
+                approval_gate_mode=getattr(approval_gate.config, "mode", "smart"),
+            )
+        if getattr(approval_gate, "_smart_classifier", None) is not None:
+            self._sentinel._legacy_smart_classifier = approval_gate._smart_classifier
         if self_healing_engine is not None:
             self._self_healing_engine = self_healing_engine
         else:
@@ -231,6 +243,14 @@ class ToolDispatcher:
                 self._self_healing_engine = SelfHealingEngine()
             except Exception:
                 self._self_healing_engine = None
+
+    @property
+    def sentinel(self) -> Any:
+        return self._sentinel
+
+    @sentinel.setter
+    def sentinel(self, gw: Any) -> None:
+        self._sentinel = gw
 
     @property
     def self_healing(self) -> Any:
@@ -243,6 +263,8 @@ class ToolDispatcher:
     @web_policy.setter
     def web_policy(self, policy: Optional[WebSearchPolicy]) -> None:
         self._web_policy = policy
+        if self._sentinel is not None:
+            self._sentinel.update_web_policy(policy)
 
     def _check_web_policy(self, tool_name: str, args: dict[str, Any]) -> Optional[str]:
         """Return denial reason if *tool_name* violates the active WebSearchPolicy."""
@@ -307,6 +329,8 @@ class ToolDispatcher:
             pass
 
     def register(self, tool: ToolABC) -> None:
+        if not isinstance(tool, ToolABC):
+            raise TypeError(f"Registered tool must implement ToolABC, got {type(tool).__name__}")
         name = tool.spec().name
         if name in self._tools:
             raise ValueError(f"Tool '{name}' already registered")
@@ -340,14 +364,68 @@ class ToolDispatcher:
             )
 
         spec = tool.spec()
-        command_text = str(args.get("command", "") or args.get("query", ""))
+        from hermclaw.sentinel.permissions import extract_all_strings
 
+        command_text = "\n".join(extract_all_strings(args))
+
+        # 1. Legacy ApprovalGate hardline + manual/smart check
         if spec.requires_approval_gate:
+            try:
+                is_hardline, _, matched = check_dangerous_command(command_text)
+                if is_hardline:
+                    raise ToolExecutionDenied(
+                        f"Blocked: '{tool_name}' matched hardline-restricted pattern(s) {matched}."
+                    )
+            except ToolExecutionDenied as exc:
+                logger.info("tool.denied", tool=tool_name, reason=str(exc))
+                return ToolResult(ok=False, output="", error=str(exc), metadata={"blocked_by": "hardline"})
+
+        # 2. Independent SENTINEL Security Gateway authorization
+        sentinel_decision = None
+        if self._sentinel is not None:
+            sentinel_decision = await self._sentinel.authorize_tool_call(
+                tool_name=tool_name,
+                args=args,
+                parameters=spec.parameters or {},
+                requires_approval_gate=spec.requires_approval_gate,
+                approval_mode=getattr(self._approval_gate.config, "mode", "smart"),
+                legacy_confirm_callback=getattr(self._approval_gate, "_confirm_callback", None),
+            )
+            if not sentinel_decision.allowed:
+                logger.info("sentinel.tool_denied", tool=tool_name, reason=sentinel_decision.reason)
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    error=sentinel_decision.reason,
+                    metadata={
+                        "blocked_by": "sentinel",
+                        "policy_applied": sentinel_decision.policy_applied,
+                        "risk_score": sentinel_decision.risk_score,
+                        "risk_level": sentinel_decision.risk_level,
+                        "approval_id": sentinel_decision.approval_id,
+                    },
+                )
+        elif spec.requires_approval_gate:
             try:
                 await self._approval_gate.check(tool_name, args, command_text)
             except ToolExecutionDenied as exc:
                 logger.info("tool.denied", tool=tool_name, reason=str(exc))
                 return ToolResult(ok=False, output="", error=str(exc))
+
+        # Optional pre-execution snapshot hook (Phase 4 Reversible Action Engine)
+        snapshot_id = None
+        if (
+            self._sentinel is not None
+            and getattr(self._sentinel, "reversible_engine", None) is not None
+            and sentinel_decision is not None
+            and sentinel_decision.requires_snapshot
+        ):
+            try:
+                snapshot_id = self._sentinel.reversible_engine.create_pre_snapshot(
+                    tool_name=tool_name, args=args, decision=sentinel_decision
+                )
+            except Exception as snap_exc:
+                logger.warning("sentinel.snapshot_failed", tool=tool_name, error=str(snap_exc))
 
         start = time.monotonic()
         try:
@@ -359,11 +437,42 @@ class ToolDispatcher:
             elapsed = time.monotonic() - start
             logger.info("tool.executed", tool=tool_name, elapsed_s=round(elapsed, 3))
 
-        # Autonomous Self-Healing & Error Auto-Recovery
+        # Autonomous Self-Healing & Error Auto-Recovery (passes sentinel for path/safety checks)
         if (not result.ok or result.error) and self._self_healing_engine is not None:
             try:
-                result = await self._self_healing_engine.heal_or_diagnose(tool_name, args, result, tool)
+                try:
+                    result = await self._self_healing_engine.heal_or_diagnose(
+                        tool_name, args, result, tool, dispatcher=self
+                    )
+                except TypeError:
+                    result = await self._self_healing_engine.heal_or_diagnose(tool_name, args, result, tool)
             except Exception as h_exc:
                 logger.debug("tool.self_healing_failed", error=str(h_exc))
+
+        if snapshot_id is not None and self._sentinel is not None and getattr(self._sentinel, "reversible_engine", None) is not None:
+            try:
+                self._sentinel.reversible_engine.finalize_snapshot(snapshot_id, ok=result.ok)
+            except Exception:
+                pass
+
+        if self._sentinel is not None and sentinel_decision is not None:
+            try:
+                dna = self._sentinel.record_tool_outcome(
+                    decision=sentinel_decision,
+                    tool_name=tool_name,
+                    args=args,
+                    output_text=result.output or "",
+                    ok=result.ok,
+                    error=result.error,
+                    elapsed_s=elapsed,
+                )
+                meta = dict(result.metadata or {})
+                meta["trust_dna"] = dna.model_dump()
+                meta["sentinel_risk_score"] = sentinel_decision.risk_score
+                if snapshot_id is not None:
+                    meta["snapshot_id"] = snapshot_id
+                result = ToolResult(ok=result.ok, output=result.output, error=result.error, metadata=meta)
+            except Exception as s_exc:
+                logger.debug("sentinel.post_process_failed", error=str(s_exc))
 
         return result

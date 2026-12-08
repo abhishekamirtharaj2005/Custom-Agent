@@ -184,10 +184,21 @@ async def discover_sonos_speakers(timeout: float = 1.8) -> list[dict[str, str]]:
         return []
 
     speakers: list[dict[str, str]] = []
-    async with httpx.AsyncClient(timeout=2.5) as client:
+    async with httpx.AsyncClient(timeout=2.5, follow_redirects=False) as client:
         for hit in hits:
             ip = hit["ip"]
+            try:
+                ip_obj = ipaddress.ip_address(ip)
+                if ip_obj.is_link_local:
+                    continue
+            except ValueError:
+                continue
             loc = hit.get("location") or f"http://{ip}:1400/xml/device_description.xml"
+            from urllib.parse import urlparse
+
+            parsed_loc = urlparse(loc)
+            if parsed_loc.scheme not in ("http", "https") or parsed_loc.hostname != ip:
+                loc = f"http://{ip}:1400/xml/device_description.xml"
             room = f"Sonos ({ip})"
             model = "Sonos Speaker"
             udn = ""

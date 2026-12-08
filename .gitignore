@@ -94,6 +94,14 @@ ehthumbs.db
 !.env.example
 .env.local
 .env.production
+.sentinel_key
+.sentinel_key.*
+
+# SENTINEL runtime state & snapshots -- NEVER commit these
+sentinel_snapshots/
+.sentinel_snapshots/
+sentinel_sandboxes/
+.sentinel_sandboxes/
 
 # Jupyter Notebooks
 .ipynb_checkpoints/

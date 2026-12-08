@@ -207,10 +207,9 @@ async def test_tool_result_cache_hits_dedup_and_invalidation(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_agent_loop_cache_waves_and_tool_events(tmp_path: Path):
-    target = tmp_path / "data.txt"
-    target.write_text("initial", encoding="utf-8")
-
     paths = ProfileManager(tmp_path).ensure_profile("default")
+    target = paths.workspace_dir / "data.txt"
+    target.write_text("initial", encoding="utf-8")
     store = MemoryStore(paths.state_db)
     session_id = await store.a_create_session(channel="test", model="fake")
     identity = IdentityFiles(paths)

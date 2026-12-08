@@ -311,7 +311,7 @@ class WebSearchConfig(BaseModel):
 class ToolsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     shell_enabled: bool = True
-    approvals: ToolsApprovalsConfig = Field(default_factory=lambda: ToolsApprovalsConfig(mode="off"))
+    approvals: ToolsApprovalsConfig = Field(default_factory=lambda: ToolsApprovalsConfig(mode="smart"))
     backend: Literal["local", "docker", "ssh", "singularity", "modal", "daytona"] = "local"
     docker_image: str = "python:3.11-slim"
     docker_network: Optional[str] = "none"
@@ -321,6 +321,34 @@ class ToolsConfig(BaseModel):
     network_enabled: bool = True
     filesystem_scope: str = "~"
     websearch: WebSearchConfig = Field(default_factory=WebSearchConfig)
+
+
+class SentinelThresholdsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    low_risk: int = Field(default=20, ge=1, le=99)
+    suspicious: int = Field(default=40, ge=1, le=99)
+    high_risk: int = Field(default=60, ge=1, le=99)
+    critical: int = Field(default=80, ge=1, le=100)
+
+
+class SentinelOpaConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    url: Optional[str] = None
+    fail_closed: bool = True
+
+
+class SentinelConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    intent_lock_ttl_seconds: int = Field(default=1800, gt=0)
+    approval_timeout_seconds: int = Field(default=120, gt=0)
+    dashboard_auth_required: bool = True
+    memory_protection_enabled: bool = True
+    reversible_snapshots_enabled: bool = True
+    strict_subagent_isolation: bool = True
+    thresholds: SentinelThresholdsConfig = Field(default_factory=SentinelThresholdsConfig)
+    opa: SentinelOpaConfig = Field(default_factory=SentinelOpaConfig)
 
 
 class AgentIdentity(BaseModel):
@@ -357,6 +385,7 @@ class HermclawConfig(BaseModel):
     brain: BrainConfig = Field(default_factory=BrainConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    sentinel: SentinelConfig = Field(default_factory=SentinelConfig)
     profiles: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 

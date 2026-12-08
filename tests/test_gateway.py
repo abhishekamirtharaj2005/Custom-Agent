@@ -62,7 +62,13 @@ async def test_health_and_status_routes(gateway_config_no_cli) -> None:
     try:
         client = TestClient(gw.app)
         assert client.get("/health").status_code == 200
-        status = client.get("/status").json()
+        # Unauthenticated protected route must fail closed with 401
+        assert client.get("/status").status_code == 401
+        assert client.get("/config").status_code == 401
+
+        tok = gw._ensure_gateway_token()
+        headers = {"Authorization": f"Bearer {tok}"}
+        status = client.get("/status", headers=headers).json()
         assert "default" in status["profiles"]
     finally:
         await gw.stop()
@@ -75,7 +81,8 @@ async def test_config_route_never_leaks_real_secret_value(gateway_config_no_cli)
     await gw.start()
     try:
         client = TestClient(gw.app)
-        body = client.get("/config").json()
+        headers = {"Authorization": f"Bearer {gw._ensure_gateway_token()}"}
+        body = client.get("/config", headers=headers).json()
         assert {"body", "brain", "tools", "agent", "skills"} <= set(body.keys())
         assert "sk-ant-fake-for-construction-only" not in json.dumps(body)
     finally:
@@ -111,7 +118,8 @@ async def test_post_config_rejects_invalid_and_leaves_running_config_untouched(g
     try:
         before_config = gw.config.model_dump()
         client = TestClient(gw.app)
-        r = client.post("/config", content="agent:\n  bogus_key_not_allowed: true\n")
+        headers = {"Authorization": f"Bearer {gw._ensure_gateway_token()}"}
+        r = client.post("/config", content="agent:\n  bogus_key_not_allowed: true\n", headers=headers)
         assert r.status_code == 422
         assert gw.config.model_dump() == before_config
     finally:
@@ -125,11 +133,12 @@ async def test_post_config_hot_reloads_heartbeat_interval(gateway_config_no_cli)
     await gw.start()
     try:
         client = TestClient(gw.app)
+        headers = {"Authorization": f"Bearer {gw._ensure_gateway_token()}"}
         current_text = gateway_config_no_cli.read_text()
         new_text = current_text.replace('every: "30m"', 'every: "5m"')
         assert new_text != current_text
 
-        r = client.post("/config", content=new_text)
+        r = client.post("/config", content=new_text, headers=headers)
         assert r.status_code == 200
         assert gw.config.body.scheduler.heartbeat.every == "5m"
 

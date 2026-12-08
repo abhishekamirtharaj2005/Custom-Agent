@@ -25,18 +25,20 @@ async def run_docker_command(
     workspace_host_path: Optional[str] = None,
     workspace_container_path: str = "/workspace",
 ) -> ToolResult:
-    """Runs `command` inside a fresh container via the `docker run --rm`
-    CLI. Uses the CLI rather than the Docker SDK to avoid an unconditional
-    hard dependency; callers needing the SDK can swap this implementation.
+    """Runs `command` inside a fresh hardened container via `docker run --rm`."""
+    import uuid
 
-    With no workspace_host_path, the container has no host filesystem
-    access at all -- the strictest possible interpretation of
-    tools.filesystem_scope. Passing one bind-mounts exactly that
-    directory (nothing else on the host) at workspace_container_path and
-    runs the command from there, so tools.filesystem_scope is actually
-    enforced by the container boundary rather than merely documented.
-    """
-    docker_args = ["docker", "run", "--rm", "--network", network or "none"]
+    container_name = f"hermclaw_sbx_{uuid.uuid4().hex[:12]}"
+    docker_args = [
+        "docker", "run", "--rm",
+        "--name", container_name,
+        "--network", network or "none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=64",
+        "--memory=512m",
+        "--cpus=1",
+    ]
     if workspace_host_path:
         docker_args += ["-v", f"{workspace_host_path}:{workspace_container_path}", "-w", workspace_container_path]
     docker_args += [image, "/bin/sh", "-c", command]
@@ -51,6 +53,15 @@ async def run_docker_command(
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
+            try:
+                kill_p = await asyncio.create_subprocess_exec(
+                    "docker", "rm", "-f", container_name,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await asyncio.wait_for(kill_p.wait(), timeout=5)
+            except Exception:
+                pass
             return ToolResult(ok=False, output="", error=f"Docker command timed out after {timeout_s}s")
 
         ok = proc.returncode == 0

@@ -287,7 +287,8 @@ def test_playbook_cli_and_dashboard_endpoints(monkeypatch, tmp_path: Path):
         return fake_runtime
 
     monkeypatch.setattr(svc, "get_runtime", _fake_get_runtime)
-    client = TestClient(create_dashboard_app(service=svc))
+    app = create_dashboard_app(service=svc)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
 
     g1 = client.get("/api/playbooks")
     assert g1.status_code == 200

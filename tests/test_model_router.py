@@ -149,7 +149,8 @@ def test_dashboard_routing_api_and_ui_controls(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("hermclaw.dashboard.service.hermclaw_home", lambda: tmp_path)
     monkeypatch.delenv("HERMCLAW_AUTO_ROUTE", raising=False)
 
-    client = TestClient(create_dashboard_app(service=DashboardService()))
+    app = create_dashboard_app(service=DashboardService())
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
 
     g1 = client.get("/api/routing")
     assert g1.status_code == 200

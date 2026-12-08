@@ -32,9 +32,20 @@ class MCPServer:
     - tools/call
     """
 
-    def __init__(self, tool_dispatcher: Any) -> None:
+    _BLOCKED_EXPOSURE_TOOLS: frozenset[str] = frozenset({
+        "shell",
+        "code_exec",
+        "process",
+        "computer",
+        "app_launcher",
+        "delegate",
+        "skill_crystallize",
+    })
+
+    def __init__(self, tool_dispatcher: Any, *, expose_dangerous: bool = False) -> None:
         self._dispatcher = tool_dispatcher
         self._initialized = False
+        self._expose_dangerous = expose_dangerous
 
     async def handle_message(self, message: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Process a single JSON-RPC message and return the response."""
@@ -48,8 +59,12 @@ class MCPServer:
             self._initialized = True
             return None  # Notification, no response
         elif method == "tools/list":
+            if not self._initialized:
+                return self._error(msg_id, -32002, "Server not initialized")
             return self._handle_tools_list(msg_id)
         elif method == "tools/call":
+            if not self._initialized:
+                return self._error(msg_id, -32002, "Server not initialized")
             return await self._handle_tools_call(msg_id, params)
         elif method == "ping":
             return self._success(msg_id, {})
@@ -70,11 +85,20 @@ class MCPServer:
             },
         })
 
+    def _is_tool_exposed(self, name: str) -> bool:
+        if self._expose_dangerous:
+            return True
+        if name in self._BLOCKED_EXPOSURE_TOOLS or name.startswith("mcp__"):
+            return False
+        return True
+
     def _handle_tools_list(self, msg_id: Any) -> dict:
-        """Return all registered tools as MCP tool definitions."""
+        """Return safely exposed registered tools as MCP tool definitions."""
         specs = self._dispatcher.specs()
         tools = []
         for spec in specs:
+            if not self._is_tool_exposed(spec.name):
+                continue
             tool = {
                 "name": spec.name,
                 "description": spec.description,
@@ -86,14 +110,31 @@ class MCPServer:
         return self._success(msg_id, {"tools": tools})
 
     async def _handle_tools_call(self, msg_id: Any, params: dict) -> dict:
-        """Execute a tool call and return the result."""
-        name = params.get("name", "")
+        """Execute a tool call through ToolDispatcher inside an untrusted external MCP context."""
+        from hermclaw.sentinel.models import ExecutionContext, TrustLevel, use_execution_context
+
+        name = str(params.get("name", ""))
         arguments = params.get("arguments", {})
+        if not self._is_tool_exposed(name):
+            return self._success(msg_id, {
+                "content": [{"type": "text", "text": f"Tool '{name}' is not exposed over external MCP server."}],
+                "isError": True,
+            })
 
         logger.info("mcp.tools_call", tool=name)
 
+        ctx = ExecutionContext(
+            principal_id="mcp:external_client",
+            agent_id="mcp_server",
+            profile="default",
+            channel="mcp_server",
+            source_trust=TrustLevel.UNTRUSTED_EXTERNAL_CONTENT,
+            interactive_approver=False,
+            surface="mcp_server",
+        )
         try:
-            result = await self._dispatcher.dispatch(name, arguments)
+            with use_execution_context(ctx):
+                result = await self._dispatcher.dispatch(name, arguments)
 
             content = []
             if result.ok:

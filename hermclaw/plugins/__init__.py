@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +22,12 @@ from typing import Any, Optional
 
 import structlog
 
+from hermclaw.config import hermclaw_home
+from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
+
 logger = structlog.get_logger(__name__)
+
+_SAFE_PLUGIN_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class PluginManifest:
@@ -63,7 +69,7 @@ class PluginManager:
     """Discovers and manages Hermclaw plugins."""
 
     def __init__(self, plugin_dirs: Optional[list[Path]] = None) -> None:
-        home = Path.home() / ".hermclaw"
+        home = hermclaw_home()
         default_dirs = [
             home / "plugins",
         ]
@@ -109,8 +115,10 @@ class PluginManager:
         return loaded
 
     def _load_plugin(self, manifest: PluginManifest) -> PluginInstance:
-        """Load a single plugin's entry point module."""
-        entry = manifest.plugin_dir / manifest.entry_point
+        """Load a single plugin's entry point module after containment validation."""
+        if not _SAFE_PLUGIN_NAME_RE.match(manifest.name):
+            raise ValueError(f"Unsafe plugin name: {manifest.name!r}")
+        entry = ensure_within_scope(manifest.plugin_dir / manifest.entry_point, manifest.plugin_dir)
         module = None
         if entry.exists() and entry.suffix == ".py":
             spec = importlib.util.spec_from_file_location(
@@ -122,14 +130,15 @@ class PluginManager:
 
         instance = PluginInstance(manifest, module)
 
-        # If the module has a register() function, call it to get tools
+        # If the module has a register() function, call it to get ToolABC instances
         if module and hasattr(module, "register"):
+            from hermclaw.tools.base import ToolABC
+
             result = module.register()
+            raw_tools = result.get("tools", []) if isinstance(result, dict) else (result if isinstance(result, list) else [])
+            instance.tools = [t for t in raw_tools if isinstance(t, ToolABC)]
             if isinstance(result, dict):
-                instance.tools = result.get("tools", [])
                 instance.hooks = result.get("hooks", {})
-            elif isinstance(result, list):
-                instance.tools = result
 
         return instance
 
@@ -147,7 +156,10 @@ class PluginManager:
         return result
 
     def install_from_git(self, repo_url: str) -> str:
-        """Install a plugin from a git repository."""
+        """Install a plugin from a validated HTTPS git repository."""
+        from hermclaw.security.url_safety import validate_url
+
+        validate_url(repo_url, allow_private=False)
         plugin_dir = self._dirs[0]
         plugin_dir.mkdir(parents=True, exist_ok=True)
 
@@ -155,27 +167,38 @@ class PluginManager:
         name = repo_url.rstrip("/").split("/")[-1]
         if name.endswith(".git"):
             name = name[:-4]
+        if not _SAFE_PLUGIN_NAME_RE.match(name):
+            raise ValueError(f"Invalid derived plugin repository name: {name!r}")
 
-        target = plugin_dir / name
+        target = ensure_within_scope(plugin_dir / name, plugin_dir)
         if target.exists():
-            # Update existing
-            subprocess.run(
+            res = subprocess.run(
                 ["git", "-C", str(target), "pull"],
-                capture_output=True, timeout=30,
+                capture_output=True, text=True, timeout=30,
             )
+            if res.returncode != 0:
+                raise RuntimeError(f"git pull failed: {res.stderr.strip()}")
             return f"Updated plugin '{name}' from {repo_url}"
         else:
-            subprocess.run(
+            res = subprocess.run(
                 ["git", "clone", repo_url, str(target)],
-                capture_output=True, timeout=60,
+                capture_output=True, text=True, timeout=60,
             )
+            if res.returncode != 0:
+                raise RuntimeError(f"git clone failed: {res.stderr.strip()}")
             return f"Installed plugin '{name}' from {repo_url}"
 
     def uninstall(self, name: str) -> bool:
-        """Remove a plugin directory."""
+        """Remove a plugin directory safely within configured plugin roots."""
         import shutil
+
+        if not _SAFE_PLUGIN_NAME_RE.match(name):
+            raise ValueError(f"Invalid plugin name: {name!r}")
         for d in self._dirs:
-            target = d / name
+            try:
+                target = ensure_within_scope(d / name, d)
+            except PathOutsideScopeError:
+                continue
             if target.exists():
                 shutil.rmtree(target)
                 self._plugins.pop(name, None)
@@ -184,7 +207,9 @@ class PluginManager:
 
     def create_template(self, name: str) -> Path:
         """Create a plugin template directory."""
-        plugin_dir = self._dirs[0] / name
+        if not _SAFE_PLUGIN_NAME_RE.match(name):
+            raise ValueError(f"Invalid plugin name: {name!r}")
+        plugin_dir = ensure_within_scope(self._dirs[0] / name, self._dirs[0])
         plugin_dir.mkdir(parents=True, exist_ok=True)
 
         manifest = {

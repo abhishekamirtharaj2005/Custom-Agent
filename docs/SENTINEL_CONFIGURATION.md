@@ -1,0 +1,73 @@
+# SENTINEL Configuration Reference
+
+SENTINEL integrates into `hermclaw.yaml` via `SentinelConfig` alongside `tools.*` security controls. All fields are schema-validated by Pydantic (`hermclaw/config.py`, `ConfigDict(extra="forbid")`).
+
+## 1. `sentinel` Configuration Section
+
+Default values active when `hermclaw.yaml` is initialized or omitted:
+
+```yaml
+sentinel:
+  enabled: true
+  intent_lock_ttl_seconds: 1800
+  approval_timeout_seconds: 120
+  dashboard_auth_required: true
+  memory_protection_enabled: true
+  reversible_snapshots_enabled: true
+  strict_subagent_isolation: true
+  thresholds:
+    low_risk: 20
+    suspicious: 40
+    high_risk: 60
+    critical: 80
+  opa:
+    enabled: false
+    url: null
+    fail_closed: true
+```
+
+### Field Reference
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `sentinel.enabled` | `true` | Master toggle for SENTINEL gateway enforcement |
+| `sentinel.intent_lock_ttl_seconds` | `1800` | Expiration window (seconds) for task-scoped `IntentLock` policies |
+| `sentinel.approval_timeout_seconds` | `120` | Max wait duration (seconds) before pending interactive approvals expire (`status='expired'`) |
+| `sentinel.dashboard_auth_required` | `true` | Requires Bearer/session authentication for Dashboard `/api/*` and WebSocket endpoints |
+| `sentinel.memory_protection_enabled` | `true` | Enables `MemoryGuard` write authorization, SHA-256 integrity checks, quarantine, and versioning |
+| `sentinel.reversible_snapshots_enabled` | `true` | Enables `ReversibleActionEngine` pre-mutation backups and diff previews |
+| `sentinel.strict_subagent_isolation` | `true` | Enables `AgentIsolationManager` capability tokens, scratch scopes, and stored tool ACL enforcement |
+| `sentinel.thresholds.low_risk` | `20` | Threshold (`0–19` Normal, `20–39` Low risk) |
+| `sentinel.thresholds.suspicious` | `40` | Threshold (`40–59` Suspicious — requires additional human verification) |
+| `sentinel.thresholds.high_risk` | `60` | Threshold (`60–79` High risk — blocked or requires explicit approval) |
+| `sentinel.thresholds.critical` | `80` | Threshold (`80–100` Critical — triggers automatic Emergency Containment) |
+| `sentinel.opa.enabled` | `false` | Enables external Open Policy Agent HTTP query (`POST <url>/v1/data/sentinel/allow`) |
+| `sentinel.opa.url` | `null` | OPA REST base URL (can also be supplied via `HERMCLAW_OPA_URL`) |
+| `sentinel.opa.fail_closed` | `true` | Denies requests if OPA is enabled but unreachable |
+
+## 2. Companion Tool & Backend Security Defaults (`tools.*`)
+
+- `tools.approvals.mode: "smart"` — SENTINEL default approval policy (enforces least privilege and human approval on escalated/high-risk mutations; previously `"off"`).
+- `tools.filesystem_scope` — Fail-closed workspace boundary applied across `file_read`, `file_write`, `file_edit`, `list_dir`, `grep_search`, `patch`, and `git` (`cwd`).
+- `tools.websearch.mode` — Supports `off`, `on`, `safe` (fixed trusted list + strict SafeSearch), and `selected` (custom domain allowlist), enforced consistently with SSRF/redirect guards.
+- `tools.backend: "docker"` — When Docker execution is selected (`hermclaw/tools/backends/docker.py`), commands automatically run with:
+  - `--cap-drop=ALL`
+  - `--security-opt=no-new-privileges`
+  - `--pids-limit=64`
+  - `--memory=512m`
+  - `--cpus=1`
+
+## 3. Environment Variables & Sensitive Files
+
+| Variable | Purpose | Storage / Generation |
+| --- | --- | --- |
+| `HERMCLAW_HOME` | Override profile & SENTINEL DB directory (defaults to `~/.hermclaw`) | Host environment |
+| `HERMCLAW_DASHBOARD_TOKEN` | Dashboard operator Bearer token | Read from env or auto-generated into `<HERMCLAW_HOME>/.env` (`0o600`) |
+| `HERMCLAW_GATEWAY_TOKEN` | Channel Gateway REST & `/ws` Bearer token | Auto-generated into `<HERMCLAW_HOME>/.env` (`0o600`) when gateway auth token is missing |
+| `HERMCLAW_OPA_URL` | External Open Policy Agent base URL | Host environment |
+
+### Persistent Security Artifacts (`<HERMCLAW_HOME>`)
+
+- `sentinel.db` — SQLite WAL database with append-only HMAC hash-chained audit logs, approvals, rules, incidents, locks, snapshots, and memory provenance
+- `.sentinel_key` — 32-byte binary HMAC signing key (`0o600` owner-only permissions)
+- `sentinel_snapshots/` — Pre-modification backup copies referenced by `ReversibleActionEngine`

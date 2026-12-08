@@ -198,7 +198,7 @@ async def test_dashboard_service_fixes_and_streaming(tmp_path: Path, monkeypatch
 
     # Verify /api/sessions route is live alongside /api/chat/stream route registered on app
     app = create_dashboard_app(config_path=cfg_path, profile="default")
-    client = TestClient(app)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
     r_sess = client.post("/api/sessions", json={"title": "HTTP Stream"})
     assert r_sess.status_code == 200
     route_paths = {r.path for r in app.routes}

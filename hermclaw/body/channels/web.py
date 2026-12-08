@@ -60,10 +60,16 @@ input.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendMsg(); });
 
 
 class WebChannel(ChannelAdapter):
-    def __init__(self, app: Optional[FastAPI] = None) -> None:
+    def __init__(
+        self,
+        app: Optional[FastAPI] = None,
+        *,
+        token_provider: Optional[Any] = None,
+    ) -> None:
         super().__init__()
         self.app = app if app is not None else FastAPI()
         self._connections: dict[str, WebSocket] = {}
+        self._token_provider = token_provider
         self._started = False
         self._register_routes()
 
@@ -87,6 +93,34 @@ class WebChannel(ChannelAdapter):
 
         @self.app.websocket("/ws")
         async def ws_endpoint(websocket: WebSocket) -> None:
+            import hmac
+            import os
+            from urllib.parse import urlparse
+
+            # 1. CSWSH Origin check (disallow arbitrary remote web origins)
+            origin = websocket.headers.get("origin")
+            if origin:
+                parsed_origin = urlparse(origin)
+                host = (parsed_origin.hostname or "").lower()
+                if host not in ("localhost", "127.0.0.1", "::1", "testserver"):
+                    await websocket.close(code=1008)
+                    return
+
+            # 2. Enforce bearer/query token auth whenever configured or mounted in Gateway
+            expected = None
+            if callable(self._token_provider):
+                expected = self._token_provider()
+            else:
+                expected = os.environ.get("HERMCLAW_GATEWAY_TOKEN")
+            if expected:
+                auth_hdr = websocket.headers.get("authorization", "")
+                qp_token = websocket.query_params.get("token", "")
+                hdr_ok = hmac.compare_digest(auth_hdr.encode("utf-8"), f"Bearer {expected}".encode("utf-8"))
+                qp_ok = bool(qp_token) and hmac.compare_digest(qp_token.encode("utf-8"), expected.encode("utf-8"))
+                if not (hdr_ok or qp_ok):
+                    await websocket.close(code=1008)
+                    return
+
             await websocket.accept()
             conn_id = str(uuid.uuid4())
             self._connections[conn_id] = websocket

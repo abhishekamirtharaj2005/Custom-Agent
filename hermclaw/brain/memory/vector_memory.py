@@ -21,6 +21,7 @@ from typing import Any, Optional
 import httpx
 import structlog
 
+from hermclaw.sentinel.models import compute_integrity_hash
 from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 
 logger = structlog.get_logger(__name__)
@@ -72,10 +73,28 @@ class VectorMemory:
         self._db = sqlite3.connect(str(db_path))
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_VECTOR_SCHEMA)
+        self._ensure_provenance_columns()
+        try:
+            import os
+            os.chmod(db_path, 0o600)
+        except OSError:
+            pass
+        self.memory_guard: Optional[Any] = None
+        self.profile: str = "default"
         self._embedding_provider = embedding_provider
         self._embedding_model = "nomic-embed-text" if embedding_provider == "ollama" else "text-embedding-3-small"
         self._chat_model_name = chat_model_name  # fallback model for embeddings
         self._embed_warned = False  # only warn once about embedding failures
+
+    def _ensure_provenance_columns(self) -> None:
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(memory_vectors)").fetchall()}
+        if "trust_level" not in cols:
+            self._db.execute("ALTER TABLE memory_vectors ADD COLUMN trust_level TEXT DEFAULT 'UNTRUSTED_EXTERNAL_CONTENT'")
+        if "source_origin" not in cols:
+            self._db.execute("ALTER TABLE memory_vectors ADD COLUMN source_origin TEXT DEFAULT 'legacy'")
+        if "content_hash" not in cols:
+            self._db.execute("ALTER TABLE memory_vectors ADD COLUMN content_hash TEXT DEFAULT ''")
+        self._db.commit()
 
     def close(self) -> None:
         self._db.close()
@@ -157,6 +176,21 @@ class VectorMemory:
         if not content_clean:
             return ""
 
+        trust_level_str = "UNTRUSTED_EXTERNAL_CONTENT"
+        source_origin = str((metadata or {}).get("origin") or (metadata or {}).get("type") or "agent")
+        dna = None
+        if self.memory_guard is not None:
+            allowed, dna, content_clean, reason = self.memory_guard.authorize_write(
+                store_name="vector_memory",
+                content=content_clean,
+                category=category,
+                origin=source_origin,
+            )
+            if not allowed:
+                logger.warning("vector_memory.write_denied", category=category, reason=reason)
+                return ""
+            trust_level_str = dna.trust_classification.value
+
         # Deduplication check: return existing ID if identical content already stored in this category
         existing = self._db.execute(
             "SELECT id FROM memory_vectors WHERE content = ? AND category = ?",
@@ -168,22 +202,47 @@ class VectorMemory:
         mid = uuid.uuid4().hex[:12]
         embedding = await self._get_embedding(content_clean)
         embedding_json = json.dumps(embedding) if embedding else None
+        chash = compute_integrity_hash(content_clean) or ""
 
         self._db.execute(
-            "INSERT INTO memory_vectors (id, content, embedding, category, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (mid, content_clean, embedding_json, category, json.dumps(metadata or {}), time.time()),
+            "INSERT INTO memory_vectors (id, content, embedding, category, metadata, created_at, trust_level, source_origin, content_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                mid,
+                content_clean,
+                embedding_json,
+                category,
+                json.dumps(metadata or {}),
+                time.time(),
+                trust_level_str,
+                source_origin,
+                chash,
+            ),
         )
         self._db.commit()
+        if self.memory_guard is not None and dna is not None:
+            self.memory_guard.record_version(
+                record_id=mid,
+                store_name="vector_memory",
+                profile=self.profile,
+                previous_content=None,
+                new_content=content_clean,
+                dna=dna,
+            )
         return mid
 
     async def search(self, query: str, limit: int = 5, category: Optional[str] = None) -> list[dict]:
-        """Search memories semantically (vector) or by keyword (FTS5 fallback)."""
+        """Search memories semantically (vector) or by keyword (FTS5 fallback), filtering poisoned entries."""
         query_embedding = await self._get_embedding(query)
 
         if query_embedding:
-            return self._vector_search(query_embedding, limit, category)
+            raw = self._vector_search(query_embedding, limit * 2, category)
         else:
-            return self._keyword_search(query, limit, category)
+            raw = self._keyword_search(query, limit * 2, category)
+
+        if self.memory_guard is not None:
+            raw = self.memory_guard.filter_retrieved_memories(raw, text_key="content")
+        return raw[:limit]
 
     def _vector_search(self, query_embedding: list[float], limit: int, category: Optional[str]) -> list[dict]:
         """Search by cosine similarity."""
@@ -333,6 +392,7 @@ class MemoryManageTool(ToolABC):
                 },
                 "required": ["action"],
             },
+            requires_approval_gate=True,
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:

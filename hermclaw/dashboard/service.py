@@ -67,6 +67,10 @@ class DashboardService:
         self.pm = ProfileManager()
         self._runtime: Optional[AgentRuntime] = None
         self._runtime_lock = asyncio.Lock()
+        self._turn_lock = asyncio.Lock()
+        self._registered_artifact_dirs: set[str] = set()
+        self._sentinel_fallback: Optional[Any] = None
+        self._sentinel_hub: Optional[Any] = None
         self._started_at = time.time()
         self._ensure_env_loaded()
 
@@ -105,6 +109,8 @@ class DashboardService:
                 if not config_result.valid or config_result.config is None:
                     raise RuntimeError(f"Config is invalid: {config_result.errors}")
                 self._runtime = await build_agent_runtime(self.profile, config_result.config, self.pm)
+                if self._sentinel_hub is not None and getattr(self._runtime, "sentinel", None) is not None:
+                    self._runtime.sentinel.event_listener = self._sentinel_hub.broadcast
                 saved_mode = getattr(self, "_routing_mode", None)
                 if saved_mode and getattr(self._runtime.agent, "model_router", None) is not None:
                     self._runtime.agent.model_router.set_mode(saved_mode)
@@ -119,6 +125,12 @@ class DashboardService:
                 except Exception as exc:
                     logger.warning("runtime.close_error", error=str(exc))
                 self._runtime = None
+        if self._sentinel_fallback is not None:
+            try:
+                self._sentinel_fallback.store.close()
+            except Exception:
+                pass
+            self._sentinel_fallback = None
         await self.get_runtime()
 
     def get_config(self) -> dict[str, Any]:
@@ -146,6 +158,15 @@ class DashboardService:
         new_config, errors = _validate_dict(parsed)
         if new_config is None:
             return False, errors
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            if sen.reversible_engine is not None and self.config_path.exists():
+                sen.reversible_engine.record_config_or_file_snapshot(self.config_path, action_type="config_save")
+        except Exception:
+            pass
 
         try:
             save_config_text(raw_text, self.config_path)
@@ -248,6 +269,10 @@ class DashboardService:
 
         try:
             env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+            try:
+                os.chmod(env_file, 0o600)
+            except OSError:
+                pass
             return True, "API keys saved successfully"
         except Exception as exc:
             return False, f"Failed to save .env file: {exc}"
@@ -361,6 +386,10 @@ class DashboardService:
                             continue
                     kept.append(line)
                 env_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
+                try:
+                    os.chmod(env_file, 0o600)
+                except OSError:
+                    pass
             except Exception as exc:
                 return False, f"Failed to modify .env: {exc}"
 
@@ -1264,15 +1293,21 @@ class DashboardService:
                 return
             _enqueue_sse(ev)
 
-        if has_hook:
-            transport.on_stream_chunk = _on_chunk
-        if has_tool_hook:
-            runtime.agent.on_tool_event = _on_tool_event
-
         async def _runner() -> None:
             start_time = time.time()
             try:
-                turn_result = await runtime.agent.run_turn(session_id, message, stream=True)
+                async with self._turn_lock:
+                    if has_hook:
+                        transport.on_stream_chunk = _on_chunk
+                    if has_tool_hook:
+                        runtime.agent.on_tool_event = _on_tool_event
+                    try:
+                        turn_result = await runtime.agent.run_turn(session_id, message, stream=True)
+                    finally:
+                        if has_hook:
+                            transport.on_stream_chunk = prev_cb
+                        if has_tool_hook:
+                            runtime.agent.on_tool_event = prev_tool_cb
                 await asyncio.sleep(0)  # Flush any cross-thread call_soon_threadsafe events
                 elapsed = round(time.time() - start_time, 2)
                 data = self._build_turn_payload(session_id, turn_result, elapsed)
@@ -1812,15 +1847,30 @@ class DashboardService:
         return tools_list
 
     async def execute_tool_playground(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Execute a tool directly via the ToolDispatcher playground."""
+        """Execute a tool directly via the ToolDispatcher playground under SENTINEL operator context."""
+        from hermclaw.sentinel.models import ExecutionContext, TrustLevel, use_execution_context
+
         runtime = await self.get_runtime()
         tool = runtime.tool_dispatcher._tools.get(tool_name)
         if not tool:
             return {"ok": False, "output": "", "error": f"Tool '{tool_name}' not found."}
 
+        ws_scope = None
+        if getattr(runtime, "sentinel", None) is not None:
+            ws_scope = runtime.sentinel.permissions.filesystem_scope
+        ctx = ExecutionContext(
+            agent_id="dashboard_operator",
+            principal_id="operator",
+            channel="dashboard_playground",
+            source_type="user",
+            trust_level=TrustLevel.USER_AUTHORIZED,
+            workspace_scope=ws_scope,
+        )
+
         start = time.time()
         try:
-            res = await runtime.tool_dispatcher.dispatch(tool_name, arguments)
+            with use_execution_context(ctx):
+                res = await runtime.tool_dispatcher.dispatch(tool_name, arguments)
             return {
                 "ok": res.ok,
                 "output": res.output,
@@ -1930,13 +1980,20 @@ class DashboardService:
     # ------------------------------------------------------------------
 
     def _make_artifact_entry(self, file_path: Path, source_label: str = "") -> dict[str, Any] | None:
-        """Create a structured artifact descriptor with url-safe parent directory token."""
+        """Create a structured artifact descriptor with HMAC-signed parent directory token."""
         try:
+            from hermclaw.dashboard.sentinel_api import sign_preview_dir
+            from hermclaw.sentinel.permissions import is_protected_path
+
             resolved = file_path.resolve()
             if not resolved.is_file():
                 return None
+            protected, _ = is_protected_path(str(resolved))
+            if protected or resolved.name.lower() in {".env", ".sentinel_key", "sentinel.db"}:
+                return None
             parent_dir = resolved.parent
-            token = base64.urlsafe_b64encode(str(parent_dir).encode("utf-8")).decode("ascii").rstrip("=")
+            self._registered_artifact_dirs.add(str(parent_dir.resolve()).lower())
+            token = sign_preview_dir(parent_dir, hermclaw_home())
             stat = resolved.stat()
             suffix = resolved.suffix.lower()
 
@@ -2045,8 +2102,17 @@ class DashboardService:
         return artifacts
 
     def get_artifact_content(self, file_path_str: str) -> dict[str, Any]:
-        """Read and return source code content of an artifact file."""
+        """Read and return source code content of a verified safe artifact file."""
+        from hermclaw.dashboard.sentinel_api import is_safe_artifact_path
+
         p = Path(file_path_str).resolve()
+        ok, reason = is_safe_artifact_path(
+            p,
+            home_dir=hermclaw_home(),
+            registered_dirs=self._registered_artifact_dirs,
+        )
+        if not ok:
+            raise PermissionError(reason)
         if not p.is_file():
             raise FileNotFoundError(f"File not found: {file_path_str}")
         stat = p.stat()

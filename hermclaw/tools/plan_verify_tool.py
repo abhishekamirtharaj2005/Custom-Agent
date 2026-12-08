@@ -95,6 +95,7 @@ class PlanVerifyTool(ToolABC):
                 },
                 "required": ["action"],
             },
+            requires_approval_gate=True,
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
@@ -133,15 +134,23 @@ class PlanVerifyTool(ToolABC):
             run = self.engine.get_run(plan_id)
             target_ws = run.workspace if run else Path(ws).resolve()
             cmd_runner = None
-            if self._tool_dispatcher is not None and not args.get("workspace"):
-                # Respect dispatcher if verifying current default workspace and no custom path
-                pass
+            lsp_runner = None
+            if self._tool_dispatcher is not None:
+                if "shell" in getattr(self._tool_dispatcher, "_tools", {}):
+                    async def _disp_cmd(cmd: str, cwd: str):
+                        return await self._tool_dispatcher.dispatch("shell", {"command": cmd})
+                    cmd_runner = _disp_cmd
+                if "lsp" in getattr(self._tool_dispatcher, "_tools", {}):
+                    async def _disp_lsp(fp: str):
+                        return await self._tool_dispatcher.dispatch("lsp", {"action": "diagnostics", "file_path": fp})
+                    lsp_runner = _disp_lsp
             report = await self.engine.verify_workspace(
                 workspace=target_ws,
                 files=args.get("files"),
                 test_command=args.get("test_command"),
                 checkpoint=run.checkpoint if run else None,
                 cmd_runner=cmd_runner,
+                lsp_runner=lsp_runner,
             )
             if run is not None:
                 run.latest_verification = report
@@ -211,6 +220,18 @@ class PlanVerifyTool(ToolABC):
                         return await self._agent_executor(step_prompt, working_dir=str(wt_session.worktree_path))
                     return await self._agent_executor(step_prompt, working_dir=str(run.workspace))
 
+                cmd_runner = None
+                lsp_runner = None
+                if self._tool_dispatcher is not None:
+                    if "shell" in getattr(self._tool_dispatcher, "_tools", {}):
+                        async def _disp_exec_cmd(cmd: str, cwd: str):
+                            return await self._tool_dispatcher.dispatch("shell", {"command": cmd})
+                        cmd_runner = _disp_exec_cmd
+                    if "lsp" in getattr(self._tool_dispatcher, "_tools", {}):
+                        async def _disp_exec_lsp(fp: str):
+                            return await self._tool_dispatcher.dispatch("lsp", {"action": "diagnostics", "file_path": fp})
+                        lsp_runner = _disp_exec_lsp
+
                 await self.engine.execute_and_verify(
                     run=run,
                     agent_executor=_exec,
@@ -218,6 +239,8 @@ class PlanVerifyTool(ToolABC):
                     max_retries=int(args.get("max_retries", 2)),
                     auto_rollback=bool(args.get("auto_rollback", True)),
                     files=args.get("files"),
+                    cmd_runner=cmd_runner,
+                    lsp_runner=lsp_runner,
                     context_manager=self._context_manager,
                 )
 

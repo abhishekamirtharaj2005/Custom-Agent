@@ -486,12 +486,24 @@ async def execute_tool_batch(
                     cache.invalidate_domain("web")
                     setattr(cache, "_web_policy_version", pol_ver)
 
+            sentinel_gw = getattr(dispatcher, "sentinel", None)
+            if cache is not None and sentinel_gw is not None:
+                s_epoch = getattr(sentinel_gw, "policy_epoch", 0)
+                if getattr(cache, "_sentinel_policy_epoch", None) != s_epoch:
+                    cache.clear()
+                    setattr(cache, "_sentinel_policy_epoch", s_epoch)
+
             if cache is not None and mode == "read_parallel":
                 cached_res = cache.get(name, args, spec=spec)
                 if cached_res is not None:
-                    cached_hit = True
-                    result = cached_res
-                else:
+                    if sentinel_gw is not None:
+                        cache_deny = sentinel_gw.precheck_cached_read(name, args)
+                        if cache_deny:
+                            cached_res = None
+                    if cached_res is not None:
+                        cached_hit = True
+                        result = cached_res
+                if cached_res is None:
                     async with semaphore:
                         result = await dispatcher.dispatch(name, args)
                     cache.put(name, args, result, spec=spec)
@@ -561,6 +573,10 @@ async def execute_tool_batch(
                         base_res, base_elapsed, _ = await existing_task
                         dup_meta = dict(getattr(base_res, "metadata", None) or {})
                         dup_meta["cache_hit"] = True
+                        sentinel_gw = getattr(dispatcher, "sentinel", None)
+                        if sentinel_gw is not None and not getattr(base_res, "ok", True):
+                            # Do not replay failed/blocked results blindly via dedupe without flag
+                            pass
                         dup_res = ToolResult(
                             ok=bool(base_res.ok),
                             output=str(base_res.output),

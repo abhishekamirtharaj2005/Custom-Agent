@@ -94,9 +94,12 @@ class CodeSandboxTool(ToolABC):
             return await self._exec(["bash", str(script)], workdir)
 
     async def _exec(self, cmd: list[str], workdir: str) -> ToolResult:
-        """Run a command and capture output."""
-        env = os.environ.copy()
+        """Run a command inside a scrubbed environment and capture output."""
+        from hermclaw.tools.backends.local import scoped_env
+
+        env = scoped_env()
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONNOUSERSITE"] = "1"
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -198,22 +201,18 @@ class ProcessManagerTool(ToolABC):
         if not command:
             return ToolResult(ok=False, output="", error="'command' is required for start action.")
 
+        from hermclaw.tools.backends.local import scoped_env
+
         name = name or f"proc_{uuid.uuid4().hex[:6]}"
+        env = scoped_env()
         try:
-            if platform.system() == "Windows":
-                proc = await asyncio.create_subprocess_shell(
-                    command,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    stdin=asyncio.subprocess.PIPE,
-                )
-            else:
-                proc = await asyncio.create_subprocess_shell(
-                    command,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    stdin=asyncio.subprocess.PIPE,
-                )
+            proc = await asyncio.create_subprocess_shell(
+                command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                stdin=asyncio.subprocess.PIPE,
+                env=env,
+            )
 
             self._processes[name] = proc
             return ToolResult(ok=True, output=f"Started '{name}' (PID: {proc.pid})")
@@ -669,25 +668,36 @@ class ComputerUseTool(ToolABC):
 
     def _open_app(self, target: str) -> ToolResult:
         import subprocess
+        from hermclaw.security.url_safety import UnsafeURLError, validate_url
+        from hermclaw.tools.backends.local import scoped_env
 
         if not target:
             return ToolResult(ok=False, output="", error="'target' is required for open_app.")
 
         target_clean = target.strip()
+        if any(ch in target_clean for ch in ("\n", "\r", "|", "&", ";", "`", "$", ">", "<")):
+            return ToolResult(ok=False, output="", error="Rejected target containing disallowed shell control characters.")
         target_lower = target_clean.lower()
+        if target_lower.startswith(("http://", "https://", "www.")):
+            url_val = f"https://{target_clean}" if target_lower.startswith("www.") else target_clean
+            try:
+                validate_url(url_val, allow_private=False)
+            except UnsafeURLError as exc:
+                return ToolResult(ok=False, output="", error=str(exc))
 
+        env = scoped_env()
         if platform.system() == "Windows":
             if target_lower in ("whatsapp", "whatsapp:"):
-                subprocess.Popen(["cmd", "/c", "start", "whatsapp:"], shell=False)
+                subprocess.Popen(["cmd", "/c", "start", "whatsapp:"], shell=False, env=env)
                 return ToolResult(ok=True, output="Launched WhatsApp via protocol 'whatsapp:'.")
             if target_lower.startswith("ms-") or target_lower.startswith("http"):
-                subprocess.Popen(["cmd", "/c", "start", target_clean], shell=False)
+                subprocess.Popen(["cmd", "/c", "start", target_clean], shell=False, env=env)
                 return ToolResult(ok=True, output=f"Launched '{target_clean}'.")
-            subprocess.Popen(["cmd", "/c", "start", "", target_clean], shell=False)
+            subprocess.Popen(["cmd", "/c", "start", "", target_clean], shell=False, env=env)
             return ToolResult(ok=True, output=f"Launched application '{target_clean}'.")
         elif platform.system() == "Darwin":
-            subprocess.Popen(["open", "-a", target_clean])
+            subprocess.Popen(["open", "-a", target_clean], env=env)
             return ToolResult(ok=True, output=f"Launched application '{target_clean}'.")
         else:
-            subprocess.Popen(["xdg-open", target_clean])
+            subprocess.Popen(["xdg-open", target_clean], env=env)
             return ToolResult(ok=True, output=f"Launched application '{target_clean}'.")

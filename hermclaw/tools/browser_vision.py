@@ -148,7 +148,9 @@ class BrowserVisionTool(ToolABC):
         elif action == "vision_verify":
             url = args.get("url")
             if url:
-                await self.browser.execute({"action": "navigate", "url": url})
+                nav_res = await self.browser.execute({"action": "navigate", "url": url})
+                if not nav_res.ok:
+                    return nav_res
                 await self.browser.execute({"action": "wait"})
 
             expected = args.get("expected_elements") or []
@@ -188,7 +190,9 @@ class BrowserVisionTool(ToolABC):
         elif action == "screenshot_preview":
             url = args.get("url")
             if url:
-                await self.browser.execute({"action": "navigate", "url": url})
+                nav_res = await self.browser.execute({"action": "navigate", "url": url})
+                if not nav_res.ok:
+                    return nav_res
                 await self.browser.execute({"action": "wait"})
 
             ss_res = await self.browser.execute({"action": "full_page_screenshot"})

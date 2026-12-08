@@ -107,7 +107,7 @@ async def test_agent_with_context_manager_lifecycle(wired_profile, tmp_path) -> 
     file_tool = FileWriteTool()
     wired_profile["tool_dispatcher"].register(file_tool)
 
-    target_file = tmp_path / "created.txt"
+    target_file = wired_profile["paths"].workspace_dir / "created.txt"
     transport = FakeTransport(responses=[
         tool_call_response("file_write", {"path": str(target_file), "content": "Hello Context"}),
         text_response("File created successfully."),

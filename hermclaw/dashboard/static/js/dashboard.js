@@ -43,6 +43,7 @@ document.addEventListener('DOMContentLoaded', () => {
   setupGraphCanvas();
   setupSidebarRailToggle();
   setupCommandPalette();
+  setupDelegatedDashboardEvents();
 
   // Load initial Command Center overview & background scans
   loadOverview();
@@ -66,6 +67,7 @@ function setupNavigation() {
     tools: { title: 'Tools Playground', subtitle: 'Catalog of 40+ agent tools and execution sandbox' },
     artifacts: { title: 'Live Web & Apps Previewer', subtitle: 'Sandboxed browser runtime & interactive code inspector for agent-generated artifacts' },
     pet: { title: 'Clawbert & Awards', subtitle: 'Gamified virtual companion & milestone trophy case' },
+    sentinel: { title: 'SENTINEL Security Gateway', subtitle: 'Intent Lock, Trust DNA, behavioral risk & immutable audit' },
     diagnostics: { title: 'Doctor & Settings', subtitle: 'Health checks, telemetry and configuration management' },
   };
 
@@ -102,6 +104,7 @@ function switchTab(tabId) {
     artifacts: ['Live Web & Apps Previewer', 'Sandboxed browser runtime & interactive code inspector for agent-generated artifacts', 'SEC-09 // SANDBOX'],
     pet: ['Clawbert & Awards', 'Gamified virtual companion & milestone trophy case', 'SEC-10 // BIO-LINK'],
     diagnostics: ['Doctor & Settings', 'Health checks, telemetry and configuration management', 'SEC-11 // SYSSEC'],
+    sentinel: ['SENTINEL Security Gateway', 'Intent Lock, Trust DNA, behavioral risk & immutable audit', 'SEC-12 // SENTINEL'],
   };
 
   const [t, sub, secCode] = titles[tabId] || ['Hermclaw Dashboard', '', 'SEC-00 // HUD'];
@@ -132,6 +135,7 @@ function switchTab(tabId) {
   else if (tabId === 'tools') loadToolsCatalog();
   else if (tabId === 'artifacts') loadArtifactsList();
   else if (tabId === 'pet') { loadPet(); loadAchievements(); }
+  else if (tabId === 'sentinel') { if (typeof window.loadSentinelDashboard === 'function') window.loadSentinelDashboard(); }
   else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); loadWebsearchSettings(); }
 }
 
@@ -290,7 +294,7 @@ async function loadOverviewSessions() {
         <td class="text-muted text-sm">${s.started_at || '—'}</td>
         <td class="font-mono">${s.total_tokens || 0}</td>
         <td>
-          <button class="btn btn-xs btn-outline" onclick="openSession('${s.id}')">Open</button>
+          <button type="button" class="btn btn-xs btn-outline" data-action="open-session" data-session-id="${escapeHtml(s.id)}">Open</button>
         </td>
       </tr>
     `).join('');
@@ -304,7 +308,7 @@ async function loadOverviewDiagnostics() {
     const list = document.getElementById('overview-diagnostics-list');
     list.innerHTML = data.checks.slice(0, 4).map(c => `
       <div class="diag-mini-item">
-        <span>${c.name}</span>
+        <span>${escapeHtml(c.name)}</span>
         <span class="diag-mini-status ${c.passed ? 'pass' : 'fail'}">${c.passed ? 'PASS' : 'FAIL'}</span>
       </div>
     `).join('');
@@ -344,9 +348,9 @@ function renderSessionsSidebar(filter = '') {
   }
 
   container.innerHTML = filtered.map(s => `
-    <div class="session-item ${s.id === state.activeSessionId ? 'active' : ''}" onclick="openSession('${s.id}')">
+    <div class="session-item ${s.id === state.activeSessionId ? 'active' : ''}" data-action="open-session" data-session-id="${escapeHtml(s.id)}">
       <div class="session-item-title">${escapeHtml(s.title)}</div>
-      <div class="session-item-meta">${s.id.slice(0, 8)} • ${s.started_at ? s.started_at.slice(5, 16) : 'recently'}</div>
+      <div class="session-item-meta">${escapeHtml(s.id.slice(0, 8))} • ${escapeHtml(s.started_at ? s.started_at.slice(5, 16) : 'recently')}</div>
     </div>
   `).join('');
 }
@@ -398,7 +402,7 @@ function renderMessages(messages) {
         const cardClass = isHealed ? 'tool-step-card self-healed' : 'tool-step-card';
         return `
           <div class="${cardClass}">
-            <div class="tool-step-header" onclick="this.nextElementSibling.classList.toggle('hidden')">
+            <div class="tool-step-header" data-action="toggle-tool-output">
               <span>⚙️ Executed tool: <strong>${escapeHtml(tc.name)}</strong>${healBadge}</span>
               <span>▼</span>
             </div>
@@ -414,7 +418,7 @@ function renderMessages(messages) {
       const fileName = previewPath.split(/[/\\]/).pop();
       previewBtnHtml = `
         <div style="margin-top: 0.65rem;">
-          <button class="btn-inline-preview" onclick="openArtifactPreview('${escapeHtml(previewPath)}')">
+          <button type="button" class="btn-inline-preview" data-action="preview-artifact" data-preview-path="${escapeHtml(previewPath)}">
             <span>🌐 Live Preview App</span>
             <span style="opacity: 0.75; font-size: 0.75rem; margin-left: 4px;">(${escapeHtml(fileName)})</span>
             <span style="margin-left: 2px;">&rarr;</span>
@@ -661,7 +665,7 @@ function setupChatHandlers() {
                 card.className = 'tool-step-card';
                 const modeBadge = msg.mode === 'read_parallel' ? '<span class="tool-parallel-badge">parallel</span>' : '';
                 card.innerHTML = `
-                  <div class="tool-step-header" onclick="this.nextElementSibling.classList.toggle('hidden')">
+                  <div class="tool-step-header" data-action="toggle-tool-output">
                     <span>🛠️ <strong>${escapeHtml(msg.tool || 'tool')}</strong> <span class="tool-running-badge">Running...</span>${modeBadge}</span>
                     <span>▼</span>
                   </div>
@@ -721,7 +725,7 @@ function setupChatHandlers() {
           const cardClass = isHealed ? 'tool-step-card self-healed' : 'tool-step-card';
           return `
             <div class="${cardClass}">
-              <div class="tool-step-header" onclick="this.nextElementSibling.classList.toggle('hidden')">
+              <div class="tool-step-header" data-action="toggle-tool-output">
                 <span>🛠️ Tool: <strong>${escapeHtml(te.name)}</strong> (${te.output ? 'Done' : 'Executed'})${cacheBadge}${healBadge}</span>
                 <span>▼</span>
               </div>
@@ -737,7 +741,7 @@ function setupChatHandlers() {
         const fileName = previewPath.split(/[/\\]/).pop();
         previewBtnHtml = `
           <div style="margin-top: 0.65rem;">
-            <button class="btn-inline-preview" onclick="openArtifactPreview('${escapeHtml(previewPath)}')">
+            <button type="button" class="btn-inline-preview" data-action="preview-artifact" data-preview-path="${escapeHtml(previewPath)}">
               <span>🌐 Live Preview App</span>
               <span style="opacity: 0.75; font-size: 0.75rem; margin-left: 4px;">(${escapeHtml(fileName)})</span>
               <span style="margin-left: 2px;">&rarr;</span>
@@ -1128,7 +1132,7 @@ function renderSkillsGrid(skills) {
         </div>
         <p class="skill-desc">${escapeHtml(s.description || 'No description provided.')}</p>
         <div class="skill-actions">
-          <button class="btn btn-xs btn-outline" onclick="showSkillBody('${escapeHtml(s.name)}')">View SKILL.md</button>
+          <button type="button" class="btn btn-xs btn-outline" data-action="show-skill" data-skill-name="${escapeHtml(s.name)}">View SKILL.md</button>
         </div>
       </div>
     `;
@@ -1726,9 +1730,9 @@ async function loadTodos() {
 
     container.innerHTML = todos.map(t => `
       <div class="todo-item-row ${t.done ? 'done' : ''}">
-        <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTodo('${t.id}', this.checked)">
+        <input type="checkbox" ${t.done ? 'checked' : ''} data-action="toggle-todo" data-todo-id="${escapeHtml(t.id)}">
         <span style="flex: 1; font-size: 0.82rem;">${escapeHtml(t.text)}</span>
-        <button class="btn-close-sm" onclick="deleteTodo('${t.id}')">✕</button>
+        <button type="button" class="btn-close-sm" data-action="delete-todo" data-todo-id="${escapeHtml(t.id)}">✕</button>
       </div>
     `).join('');
   } catch (err) {}
@@ -1771,8 +1775,8 @@ async function loadGoals() {
         </div>
         <div class="progress-bar-bg"><div class="progress-bar-fill cyan" style="width: ${g.progress}%;"></div></div>
         <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.35rem;">
-          <button class="btn btn-xs btn-outline" onclick="bumpGoalProgress('${g.id}', ${g.progress + 25})">+25%</button>
-          <button class="btn btn-xs btn-danger-ghost" onclick="deleteGoal('${g.id}')">✕</button>
+          <button type="button" class="btn btn-xs btn-outline" data-action="bump-goal" data-goal-id="${escapeHtml(g.id)}" data-goal-progress="${Number(g.progress) + 25}">+25%</button>
+          <button type="button" class="btn btn-xs btn-danger-ghost" data-action="delete-goal" data-goal-id="${escapeHtml(g.id)}">✕</button>
         </div>
       </div>
     `).join('');
@@ -1812,7 +1816,7 @@ async function loadToolsCatalog() {
 function renderToolsGrid(tools) {
   const container = document.getElementById('tools-catalog-list');
   container.innerHTML = tools.map(t => `
-    <div class="tool-info-card" onclick="selectToolByName('${t.name}')">
+    <div class="tool-info-card" data-action="select-tool" data-tool-name="${escapeHtml(t.name)}">
       <div class="tool-card-name">🛠️ ${escapeHtml(t.name)}</div>
       <p class="tool-card-desc">${escapeHtml(t.description || 'No description.')}</p>
     </div>
@@ -2179,7 +2183,7 @@ function updateEngineProviderUI(resetModel = true) {
   const chipsContainer = document.getElementById('engine-model-chips');
   if (chipsContainer) {
     chipsContainer.innerHTML = meta.models.map(m => `
-      <button type="button" class="engine-chip" onclick="selectModelChip('${escapeHtml(m)}')">${escapeHtml(m)}</button>
+      <button type="button" class="engine-chip" data-action="select-model-chip" data-model-id="${escapeHtml(m)}">${escapeHtml(m)}</button>
     `).join('');
   }
 
@@ -2332,11 +2336,11 @@ async function loadSavedModels() {
       const providerBadge = `<span class="provider-tag ${escapeHtml(m.provider)}">${escapeHtml(m.provider_name)}</span>`;
 
       const deleteBtn = m.can_delete
-        ? `<button type="button" class="btn btn-xs btn-danger-ghost" title="Remove custom model" onclick="deleteSavedModel('${escapeHtml(m.provider)}', '${escapeHtml(m.id)}')">✕</button>`
+        ? `<button type="button" class="btn btn-xs btn-danger-ghost" title="Remove custom model" data-action="delete-saved-model" data-provider="${escapeHtml(m.provider)}" data-model-id="${escapeHtml(m.id)}">✕</button>`
         : '';
 
       const activateBtn = !m.is_active
-        ? `<button type="button" class="btn btn-xs btn-primary" onclick="activateSavedModel('${escapeHtml(m.id)}', '${escapeHtml(m.provider)}')">⚡ Use Now</button>`
+        ? `<button type="button" class="btn btn-xs btn-primary" data-action="activate-saved-model" data-model-id="${escapeHtml(m.id)}" data-provider="${escapeHtml(m.provider)}">⚡ Use Now</button>`
         : `<button type="button" class="btn btn-xs btn-ghost" disabled>In Use</button>`;
 
       return `
@@ -2351,7 +2355,7 @@ async function loadSavedModels() {
           <td class="text-dim text-xs font-mono">${escapeHtml(m.key_preview)}</td>
           <td>
             <div class="saved-model-actions">
-              <button type="button" class="btn btn-xs btn-outline" onclick="editSavedModel('${escapeHtml(m.provider)}', '${escapeHtml(m.id)}')">✏️ Edit</button>
+              <button type="button" class="btn btn-xs btn-outline" data-action="edit-saved-model" data-provider="${escapeHtml(m.provider)}" data-model-id="${escapeHtml(m.id)}">✏️ Edit</button>
               ${activateBtn}
               ${deleteBtn}
             </div>
@@ -3406,9 +3410,9 @@ async function loadPlaybooksData() {
             <div class="text-dim text-sm">${escapeHtml(pb.description || '(no description)')}</div>
           </div>
           <div class="workflow-item-actions">
-            <button class="btn btn-xs btn-outline" onclick="runDashboardPlaybook('${escapeHtml(pb.name)}', true)">Dry-Run</button>
-            <button class="btn btn-xs btn-primary" onclick="runDashboardPlaybook('${escapeHtml(pb.name)}', false)">Run</button>
-            <button class="btn btn-xs btn-danger-ghost" onclick="deleteDashboardPlaybook('${escapeHtml(pb.name)}')">Delete</button>
+            <button type="button" class="btn btn-xs btn-outline" data-action="run-playbook" data-playbook="${escapeHtml(pb.name)}" data-dry="true">Dry-Run</button>
+            <button type="button" class="btn btn-xs btn-primary" data-action="run-playbook" data-playbook="${escapeHtml(pb.name)}" data-dry="false">Run</button>
+            <button type="button" class="btn btn-xs btn-danger-ghost" data-action="delete-playbook" data-playbook="${escapeHtml(pb.name)}">Delete</button>
           </div>
         </div>
       `).join('');
@@ -3421,7 +3425,7 @@ async function loadPlaybooksData() {
         runsEl.innerHTML = runs.slice(0, 8).map((r) => {
           const isOk = r.status === 'completed';
           const resumeBtn = !isOk
-            ? `<button class="btn btn-xs btn-outline" onclick="runDashboardPlaybook('${escapeHtml(r.playbook)}', false, '${escapeHtml(r.run_id)}')">Resume</button>`
+            ? `<button type="button" class="btn btn-xs btn-outline" data-action="run-playbook" data-playbook="${escapeHtml(r.playbook)}" data-dry="false" data-resume-id="${escapeHtml(r.run_id)}">Resume</button>`
             : '';
           return `
             <div class="workflow-item-card">
@@ -3463,9 +3467,9 @@ async function loadWorktreesData() {
           <div class="text-dim text-sm">Changed (${(w.changed_files || []).length}): ${escapeHtml((w.changed_files || []).join(', ') || 'clean')}</div>
         </div>
         <div class="workflow-item-actions">
-          <button class="btn btn-xs btn-outline" onclick="inspectWorktreeDiff('${escapeHtml(w.task_id)}')">Diff</button>
-          <button class="btn btn-xs btn-primary" onclick="mergeDashboardWorktree('${escapeHtml(w.task_id)}')">Merge</button>
-          <button class="btn btn-xs btn-danger-ghost" onclick="discardDashboardWorktree('${escapeHtml(w.task_id)}')">Discard</button>
+          <button type="button" class="btn btn-xs btn-outline" data-action="wt-diff" data-task-id="${escapeHtml(w.task_id)}">Diff</button>
+          <button type="button" class="btn btn-xs btn-primary" data-action="wt-merge" data-task-id="${escapeHtml(w.task_id)}">Merge</button>
+          <button type="button" class="btn btn-xs btn-danger-ghost" data-action="wt-discard" data-task-id="${escapeHtml(w.task_id)}">Discard</button>
         </div>
       </div>
     `).join('');
@@ -3690,7 +3694,20 @@ function setupCommandPalette() {
       { cat: 'TAB', title: 'Tools Playground', sub: 'Inspect & execute 40+ tools', run: () => switchTab('tools') },
       { cat: 'TAB', title: 'Live Web & Apps', sub: 'HTML/JS/CSS sandbox previewer', run: () => switchTab('artifacts') },
       { cat: 'TAB', title: 'Clawbert & Awards', sub: 'Companion CRT & achievements', run: () => switchTab('pet') },
+      { cat: 'TAB', title: 'SENTINEL Defense Gateway', sub: 'Security status, approvals, audit chain & emergency kill switch', run: () => switchTab('sentinel') },
       { cat: 'TAB', title: 'Doctor & Settings', sub: 'Diagnostics, AI engine & YAML config', run: () => switchTab('diagnostics') },
+      {
+        cat: 'SECURITY',
+        title: 'SENTINEL: Verify Audit Hash Chain',
+        sub: 'Run cryptographic tamper-evidence audit verification',
+        run: () => { switchTab('sentinel'); document.getElementById('btn-sentinel-verify-chain')?.click(); },
+      },
+      {
+        cat: 'SECURITY',
+        title: 'SENTINEL: Toggle Emergency Kill Switch',
+        sub: 'Suspend agent tool execution & isolate active processes',
+        run: () => document.getElementById('btn-topbar-kill-switch')?.click(),
+      },
       {
         cat: 'ACTION',
         title: 'Websearch Safety & Access Control',
@@ -3833,4 +3850,56 @@ function setupCommandPalette() {
       else closePalette();
     }
   });
+}
+
+function setupDelegatedDashboardEvents() {
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    const action = el.dataset.action;
+    if (action === 'open-session') {
+      openSession(el.dataset.sessionId);
+    } else if (action === 'toggle-tool-output') {
+      el.nextElementSibling?.classList.toggle('hidden');
+    } else if (action === 'preview-artifact') {
+      openArtifactPreview(el.dataset.previewPath);
+    } else if (action === 'show-skill') {
+      showSkillBody(el.dataset.skillName);
+    } else if (action === 'delete-todo') {
+      deleteTodo(el.dataset.todoId);
+    } else if (action === 'bump-goal') {
+      bumpGoalProgress(el.dataset.goalId, Number(el.dataset.goalProgress));
+    } else if (action === 'delete-goal') {
+      deleteGoal(el.dataset.goalId);
+    } else if (action === 'select-tool') {
+      selectToolByName(el.dataset.toolName);
+    } else if (action === 'select-model-chip') {
+      selectModelChip(el.dataset.modelId);
+    } else if (action === 'delete-saved-model') {
+      deleteSavedModel(el.dataset.provider, el.dataset.modelId);
+    } else if (action === 'activate-saved-model') {
+      activateSavedModel(el.dataset.modelId, el.dataset.provider);
+    } else if (action === 'edit-saved-model') {
+      editSavedModel(el.dataset.provider, el.dataset.modelId);
+    } else if (action === 'run-playbook') {
+      runDashboardPlaybook(el.dataset.playbook, el.dataset.dry === 'true', el.dataset.resumeId || '');
+    } else if (action === 'delete-playbook') {
+      deleteDashboardPlaybook(el.dataset.playbook);
+    } else if (action === 'wt-diff') {
+      inspectWorktreeDiff(el.dataset.taskId);
+    } else if (action === 'wt-merge') {
+      mergeDashboardWorktree(el.dataset.taskId);
+    } else if (action === 'wt-discard') {
+      discardDashboardWorktree(el.dataset.taskId);
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    const el = e.target.closest('[data-action="toggle-todo"]');
+    if (el) {
+      toggleTodo(el.dataset.todoId, Boolean(el.checked));
+    }
+  });
+
+  document.getElementById('topbar-sentinel-pill')?.addEventListener('click', () => switchTab('sentinel'));
 }

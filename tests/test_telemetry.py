@@ -176,7 +176,8 @@ def test_telemetry_cli_and_dashboard_api(monkeypatch, tmp_path: Path):
     assert cli_data["total_cost_usd"] == pytest.approx(0.02)
 
     # 2. Dashboard /api/telemetry + / HTML markup
-    client = TestClient(create_dashboard_app(service=DashboardService()))
+    app = create_dashboard_app(service=DashboardService())
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
     api_res = client.get("/api/telemetry?days=30")
     assert api_res.status_code == 200
     assert api_res.json()["total_tokens"] == 5000
@@ -224,7 +225,8 @@ def test_system_gpu_metrics_and_ui_wiring(monkeypatch, tmp_path: Path) -> None:
             assert gpu_na["gpu_temp_c"] is None
 
     # 3. /api/system & UI include GPU telemetry alongside CPU/RAM
-    client = TestClient(create_dashboard_app(service=DashboardService()))
+    app = create_dashboard_app(service=DashboardService())
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
     with patch("hermclaw.tools.system_info.shutil.which", return_value="nvidia-smi"), patch(
         "hermclaw.tools.system_info.subprocess.run", return_value=fake_ok
     ):

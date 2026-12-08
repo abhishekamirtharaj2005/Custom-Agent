@@ -342,8 +342,10 @@ class ScreenVisionTool(ToolABC):
             with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
                 png_path = Path(tf.name)
             try:
+                from hermclaw.tools.backends.local import scoped_env
+
                 img.save(str(png_path), format="PNG")
-                env = os.environ.copy()
+                env = scoped_env()
                 env["HERMCLAW_OCR_IMG"] = str(png_path)
                 ps_script = (
                     "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
@@ -790,9 +792,15 @@ class ScreenVisionTool(ToolABC):
         events = _macro_state.get("events", [])
         name = _macro_state.get("name", "macro")
 
-        macros_dir = Path.home() / ".hermclaw" / "macros"
+        from hermclaw.config import hermclaw_home
+        from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
+
+        macros_dir = (hermclaw_home() / "macros").resolve()
         macros_dir.mkdir(parents=True, exist_ok=True)
-        macro_path = macros_dir / f"{name}.json"
+        try:
+            macro_path = ensure_within_scope(macros_dir / f"{name}.json", macros_dir)
+        except PathOutsideScopeError as exc:
+            return ToolResult(ok=False, output="", error=f"Invalid macro name: {exc}")
         macro_data = {
             "name": name,
             "recorded_at": time.time(),
@@ -817,8 +825,14 @@ class ScreenVisionTool(ToolABC):
             except json.JSONDecodeError as exc:
                 return ToolResult(ok=False, output="", error=f"Invalid events JSON: {exc}")
         elif name:
-            macros_dir = Path.home() / ".hermclaw" / "macros"
-            macro_path = macros_dir / f"{name}.json"
+            from hermclaw.config import hermclaw_home
+            from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
+
+            macros_dir = (hermclaw_home() / "macros").resolve()
+            try:
+                macro_path = ensure_within_scope(macros_dir / f"{name}.json", macros_dir)
+            except PathOutsideScopeError as exc:
+                return ToolResult(ok=False, output="", error=f"Invalid macro name: {exc}")
             if not macro_path.exists():
                 return ToolResult(ok=False, output="", error=f"Macro file not found: {macro_path}")
             data = json.loads(macro_path.read_text(encoding="utf-8"))
@@ -860,8 +874,14 @@ class ScreenVisionTool(ToolABC):
 
     def _export_macro_skill(self, name: str) -> ToolResult:
         """Export a recorded macro as a reusable Hermclaw markdown skill."""
-        macros_dir = Path.home() / ".hermclaw" / "macros"
-        macro_path = macros_dir / f"{name}.json"
+        from hermclaw.config import hermclaw_home
+        from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
+
+        macros_dir = (hermclaw_home() / "macros").resolve()
+        try:
+            macro_path = ensure_within_scope(macros_dir / f"{name}.json", macros_dir)
+        except PathOutsideScopeError as exc:
+            return ToolResult(ok=False, output="", error=f"Invalid macro name: {exc}")
         if not macro_path.exists():
             return ToolResult(ok=False, output="", error=f"Recorded macro '{name}' not found.")
 
@@ -869,7 +889,7 @@ class ScreenVisionTool(ToolABC):
         events = data.get("events", [])
 
         skill_name = slugify_skill_name(name, default="macro-skill")
-        skills_dir = Path.home() / ".hermclaw" / "skills" / skill_name
+        skills_dir = hermclaw_home() / "skills" / skill_name
         skills_dir.mkdir(parents=True, exist_ok=True)
         skill_file = skills_dir / "SKILL.md"
 

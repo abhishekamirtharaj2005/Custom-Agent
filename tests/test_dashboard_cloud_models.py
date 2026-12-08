@@ -117,7 +117,7 @@ def test_dashboard_server_endpoints(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("hermclaw.dashboard.service.hermclaw_home", lambda: tmp_path)
     svc = DashboardService()
     app = create_dashboard_app(service=svc)
-    client = TestClient(app)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
 
     # 1. GET /api/settings/keys
     res = client.get("/api/settings/keys")
@@ -173,7 +173,7 @@ def test_ai_engine_config_and_saved_models(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     app = create_dashboard_app()
-    client = TestClient(app)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
 
     # 1. Initially saved models
     res = client.get("/api/engine/saved-models")
@@ -440,7 +440,7 @@ async def test_custom_saved_nvidia_model_and_chat_request(tmp_path: Path, monkey
 
     # Also test creating app and sending ChatRequest with model and provider
     app = create_dashboard_app(service=svc)
-    client = TestClient(app)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
     
     # Mock send_message on svc to verify arguments
     sent_args = {}

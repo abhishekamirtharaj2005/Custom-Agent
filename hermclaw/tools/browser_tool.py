@@ -302,9 +302,10 @@ class BrowserTool(ToolABC):
                 return ToolResult(ok=False, output="", error="'url' is required for navigate.")
             if not nav_url.startswith(("http://", "https://", "file://")):
                 nav_url = f"https://{nav_url}"
+            is_local_prev = nav_url.startswith(("http://localhost", "http://127.0.0.1"))
             if self._web_policy is not None:
                 decision = self._web_policy.is_url_allowed(
-                    nav_url, for_fetch=True, allow_local_preview=True, check_ssrf=False
+                    nav_url, for_fetch=True, allow_local_preview=is_local_prev, check_ssrf=(not is_local_prev)
                 )
                 if not decision.allowed:
                     return ToolResult(
@@ -313,6 +314,13 @@ class BrowserTool(ToolABC):
                         error=decision.reason,
                         metadata={"mode": decision.mode, "blocked": True},
                     )
+            elif not is_local_prev:
+                from hermclaw.security.url_safety import UnsafeURLError, validate_url
+
+                try:
+                    validate_url(nav_url, allow_private=False)
+                except UnsafeURLError as exc:
+                    return ToolResult(ok=False, output="", error=str(exc), metadata={"blocked": True})
 
         try:
             await self._ensure_browser()
@@ -326,21 +334,39 @@ class BrowserTool(ToolABC):
             if action == "navigate":
                 await self._page.goto(nav_url, wait_until="domcontentloaded")
                 current_url = self._page.url
-                if self._web_policy is not None and current_url and current_url != nav_url:
-                    redirect_decision = self._web_policy.is_url_allowed(
-                        current_url, for_fetch=True, allow_local_preview=True, check_ssrf=False
-                    )
-                    if not redirect_decision.allowed:
-                        try:
-                            await self._page.goto("about:blank", wait_until="domcontentloaded")
-                        except Exception:
-                            pass
-                        return ToolResult(
-                            ok=False,
-                            output="",
-                            error=f"Redirect blocked: {redirect_decision.reason}",
-                            metadata={"mode": redirect_decision.mode, "blocked": True},
+                if current_url and current_url != nav_url:
+                    is_redir_local = current_url.startswith(("http://localhost", "http://127.0.0.1"))
+                    if self._web_policy is not None:
+                        redirect_decision = self._web_policy.is_url_allowed(
+                            current_url, for_fetch=True, allow_local_preview=is_redir_local, check_ssrf=(not is_redir_local)
                         )
+                        if not redirect_decision.allowed:
+                            try:
+                                await self._page.goto("about:blank", wait_until="domcontentloaded")
+                            except Exception:
+                                pass
+                            return ToolResult(
+                                ok=False,
+                                output="",
+                                error=f"Redirect blocked: {redirect_decision.reason}",
+                                metadata={"mode": redirect_decision.mode, "blocked": True},
+                            )
+                    elif not is_redir_local:
+                        from hermclaw.security.url_safety import UnsafeURLError, validate_url
+
+                        try:
+                            validate_url(current_url, allow_private=False)
+                        except UnsafeURLError as exc:
+                            try:
+                                await self._page.goto("about:blank", wait_until="domcontentloaded")
+                            except Exception:
+                                pass
+                            return ToolResult(
+                                ok=False,
+                                output="",
+                                error=f"Redirect blocked: {exc}",
+                                metadata={"blocked": True},
+                            )
                 title = await self._page.title()
                 return ToolResult(
                     ok=True,

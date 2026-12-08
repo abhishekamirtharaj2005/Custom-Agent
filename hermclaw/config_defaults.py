@@ -92,7 +92,7 @@ skills:
 tools:
   shell_enabled: true                # full shell access enabled
   approvals:
-    mode: "off"                      # no approval prompts -- runs everything directly
+    mode: "smart"                    # manual | smart | off (risk/policy gated)
   backend: "local"                   # local | docker | ssh | singularity | modal | daytona
   docker_image: "python:3.11-slim"
   docker_network: "none"
@@ -100,12 +100,30 @@ tools:
   ssh_user: null
   ssh_identity_file: null
   network_enabled: true
-  filesystem_scope: "~"              # full access to home directory and below
+  filesystem_scope: "~"              # full access to home directory and below (excluding protected secret files)
   websearch:
     mode: "on"                       # off | on | safe | selected
     allowed_domains: []              # websites allowed when mode is "selected"
     blocked_domains: []              # websites always blocked across modes
     enforce_on_fetch: true           # also apply websearch mode to url_read/browser/scrape
+
+sentinel:
+  enabled: true
+  intent_lock_ttl_seconds: 1800
+  approval_timeout_seconds: 120
+  dashboard_auth_required: true
+  memory_protection_enabled: true
+  reversible_snapshots_enabled: true
+  strict_subagent_isolation: true
+  thresholds:
+    low_risk: 20
+    suspicious: 40
+    high_risk: 60
+    critical: 80
+  opa:
+    enabled: false
+    url: null
+    fail_closed: true
 
 profiles: {}                         # per-profile config overrides, keyed by profile name
 """

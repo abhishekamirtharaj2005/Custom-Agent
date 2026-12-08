@@ -107,7 +107,23 @@ class AppLauncherTool(ToolABC):
         if not target:
             return ToolResult(ok=False, output="", error="'target' is required.")
 
+        from hermclaw.security.url_safety import UnsafeURLError, validate_url
+        from hermclaw.tools.backends.local import scoped_env
+
+        if any(ch in target for ch in ("\n", "\r", "|", "&", ";", "`", ">", "<")):
+            return ToolResult(ok=False, output="", error="Rejected app target with disallowed shell characters.")
+        if extra_args and any(ch in extra_args for ch in ("\n", "\r", "|", "&", ";", "`", ">", "<")):
+            return ToolResult(ok=False, output="", error="Rejected extra args with disallowed shell characters.")
+
         target_lower = target.lower().strip()
+        if target_lower.startswith(("http://", "https://", "www.")):
+            url_val = f"https://{target.strip()}" if target_lower.startswith("www.") else target.strip()
+            try:
+                validate_url(url_val, allow_private=False)
+            except UnsafeURLError as exc:
+                return ToolResult(ok=False, output="", error=str(exc))
+
+        env = scoped_env()
 
         if system == "Windows":
             # Check common app map
@@ -115,28 +131,28 @@ class AppLauncherTool(ToolABC):
             if mapped:
                 if mapped.startswith("start "):
                     url = mapped[6:]
-                    subprocess.Popen(["cmd", "/c", "start", url], shell=False)
+                    subprocess.Popen(["cmd", "/c", "start", url], shell=False, env=env)
                     return ToolResult(ok=True, output=f"Opening: {url}")
                 elif mapped.startswith("ms-"):
-                    subprocess.Popen(["cmd", "/c", "start", mapped], shell=False)
+                    subprocess.Popen(["cmd", "/c", "start", mapped], shell=False, env=env)
                     return ToolResult(ok=True, output=f"Opening: {mapped}")
                 else:
                     cmd = [mapped]
                     if extra_args:
                         cmd.extend(extra_args.split())
-                    subprocess.Popen(cmd, shell=False)
+                    subprocess.Popen(cmd, shell=False, env=env)
                     return ToolResult(ok=True, output=f"Launched: {mapped}")
 
             # URL detection
             if target_lower.startswith(("http://", "https://", "www.")):
-                subprocess.Popen(["cmd", "/c", "start", target], shell=False)
+                subprocess.Popen(["cmd", "/c", "start", target], shell=False, env=env)
                 return ToolResult(ok=True, output=f"Opening URL: {target}")
 
             # File or generic app
             cmd = ["cmd", "/c", "start", "", target]
             if extra_args:
                 cmd.extend(extra_args.split())
-            subprocess.Popen(cmd, shell=False)
+            subprocess.Popen(cmd, shell=False, env=env)
             return ToolResult(ok=True, output=f"Opening: {target}")
 
         elif system == "Darwin":
@@ -147,12 +163,12 @@ class AppLauncherTool(ToolABC):
                 cmd.extend(["-a", target])
             if extra_args:
                 cmd.extend(["--args"] + extra_args.split())
-            subprocess.Popen(cmd)
+            subprocess.Popen(cmd, env=env)
             return ToolResult(ok=True, output=f"Opening: {target}")
 
         else:
             # Linux
-            subprocess.Popen(["xdg-open", target])
+            subprocess.Popen(["xdg-open", target], env=env)
             return ToolResult(ok=True, output=f"Opening: {target}")
 
     def _list_running(self, system: str) -> ToolResult:

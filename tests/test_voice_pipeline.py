@@ -278,7 +278,7 @@ def test_dashboard_voice_rest_and_ws_endpoints(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("hermclaw.body.voice_pipeline.synthesize_speech_bytes", _fake_synth)
 
     app = create_dashboard_app(service=svc)
-    client = TestClient(app)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
 
     # 1. Status endpoint + UI markup check
     st = client.get("/api/voice/status")

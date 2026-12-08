@@ -10,12 +10,15 @@ in a persistent SQLite audit log. This provides:
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 import structlog
+
+from hermclaw.config import hermclaw_home
 
 logger = structlog.get_logger(__name__)
 
@@ -43,11 +46,15 @@ class AuditLogger:
 
     def __init__(self, db_path: Optional[Path] = None) -> None:
         if db_path is None:
-            db_path = Path.home() / ".hermclaw" / "audit.db"
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+            db_path = hermclaw_home() / "audit.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._db = sqlite3.connect(str(db_path))
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_AUDIT_SCHEMA)
+        try:
+            os.chmod(db_path, 0o600)
+        except OSError:
+            pass
 
     def close(self) -> None:
         self._db.close()
@@ -204,8 +211,15 @@ _rate_limiter: Optional[RateLimiter] = None
 
 def get_audit_logger() -> AuditLogger:
     global _audit_logger
-    if _audit_logger is None:
-        _audit_logger = AuditLogger()
+    expected_path = hermclaw_home() / "audit.db"
+    if _audit_logger is None or getattr(_audit_logger, "_db_path", None) != expected_path:
+        if _audit_logger is not None:
+            try:
+                _audit_logger.close()
+            except Exception:
+                pass
+        _audit_logger = AuditLogger(expected_path)
+        _audit_logger._db_path = expected_path  # type: ignore[attr-defined]
     return _audit_logger
 
 

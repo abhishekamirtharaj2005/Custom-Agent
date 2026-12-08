@@ -2441,3 +2441,144 @@ body.sidebar-collapsed .meter-labels {
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
   .overview-two-col, .tasks-lower-grid, .diagnostics-split-grid, .pet-achievements-grid { grid-template-columns: 1fr; }
 }
+
+/* ==========================================================================
+   SENTINEL Security Gateway HUD Components
+   ========================================================================== */
+.sentinel-kill-btn {
+  background: rgba(255, 42, 109, 0.14);
+  border: 1px solid var(--accent-crimson);
+  color: #ff9abb;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.sentinel-kill-btn:hover {
+  background: rgba(255, 42, 109, 0.28);
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(255, 42, 109, 0.35);
+}
+.sentinel-kill-btn.active {
+  background: var(--accent-crimson);
+  color: #ffffff;
+}
+.sentinel-contain-btn {
+  background: rgba(252, 238, 10, 0.12);
+  border: 1px solid var(--cyber-yellow);
+  color: var(--cyber-yellow);
+  font-family: var(--font-mono);
+}
+.sentinel-contain-btn:hover {
+  background: rgba(252, 238, 10, 0.24);
+}
+.sentinel-emergency-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1.15rem;
+  margin-bottom: 1.15rem;
+  background: rgba(10, 15, 28, 0.9);
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  clip-path: var(--chamfer-sm);
+}
+.sentinel-emergency-bar.mode-containment {
+  border-color: var(--cyber-yellow);
+  background: rgba(48, 40, 6, 0.45);
+}
+.sentinel-emergency-bar.mode-kill_switch {
+  border-color: var(--accent-crimson);
+  background: rgba(65, 8, 25, 0.55);
+}
+.sentinel-emg-info {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+.sentinel-emg-badge {
+  padding: 0.32rem 0.7rem;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.78rem;
+  background: rgba(5, 255, 161, 0.14);
+  border: 1px solid var(--accent-emerald);
+  color: var(--accent-emerald);
+}
+.sentinel-emergency-bar.mode-containment .sentinel-emg-badge {
+  background: rgba(252, 238, 10, 0.18);
+  border-color: var(--cyber-yellow);
+  color: var(--cyber-yellow);
+}
+.sentinel-emergency-bar.mode-kill_switch .sentinel-emg-badge {
+  background: rgba(255, 42, 109, 0.25);
+  border-color: var(--accent-crimson);
+  color: #ffffff;
+}
+.sentinel-emg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.sentinel-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid rgba(0, 240, 255, 0.15);
+}
+.sentinel-subpane.hidden {
+  display: none;
+}
+.sentinel-filter-bar {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.form-control-sm {
+  padding: 0.3rem 0.55rem;
+  font-size: 0.78rem;
+  width: auto;
+}
+.sentinel-rule-form .workflows-inline-fields {
+  grid-template-columns: 150px 1fr 1fr 75px auto;
+  align-items: center;
+}
+.sentinel-risk-pill {
+  display: inline-block;
+  padding: 0.16rem 0.5rem;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.risk-normal { background: rgba(5, 255, 161, 0.12); color: var(--accent-emerald); border: 1px solid rgba(5, 255, 161, 0.35); }
+.risk-low { background: rgba(0, 240, 255, 0.12); color: var(--accent-cyan); border: 1px solid rgba(0, 240, 255, 0.35); }
+.risk-suspicious { background: rgba(252, 238, 10, 0.15); color: var(--cyber-yellow); border: 1px solid rgba(252, 238, 10, 0.45); }
+.risk-high { background: rgba(255, 140, 0, 0.18); color: #ffb347; border: 1px solid rgba(255, 140, 0, 0.5); }
+.risk-critical { background: rgba(255, 42, 109, 0.25); color: #ff8ab0; border: 1px solid var(--accent-crimson); }
+.sentinel-trust-chip {
+  display: inline-block;
+  padding: 0.14rem 0.45rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  border: 1px solid rgba(0, 240, 255, 0.25);
+  background: rgba(0, 240, 255, 0.08);
+  color: var(--accent-cyan);
+}
+.sentinel-trust-chip.untrusted, .sentinel-trust-chip.suspicious {
+  border-color: rgba(255, 42, 109, 0.45);
+  background: rgba(255, 42, 109, 0.14);
+  color: #ff9abb;
+}
+.sentinel-approval-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.sentinel-table td {
+  vertical-align: top;
+  font-size: 0.8rem;
+}

@@ -36,6 +36,7 @@ class ClipboardTool(ToolABC):
                 },
                 "required": ["action"],
             },
+            requires_approval_gate=True,
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
@@ -76,8 +77,17 @@ class ClipboardTool(ToolABC):
     async def _write_clipboard(self, system: str, content: str) -> ToolResult:
         if system == "Windows":
             result = subprocess.run(
-                ["powershell", "-Command", f"Set-Clipboard -Value '{content}'"],
-                capture_output=True, text=True, timeout=5,
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$input | Set-Clipboard",
+                ],
+                input=content,
+                capture_output=True,
+                text=True,
+                timeout=5,
             )
         elif system == "Darwin":
             result = subprocess.run(

@@ -56,6 +56,7 @@ class SkillCrystallizeTool(ToolABC):
                 },
                 "required": ["name", "description", "steps"],
             },
+            requires_approval_gate=True,
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
@@ -72,6 +73,17 @@ class SkillCrystallizeTool(ToolABC):
             return ToolResult(ok=False, output="", error="Parameter 'description' is required.")
         if not steps:
             return ToolResult(ok=False, output="", error="At least one step in 'steps' is required.")
+
+        from hermclaw.sentinel.trust_dna import TrustDNAEngine
+
+        combined_text = "\n".join([description, *map(str, steps), *map(str, commands), *map(str, tips)])
+        inj_flags = TrustDNAEngine().scan_content(combined_text, source_type="skill")
+        if inj_flags:
+            return ToolResult(
+                ok=False,
+                output="",
+                error=f"Skill crystallization blocked: suspicious prompt injection pattern(s) detected {inj_flags}.",
+            )
 
         res = await self.crystallizer.crystallize(
             name=name,

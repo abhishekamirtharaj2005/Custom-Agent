@@ -10,6 +10,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime
+import hmac
+import os
+import secrets as py_secrets
 from pathlib import Path
 from typing import Any, Optional
 
@@ -64,22 +67,59 @@ class Gateway:
         self._watcher: Optional[ConfigWatcher] = None
         self._watcher_task: Optional[asyncio.Task] = None
         self._started_at: Optional[datetime.datetime] = None
+        self.allowlists: Optional[Any] = None
         self._register_routes()
 
     # ------------------------------------------------------------------
     # HTTP control API
     # ------------------------------------------------------------------
 
+    def _ensure_gateway_token(self) -> str:
+        """Guarantee a non-empty gateway bearer token exists (fail-closed auth)."""
+        token_env = (
+            self.config.body.gateway.auth.token_env
+            if self.config is not None
+            else "HERMCLAW_GATEWAY_TOKEN"
+        )
+        token = resolve_env_ref(token_env)
+        if token:
+            return token
+        generated = py_secrets.token_urlsafe(32)
+        os.environ[token_env] = generated
+        try:
+            from hermclaw.config import hermclaw_home
+
+            env_path = hermclaw_home() / ".env"
+            env_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+            lines = [ln for ln in lines if not ln.strip().startswith(f"{token_env}=")]
+            lines.append(f'{token_env}="{generated}"')
+            env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            try:
+                os.chmod(env_path, 0o600)
+            except OSError:
+                pass
+        except Exception as exc:
+            logger.debug("gateway.persist_token_failed", error=str(exc))
+        logger.info("gateway.generated_auth_token", env_var=token_env)
+        return generated
+
     def _register_routes(self) -> None:
         @self.app.middleware("http")
         async def auth_middleware(request: Request, call_next: Any) -> Any:
-            if request.url.path == "/health" or request.url.path.startswith("/ws"):
+            if request.url.path == "/health":
                 return await call_next(request)
-            expected = gateway_token(self.config) if self.config else None
-            if expected:
-                header = request.headers.get("authorization", "")
-                if header != f"Bearer {expected}":
-                    return JSONResponse({"error": "unauthorized"}, status_code=401)
+            expected = (
+                gateway_token(self.config)
+                if self.config is not None
+                else os.environ.get("HERMCLAW_GATEWAY_TOKEN")
+            )
+            if not expected:
+                return JSONResponse({"error": "unauthorized: gateway token missing"}, status_code=401)
+            header = request.headers.get("authorization", "")
+            expected_hdr = f"Bearer {expected}"
+            if not hmac.compare_digest(header.encode("utf-8"), expected_hdr.encode("utf-8")):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
             return await call_next(request)
 
         @self.app.get("/health")
@@ -145,6 +185,7 @@ class Gateway:
             )
         self.config = result.config
         assert self.config is not None
+        self._ensure_gateway_token()
         await self._apply_config(self.config, previous=None)
         self.scheduler.start()
         self._started_at = datetime.datetime.now(datetime.timezone.utc)
@@ -220,7 +261,7 @@ class Gateway:
             if adapter is None:
                 continue
             if name == "web":
-                adapter = WebChannel(app=self.app)  # share the gateway's one HTTP server/port
+                adapter = WebChannel(app=self.app, token_provider=self._ensure_gateway_token)  # share the gateway's one HTTP server/port
             adapter.on_receive = self._make_on_receive(name)
             await adapter.start()
             self.channels[name] = adapter
@@ -292,6 +333,15 @@ class Gateway:
 
     def _make_on_receive(self, channel_name: str) -> Any:
         async def on_receive(msg: IncomingMessage) -> None:
+            if self.allowlists is not None:
+                if isinstance(self.allowlists, dict):
+                    mgr = self.allowlists.get(channel_name)
+                    allowed = mgr.is_allowed(user_id=msg.external_user_id) if mgr is not None else True
+                else:
+                    allowed = self.allowlists.is_allowed(user_id=msg.external_user_id)
+                if not allowed:
+                    logger.warning("gateway.sender_blocked_by_allowlist", channel=channel_name, sender=msg.external_user_id)
+                    return
             assert self.agents_registry is not None
             agent_entry = self.agents_registry.resolve_for_message(channel_name, msg.account)
             self._last_contact[agent_entry.profile] = (channel_name, msg.external_user_id)
@@ -308,7 +358,22 @@ class Gateway:
                     channel=channel_name, model=runtime.agent.model_config.model_name,
                 )
                 self._sessions[session_key] = session_id
-            result = await runtime.agent.run_turn(session_id, msg.text)
+
+            from hermclaw.sentinel.models import ExecutionContext, TrustLevel
+
+            is_cli = channel_name == "cli"
+            ctx = ExecutionContext(
+                principal_id=f"{channel_name}:{msg.external_user_id}",
+                agent_id="primary",
+                profile=agent_entry.profile,
+                session_id=session_id,
+                task_id=f"gw_{channel_name}_{msg.external_user_id[:8]}",
+                channel=channel_name,
+                source_trust=TrustLevel.USER_AUTHORIZED if is_cli else TrustLevel.UNTRUSTED_EXTERNAL_CONTENT,
+                interactive_approver=is_cli,
+                surface=channel_name,
+            )
+            result = await runtime.agent.run_turn(session_id, msg.text, execution_context=ctx)
             if result.text.strip():
                 await self.channels[channel_name].send(OutgoingMessage(text=result.text, reply_to=msg.external_user_id))
 

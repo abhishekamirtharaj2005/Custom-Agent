@@ -207,7 +207,10 @@ class VisionTool(ToolABC):
                     return ToolResult(ok=False, output="", error=f"Image not found: {image_path}")
                 images.append(base64.b64encode(p.read_bytes()).decode())
             elif image_url:
-                async with httpx.AsyncClient(timeout=20.0) as client:
+                from hermclaw.security.url_safety import validate_url
+
+                validate_url(image_url, allow_private=False)
+                async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
                     resp = await client.get(image_url)
                     resp.raise_for_status()
                     images.append(base64.b64encode(resp.content).decode())

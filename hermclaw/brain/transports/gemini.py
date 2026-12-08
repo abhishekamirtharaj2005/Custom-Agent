@@ -239,28 +239,32 @@ class GeminiTransport(ProviderTransport):
             "temperature": 0.7,
         }
 
-        url = f"{_GEMINI_BASE}/models/{self.model_name}:generateContent?key={self.api_key}"
+        url = f"{_GEMINI_BASE}/models/{self.model_name}:generateContent"
+        headers = {"x-goog-api-key": self.api_key}
 
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
-                resp = await self._client.post(url, json=payload)
+                resp = await self._client.post(url, json=payload, headers=headers)
                 if resp.status_code in _RETRYABLE_STATUS and attempt < self.max_retries:
                     last_exc = TransportError(f"HTTP {resp.status_code}: {resp.text[:300]}")
                 elif resp.status_code >= 400:
-                    raise TransportError(f"Gemini API {resp.status_code}: {resp.text[:300]}")
+                    err_txt = resp.text[:300].replace(self.api_key, "***REDACTED***")
+                    raise TransportError(f"Gemini API {resp.status_code}: {err_txt}")
                 else:
                     return self._parse_response(resp.json())
             except httpx.TransportError as exc:
                 last_exc = exc
                 if attempt == self.max_retries:
-                    raise TransportError(f"Connection error to Gemini: {exc}") from exc
+                    safe_err = str(exc).replace(self.api_key, "***REDACTED***")
+                    raise TransportError(f"Connection error to Gemini: {safe_err}") from exc
 
             backoff = min(2**attempt, 20) + random.uniform(0, 0.5)
             logger.warning("transport.retrying", provider="gemini", attempt=attempt)
             await asyncio.sleep(backoff)
 
-        raise TransportError(f"Gemini request failed after retries: {last_exc}")
+        safe_last = str(last_exc).replace(self.api_key, "***REDACTED***")
+        raise TransportError(f"Gemini request failed after retries: {safe_last}")
 
     async def aclose(self) -> None:
         await self._client.aclose()

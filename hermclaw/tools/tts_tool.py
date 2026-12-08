@@ -99,13 +99,16 @@ class TTSTool(ToolABC):
         await communicate.save(output_path)
 
         if action == "speak":
+            from hermclaw.tools.backends.local import scoped_env
+
+            env = scoped_env()
             system = platform.system()
             if system == "Windows":
-                subprocess.Popen(["cmd", "/c", "start", "", output_path], shell=False)
+                subprocess.Popen(["cmd", "/c", "start", "", output_path], shell=False, env=env)
             elif system == "Darwin":
-                subprocess.Popen(["open", output_path])
+                subprocess.Popen(["open", output_path], env=env)
             else:
-                subprocess.Popen(["xdg-open", output_path])
+                subprocess.Popen(["xdg-open", output_path], env=env)
             return ToolResult(ok=True, output=f"Speaking text ({len(text)} chars) with voice {voice}")
         else:
             return ToolResult(ok=True, output=f"Audio saved to: {output_path}")
@@ -114,7 +117,9 @@ class TTSTool(ToolABC):
         """Fallback: use platform-native TTS safely via env variables."""
         system = platform.system()
         if system == "Windows":
-            env = os.environ.copy()
+            from hermclaw.tools.backends.local import scoped_env
+
+            env = scoped_env()
             env["HERMCLAW_TTS_TEXT"] = text[:1000]
             ps_cmd = (
                 "Add-Type -AssemblyName System.Speech; "

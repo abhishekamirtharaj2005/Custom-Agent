@@ -100,6 +100,11 @@
         </button>
 
         <div class="nav-section-title">SYS // SECURITY</div>
+        <button class="nav-item" data-tab="sentinel" id="nav-sentinel" title="SENTINEL Security Gateway">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="m9 12 2 2 4-4"></path></svg>
+          <span class="nav-label">SENTINEL Defense</span>
+          <span class="nav-counter glow-crimson" id="badge-sentinel-alerts">0</span>
+        </button>
         <button class="nav-item" data-tab="diagnostics" id="nav-diagnostics" title="Doctor & Settings">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
           <span class="nav-label">Doctor & Settings</span>
@@ -151,6 +156,13 @@
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
             <span>Quick Command...</span>
             <kbd class="kbd-shortcut">Ctrl+K</kbd>
+          </button>
+          <button class="pill-indicator pill-btn" id="topbar-sentinel-pill" type="button" title="SENTINEL Security Gateway — Click to open security dashboard">
+            <span class="pulse-indicator online" id="topbar-sentinel-dot"></span>
+            <span id="topbar-sentinel-text">SHIELD: ACTIVE</span>
+          </button>
+          <button class="btn btn-sm sentinel-kill-btn" id="btn-topbar-kill-switch" type="button" title="Emergency Kill Switch — Suspend tools & isolate processes">
+            <span>⛔ KILL SWITCH</span>
           </button>
           <button class="pill-indicator pill-btn" id="topbar-websearch-pill" type="button" title="Websearch Safety Policy — Click to configure">
             <span class="pulse-indicator online" id="topbar-ws-dot"></span>
@@ -1206,7 +1218,7 @@
                 <div class="browser-url-pill" id="frame-url-display">about:blank</div>
                 <div class="browser-badge" id="frame-device-badge">Desktop (100%)</div>
               </div>
-              <iframe id="artifact-iframe" class="artifact-iframe-element" sandbox="allow-scripts allow-forms allow-same-origin allow-modals"></iframe>
+              <iframe id="artifact-iframe" class="artifact-iframe-element" sandbox="allow-scripts allow-forms allow-modals"></iframe>
             </div>
 
             <!-- Code Inspector Container -->
@@ -1308,6 +1320,228 @@
             <div class="text-dim text-sm">No active isolated worktrees yet.</div>
           </div>
           <pre id="worktree-diff-panel" class="code-shell-pre workflows-output-box hidden"></pre>
+        </div>
+      </section>
+
+      <!-- TAB 12: SENTINEL SECURITY & DEFENSE GATEWAY -->
+      <section class="tab-pane" id="pane-sentinel">
+        <div class="sentinel-emergency-bar" id="sentinel-emergency-bar">
+          <div class="sentinel-emg-info">
+            <span class="sentinel-emg-badge" id="sentinel-mode-badge">NORMAL</span>
+            <div>
+              <strong id="sentinel-emg-title">SENTINEL Gateway Operational</strong>
+              <p class="text-muted text-sm" id="sentinel-emg-subtitle">All tool invocations, memory mutations, URLs, and subagents pass through deterministic enforcement.</p>
+            </div>
+          </div>
+          <div class="sentinel-emg-actions">
+            <button type="button" class="btn btn-sm btn-outline" id="btn-sentinel-verify-chain">🔐 Verify Audit Chain</button>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-sentinel-refresh">🔄 Refresh</button>
+            <button type="button" class="btn btn-sm sentinel-contain-btn" id="btn-sentinel-contain">🛡️ Contain</button>
+            <button type="button" class="btn btn-sm sentinel-kill-btn" id="btn-sentinel-kill-toggle">⛔ Activate Kill Switch</button>
+          </div>
+        </div>
+
+        <!-- SENTINEL Live Telemetry Hero Row -->
+        <div class="stats-grid sentinel-stats-grid">
+          <div class="stat-card glow-cyan">
+            <div class="stat-icon-wrapper cyan">🛡️</div>
+            <div class="stat-content">
+              <span class="stat-label">Max Recent Risk</span>
+              <span class="stat-value" id="sentinel-stat-risk">0</span>
+              <span class="stat-sub" id="sentinel-stat-risk-sub">0-19 Normal • thresholds active</span>
+            </div>
+          </div>
+          <div class="stat-card glow-amber">
+            <div class="stat-icon-wrapper amber">⏳</div>
+            <div class="stat-content">
+              <span class="stat-label">Pending Approvals</span>
+              <span class="stat-value" id="sentinel-stat-approvals">0</span>
+              <span class="stat-sub">Human authorization queue</span>
+            </div>
+          </div>
+          <div class="stat-card glow-purple">
+            <div class="stat-icon-wrapper purple">🔒</div>
+            <div class="stat-content">
+              <span class="stat-label">Active Intent Locks</span>
+              <span class="stat-value" id="sentinel-stat-locks">0</span>
+              <span class="stat-sub" id="sentinel-stat-rules-sub">0 policy rules configured</span>
+            </div>
+          </div>
+          <div class="stat-card glow-emerald">
+            <div class="stat-icon-wrapper emerald">⛓️</div>
+            <div class="stat-content">
+              <span class="stat-label">Audit Hash Chain</span>
+              <span class="stat-value" id="sentinel-stat-chain">VERIFIED</span>
+              <span class="stat-sub" id="sentinel-stat-chain-sub">0 immutable records</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-Navigation Tabs -->
+        <div class="sentinel-subnav" id="sentinel-subnav">
+          <button type="button" class="tab-subnav-btn active" data-sec-pane="approvals">⏳ Approvals Queue</button>
+          <button type="button" class="tab-subnav-btn" data-sec-pane="audit">📜 Live Audit &amp; Blocked</button>
+          <button type="button" class="tab-subnav-btn" data-sec-pane="policies">🔒 Intent Locks &amp; Rules</button>
+          <button type="button" class="tab-subnav-btn" data-sec-pane="memory">🧬 Memory Provenance</button>
+          <button type="button" class="tab-subnav-btn" data-sec-pane="agents">🤖 Agents &amp; Recovery</button>
+          <button type="button" class="tab-subnav-btn" data-sec-pane="incidents">🚨 Incidents</button>
+        </div>
+
+        <!-- Sub-Pane: Pending Approvals -->
+        <div class="sentinel-subpane active" id="sec-pane-approvals">
+          <div class="full-width-card">
+            <div class="card-header">
+              <h3 class="card-title">Pending &amp; Recent Human Approval Requests</h3>
+              <span class="card-hint">High-risk or destructive operations require explicit operator decision</span>
+            </div>
+            <div id="sentinel-approvals-list" class="workflows-list-stack">
+              <div class="empty-state-card">No approval requests recorded yet.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-Pane: Live Audit & Blocked Actions -->
+        <div class="sentinel-subpane hidden" id="sec-pane-audit">
+          <div class="full-width-card">
+            <div class="card-header">
+              <h3 class="card-title">Tamper-Evident Security Audit Log &amp; Blocked Actions</h3>
+              <div class="sentinel-filter-bar">
+                <select id="sentinel-audit-decision-filter" class="form-control form-control-sm">
+                  <option value="">All Decisions</option>
+                  <option value="deny">Blocked (deny)</option>
+                  <option value="allow">Allowed (allow)</option>
+                  <option value="require_approval">Approval Required</option>
+                </select>
+                <select id="sentinel-audit-risk-filter" class="form-control form-control-sm">
+                  <option value="">All Risk Levels</option>
+                  <option value="critical">Critical (80+)</option>
+                  <option value="high">High (60-79)</option>
+                  <option value="suspicious">Suspicious (40-59)</option>
+                  <option value="low">Low (20-39)</option>
+                  <option value="normal">Normal (0-19)</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-responsive">
+              <table class="data-table sentinel-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Agent / Principal</th>
+                    <th>Tool &amp; Action</th>
+                    <th>Decision</th>
+                    <th>Risk</th>
+                    <th>Trust DNA</th>
+                    <th>Policy / Reason</th>
+                  </tr>
+                </thead>
+                <tbody id="sentinel-audit-tbody">
+                  <tr><td colspan="7" class="text-center text-muted">Loading audit events...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-Pane: Intent Locks & Permission Rules -->
+        <div class="sentinel-subpane hidden" id="sec-pane-policies">
+          <div class="overview-two-col">
+            <div class="col-card">
+              <div class="card-header">
+                <h3 class="card-title">HMAC-Signed Task Intent Locks</h3>
+                <span class="card-hint">Least-privilege per-turn capabilities</span>
+              </div>
+              <div id="sentinel-locks-list" class="workflows-list-stack">
+                <div class="empty-state-card">No task intent locks recorded yet.</div>
+              </div>
+            </div>
+            <div class="col-card">
+              <div class="card-header">
+                <h3 class="card-title">Granular Permission Rules</h3>
+                <span class="card-hint">Deterministic ACLs evaluated before tools execute</span>
+              </div>
+              <form id="form-sentinel-add-rule" class="sentinel-rule-form">
+                <div class="workflows-inline-fields">
+                  <select id="rule-effect" class="form-control">
+                    <option value="deny">DENY</option>
+                    <option value="require_approval">REQUIRE APPROVAL</option>
+                    <option value="allow">ALLOW</option>
+                  </select>
+                  <input type="text" id="rule-tool" class="form-control font-mono" placeholder="Tool pattern (e.g. shell, *)" value="*">
+                  <input type="text" id="rule-resource" class="form-control font-mono" placeholder="Resource glob (e.g. *.env, /etc/*)" value="*">
+                  <input type="number" id="rule-priority" class="form-control font-mono" value="50" min="1" max="999" title="Lower number = higher priority">
+                  <button type="submit" class="btn btn-sm btn-primary">+ Add Rule</button>
+                </div>
+              </form>
+              <div id="sentinel-rules-list" class="workflows-list-stack" style="margin-top: 0.75rem;">
+                <div class="empty-state-card">No custom permission rules configured.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-Pane: Memory Provenance & Versioning -->
+        <div class="sentinel-subpane hidden" id="sec-pane-memory">
+          <div class="full-width-card">
+            <div class="card-header">
+              <h3 class="card-title">Memory Protection, Trust Provenance &amp; Rollback History</h3>
+              <span class="card-hint">Untrusted content is quarantined or blocked from rewriting trusted preferences</span>
+            </div>
+            <div class="table-responsive">
+              <table class="data-table sentinel-table">
+                <thead>
+                  <tr>
+                    <th>Rev #</th>
+                    <th>Store / Record</th>
+                    <th>Trust Origin</th>
+                    <th>Changed By</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="sentinel-memory-tbody">
+                  <tr><td colspan="6" class="text-center text-muted">No memory modifications recorded yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-Pane: Multi-Agent Zero-Trust & Recovery Snapshots -->
+        <div class="sentinel-subpane hidden" id="sec-pane-agents">
+          <div class="overview-two-col">
+            <div class="col-card">
+              <div class="card-header">
+                <h3 class="card-title">Multi-Agent Zero-Trust Identities</h3>
+                <span class="card-hint">Isolated workspaces, capability tokens &amp; termination controls</span>
+              </div>
+              <div id="sentinel-agents-list" class="workflows-list-stack">
+                <div class="empty-state-card">No subagent identities registered yet.</div>
+              </div>
+            </div>
+            <div class="col-card">
+              <div class="card-header">
+                <h3 class="card-title">Reversible Action Checkpoints &amp; Rollbacks</h3>
+                <span class="card-hint">Pre-modification file/config backups</span>
+              </div>
+              <div id="sentinel-snapshots-list" class="workflows-list-stack">
+                <div class="empty-state-card">No recovery snapshots recorded yet.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-Pane: Security Incidents -->
+        <div class="sentinel-subpane hidden" id="sec-pane-incidents">
+          <div class="full-width-card">
+            <div class="card-header">
+              <h3 class="card-title">Detected Security Incidents &amp; Anomalies</h3>
+              <span class="card-hint">Prompt injection triggers, permission escalation attempts, and containment actions</span>
+            </div>
+            <div id="sentinel-incidents-list" class="workflows-list-stack">
+              <div class="empty-state-card">No security incidents recorded.</div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1456,10 +1690,55 @@
     </div>
   </div>
 
+  <!-- SENTINEL Operator Authentication Modal -->
+  <div class="modal-overlay hidden" id="modal-sentinel-auth" role="dialog" aria-modal="true" aria-label="Dashboard Operator Unlock">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🛡️ SENTINEL Operator Authentication</h3>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted text-sm" style="margin-bottom: 0.75rem;">
+          This dashboard is protected by fail-closed operator authentication. Enter your <code>HERMCLAW_DASHBOARD_TOKEN</code> from <code>~/.hermclaw/.env</code> or the launch console.
+        </p>
+        <label class="input-label" for="sentinel-auth-token-input">Operator Bearer Token</label>
+        <input type="password" id="sentinel-auth-token-input" class="form-control font-mono" placeholder="Paste HERMCLAW_DASHBOARD_TOKEN..." autocomplete="off">
+        <div id="sentinel-auth-error" class="alert-banner hidden" style="margin-top: 0.65rem;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" id="btn-sentinel-auth-submit">Authenticate Session</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SENTINEL Live Human Approval Request Modal -->
+  <div class="modal-overlay hidden" id="modal-sentinel-approval" role="dialog" aria-modal="true" aria-label="SENTINEL Tool Authorization">
+    <div class="modal-card" style="max-width: 620px;">
+      <div class="modal-header">
+        <h3>⚠️ SENTINEL Approval Required</h3>
+        <button class="btn-modal-close" data-close="modal-sentinel-approval">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="sentinel-approval-meta">
+          <span class="badge" id="modal-ap-tool">tool</span>
+          <span class="badge" id="modal-ap-risk">Risk: 0</span>
+          <span class="badge" id="modal-ap-rev">Reversible: No</span>
+        </div>
+        <p style="margin-top: 0.65rem;" id="modal-ap-reason">Operation requires explicit authorization.</p>
+        <div class="text-sm text-dim font-mono" style="margin-top: 0.35rem;" id="modal-ap-target"></div>
+        <pre class="code-shell-pre hidden" id="modal-ap-diff" style="max-height: 220px; margin-top: 0.65rem;"></pre>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn sentinel-kill-btn" id="btn-modal-ap-deny">✕ Deny Action</button>
+        <button type="button" class="btn btn-primary" id="btn-modal-ap-approve">✓ Authorize Once</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-stack"></div>
 
-  <!-- Core Dashboard Application Script -->
-  <script src="/static/js/dashboard.js?v=3.1.0"></script>
+  <!-- Core Dashboard Application Script & SENTINEL Security Controller -->
+  <script src="/static/js/dashboard.js?v=3.2.0"></script>
+  <script src="/static/js/sentinel.js?v=1.0.0"></script>
 </body>
 </html>

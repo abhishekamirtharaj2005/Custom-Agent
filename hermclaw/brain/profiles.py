@@ -21,7 +21,7 @@ import dataclasses
 import platform
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import structlog
 
@@ -273,6 +273,7 @@ class IdentityFiles:
         self.paths = paths
         self.memory_char_limit = memory_char_limit
         self.user_char_limit = user_char_limit
+        self.memory_guard: Optional[Any] = None
 
     def read_soul(self) -> str:
         return _safe_read(self.paths.soul_md)
@@ -287,7 +288,24 @@ class IdentityFiles:
         """Reflection-only. SOUL.md is deliberately not touched here or
         anywhere else Hermclaw writes automatically. Deduplicates facts."""
         facts = [f.strip() for f in facts if f.strip()]
-        current = self.read_memory().rstrip()
+        if not facts:
+            return
+        if self.memory_guard is not None:
+            from hermclaw.sentinel.memory_guard import MemoryWriteDenied
+
+            filtered = []
+            for fact in facts:
+                ok, _dna, clean, reason = self.memory_guard.authorize_write(
+                    store_name="memory_md", content=fact, category="general"
+                )
+                if not ok:
+                    raise MemoryWriteDenied(reason)
+                if clean:
+                    filtered.append(clean)
+            facts = filtered
+
+        prev_text = self.read_memory()
+        current = prev_text.rstrip()
 
         # Deduplicate existing and incoming facts
         combined = _dedup_lines(current, facts)
@@ -301,11 +319,46 @@ class IdentityFiles:
             )
             combined = _trim_to_limit(combined, self.memory_char_limit)
         self.paths.memory_md.write_text(combined, encoding="utf-8")
+        if self.memory_guard is not None:
+            from hermclaw.sentinel.models import TrustLevel
+
+            dna = self.memory_guard.trust_dna.mint(
+                source_type="memory_entry",
+                origin="reflection",
+                trust_classification=TrustLevel.UNTRUSTED_EXTERNAL_CONTENT,
+                content=combined,
+            )
+            self.memory_guard.record_version(
+                record_id="memory_md",
+                store_name="memory_md",
+                profile=self.paths.profile,
+                previous_content=prev_text,
+                new_content=combined,
+                dna=dna,
+            )
 
     def append_user_facts(self, facts: list[str]) -> None:
-        """Appends user facts while automatically filtering duplicates and cleaning existing lines."""
+        """Appends user facts while guarding Tier-A preferences with MemoryGuard."""
         facts = [f.strip() for f in facts if f.strip()]
-        current = self.read_user().rstrip()
+        if not facts:
+            return
+        dna = None
+        if self.memory_guard is not None:
+            from hermclaw.sentinel.memory_guard import MemoryWriteDenied
+
+            filtered = []
+            for fact in facts:
+                ok, dna, clean, reason = self.memory_guard.authorize_write(
+                    store_name="user_md", content=fact, category="user_preference"
+                )
+                if not ok:
+                    raise MemoryWriteDenied(reason)
+                if clean:
+                    filtered.append(clean)
+            facts = filtered
+
+        prev_text = self.read_user()
+        current = prev_text.rstrip()
 
         # Deduplicate existing and incoming facts
         combined = _dedup_lines(current, facts)
@@ -319,6 +372,15 @@ class IdentityFiles:
             )
             combined = _trim_to_limit(combined, self.user_char_limit)
         self.paths.user_md.write_text(combined, encoding="utf-8")
+        if self.memory_guard is not None and dna is not None:
+            self.memory_guard.record_version(
+                record_id="user_md",
+                store_name="user_md",
+                profile=self.paths.profile,
+                previous_content=prev_text,
+                new_content=combined,
+                dna=dna,
+            )
 
     def assemble_system_prompt(
         self,

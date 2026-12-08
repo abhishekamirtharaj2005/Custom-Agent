@@ -1143,16 +1143,20 @@ def dashboard_command(
     """Start the Hermclaw Unified Web Dashboard."""
     import uvicorn
     import webbrowser
+    from hermclaw.dashboard.sentinel_api import ensure_dashboard_token
     from hermclaw.dashboard.server import create_dashboard_app
 
     config_path = ctx.obj["config_path"]
     profile = ctx.obj["profile"]
 
+    dash_token = ensure_dashboard_token()
     app_instance = create_dashboard_app(config_path=config_path, profile=profile)
 
     url = f"http://{host}:{port}"
+    boot_url = f"{url}/#token={dash_token}"
     console.print(f"\n[bold cyan]🦞 HermClaw Web Dashboard[/bold cyan] is launching!")
     console.print(f"URL: [green]{url}[/green]")
+    console.print(f"Operator Token: [yellow]{dash_token}[/yellow] [dim](also saved in ~/.hermclaw/.env)[/dim]")
     console.print(f"Profile: [cyan]{profile}[/cyan]  |  Config: [dim]{config_path}[/dim]")
     console.print("Press [bold red]Ctrl+C[/bold red] to stop.\n")
 
@@ -1163,7 +1167,7 @@ def dashboard_command(
         def _open():
             time.sleep(1.0)
             try:
-                webbrowser.open(url)
+                webbrowser.open(boot_url)
             except Exception:
                 pass
         threading.Thread(target=_open, daemon=True).start()

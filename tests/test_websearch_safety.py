@@ -344,7 +344,8 @@ def test_dashboard_websearch_api_roundtrip_and_ui(monkeypatch: pytest.MonkeyPatc
     svc = DashboardService(config_path=cfg_path)
     svc._runtime = fake_runtime
 
-    client = TestClient(create_dashboard_app(config_path=cfg_path, service=svc))
+    app = create_dashboard_app(config_path=cfg_path, service=svc)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
 
     # 1. Dashboard UI markup and JS include all 4 options + handlers
     html = client.get("/").text

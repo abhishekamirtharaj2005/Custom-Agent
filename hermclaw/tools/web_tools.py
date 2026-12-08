@@ -57,6 +57,38 @@ def _check_redirect_response(
     return None
 
 
+async def _safe_http_get(
+    url: str,
+    policy: Optional[WebSearchPolicy],
+    *,
+    headers: dict[str, str],
+    timeout: float = 20.0,
+    max_redirects: int = 5,
+) -> tuple[Optional[Any], Optional[str]]:
+    """Perform HTTP GET validating every redirect hop *before* following it (prevents SSRF via 302)."""
+    cur_url = url
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        for _ in range(max_redirects + 1):
+            resp = await client.get(cur_url, headers=headers)
+            status = int(getattr(resp, "status_code", 200) or 200)
+            if status in (301, 302, 303, 307, 308):
+                loc = (getattr(resp, "headers", None) or {}).get("location") or (getattr(resp, "headers", None) or {}).get("Location")
+                if not loc:
+                    return resp, None
+                next_url = urljoin(cur_url, str(loc))
+                err = _check_fetch_url(next_url, policy, record_stats=True)
+                if err:
+                    return None, f"Redirect blocked: {err}"
+                cur_url = next_url
+                continue
+            resp.raise_for_status()
+            redir_err = _check_redirect_response(resp, cur_url, policy)
+            if redir_err:
+                return None, redir_err
+            return resp, None
+    return None, "Too many HTTP redirects."
+
+
 def _extract_item_url(record: dict[str, Any], key_url: list[str]) -> str:
     for k in key_url:
         if k in record and record[k]:
@@ -406,15 +438,15 @@ class UrlReadTool(ToolABC):
             return ToolResult(ok=False, output="", error=err)
 
         try:
-            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-                resp = await client.get(url, headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                })
-                resp.raise_for_status()
-                redir_err = _check_redirect_response(resp, url, self._web_policy)
-                if redir_err:
-                    return ToolResult(ok=False, output="", error=redir_err)
-                html = resp.text
+            resp, err_msg = await _safe_http_get(
+                url,
+                self._web_policy,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                timeout=20.0,
+            )
+            if err_msg or resp is None:
+                return ToolResult(ok=False, output="", error=err_msg or "Failed to fetch URL.")
+            html = resp.text
 
             # Simple HTML to text conversion
             text = re.sub(r'<script[^>]*>.*?</script>', '', html, flags=re.DOTALL | re.IGNORECASE)
@@ -470,15 +502,15 @@ class WebReadabilityTool(ToolABC):
             return ToolResult(ok=False, output="", error=err)
 
         try:
-            async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-                resp = await client.get(url, headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-                })
-                resp.raise_for_status()
-                redir_err = _check_redirect_response(resp, url, self._web_policy)
-                if redir_err:
-                    return ToolResult(ok=False, output="", error=redir_err)
-                html = resp.text
+            resp, err_msg = await _safe_http_get(
+                url,
+                self._web_policy,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"},
+                timeout=25.0,
+            )
+            if err_msg or resp is None:
+                return ToolResult(ok=False, output="", error=err_msg or "Failed to fetch URL.")
+            html = resp.text
 
             title_match = re.search(r'<title[^>]*>(.*?)</title>', html, re.IGNORECASE | re.DOTALL)
             title = title_match.group(1).strip() if title_match else "Untitled Document"
@@ -610,13 +642,15 @@ class FirecrawlScrapeTool(ToolABC):
                 logger.debug("firecrawl.api_failed", error=str(exc))
 
         try:
-            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-                resp = await client.get(url, headers={"User-Agent": "HermClaw-WebCrawler/1.0"})
-                resp.raise_for_status()
-                redir_err = _check_redirect_response(resp, url, self._web_policy)
-                if redir_err:
-                    return ToolResult(ok=False, output="", error=redir_err)
-                html = resp.text
+            resp, err_msg = await _safe_http_get(
+                url,
+                self._web_policy,
+                headers={"User-Agent": "HermClaw-WebCrawler/1.0"},
+                timeout=20.0,
+            )
+            if err_msg or resp is None:
+                return ToolResult(ok=False, output="", error=err_msg or "Failed to fetch URL.")
+            html = resp.text
 
             parsed_root = urlparse(url)
             base_domain = parsed_root.netloc

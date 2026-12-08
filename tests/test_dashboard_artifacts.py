@@ -21,7 +21,7 @@ def test_app_and_file(tmp_path):
     js_file.write_text("console.log('test');", encoding="utf-8")
 
     app = create_dashboard_app()
-    client = TestClient(app)
+    client = TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"})
     return client, index_file, app_dir
 
 
@@ -50,6 +50,7 @@ def test_artifacts_resolve_endpoint(test_app_and_file):
 
 def test_artifacts_content_endpoint(test_app_and_file):
     client, index_file, _ = test_app_and_file
+    assert client.post("/api/artifacts/resolve", json={"path": str(index_file)}).status_code == 200
     res = client.get(f"/api/artifacts/content?path={index_file}")
     assert res.status_code == 200
     data = res.json()

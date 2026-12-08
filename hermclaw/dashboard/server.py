@@ -17,7 +17,17 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from hermclaw.dashboard.sentinel_api import (
+    SentinelHub,
+    attach_sentinel_routes,
+    authorize_http_request,
+    authorize_websocket,
+    ensure_dashboard_token,
+    resolve_dashboard_home,
+    verify_preview_dir,
+)
 from hermclaw.dashboard.service import DashboardService
+from hermclaw.sentinel.permissions import is_protected_path
 
 
 class ResolveArtifactRequest(BaseModel):
@@ -154,22 +164,49 @@ def create_dashboard_app(
     """Create and configure the FastAPI dashboard application."""
     app = FastAPI(title="Hermclaw Web Dashboard", version="1.0.0")
     svc = service or DashboardService(config_path=config_path, profile=profile)
+    hub = SentinelHub()
+    svc._sentinel_hub = hub
 
-    # Enable CORS for local development
+    def _expected_token() -> str:
+        return ensure_dashboard_token(resolve_dashboard_home(svc))
+
+    app.state.token_getter = _expected_token
+
+    # Strictly restrict CORS origins to loopback hosts (no wildcard origin)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=[
+            "http://127.0.0.1:18790",
+            "http://localhost:18790",
+            "http://127.0.0.1",
+            "http://localhost",
+        ],
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
     )
 
     @app.middleware("http")
-    async def add_no_cache_headers(request: Request, call_next):
+    async def add_security_and_cache_headers(request: Request, call_next):
+        path = request.url.path
+        public_paths = {"/", "/favicon.ico", "/api/auth/status", "/api/auth/session", "/api/auth/logout"}
+        if (
+            request.method != "OPTIONS"
+            and path.startswith("/api/")
+            and path not in public_paths
+        ):
+            if not authorize_http_request(request, _expected_token()):
+                return JSONResponse(
+                    {"detail": "Unauthorized: valid dashboard Bearer token or session required."},
+                    status_code=401,
+                )
+
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+        response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
     static_dir = Path(__file__).parent / "static"
@@ -523,6 +560,8 @@ def create_dashboard_app(
     async def get_artifact_content(path: str) -> dict[str, Any]:
         try:
             return svc.get_artifact_content(path)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
         except Exception as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 
@@ -542,14 +581,23 @@ def create_dashboard_app(
     async def serve_preview_file(dir_token: str, file_path: str) -> Response:
         """Serve sandboxed static files for live in-dashboard web previews."""
         try:
-            pad = "=" * (-len(dir_token) % 4)
-            dir_str = base64.urlsafe_b64decode(dir_token + pad).decode("utf-8")
-            base_dir = Path(dir_str).resolve()
+            try:
+                base_dir = verify_preview_dir(dir_token, resolve_dashboard_home(svc))
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc))
+
             target = (base_dir / file_path).resolve()
 
-            # Guard against path traversal outside the artifact's folder
-            if not str(target).lower().startswith(str(base_dir).lower()):
+            # Guard against path traversal outside the signed artifact folder or into protected files
+            try:
+                in_scope = target.is_relative_to(base_dir)
+            except AttributeError:
+                in_scope = False
+            if not in_scope:
                 raise HTTPException(status_code=403, detail="Access denied")
+            protected, reason = is_protected_path(str(target))
+            if protected or target.name.lower() in {".env", ".sentinel_key", "sentinel.db"}:
+                raise HTTPException(status_code=403, detail=reason or "Protected resource")
 
             if not target.is_file():
                 raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
@@ -672,6 +720,10 @@ def create_dashboard_app(
         import base64
         from hermclaw.body.voice_pipeline import AudioTranscriber, synthesize_speech_bytes
 
+        ok, reason = authorize_websocket(websocket, _expected_token())
+        if not ok:
+            await websocket.close(code=4401, reason=reason[:120])
+            return
         await websocket.accept()
         active_task: asyncio.Task[None] | None = None
 
@@ -992,6 +1044,11 @@ def create_dashboard_app(
         if not res.ok:
             raise HTTPException(status_code=404, detail=res.error or f"Worktree {task_id!r} not found.")
         return {"ok": True, "output": res.output}
+
+    # ------------------------------------------------------------------
+    # SENTINEL Auth & Security Control Plane API
+    # ------------------------------------------------------------------
+    attach_sentinel_routes(app, svc, hub, _expected_token)
 
     # ------------------------------------------------------------------
     # Frontend SPA Serving
