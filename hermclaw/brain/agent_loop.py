@@ -594,6 +594,19 @@ class HermclawAgent:
         self._turn_count = 0
         self._turns_since_reflection = 0
 
+    def _is_free_local_model(self, model_cfg: ModelConfig) -> bool:
+        try:
+            if self._model_catalog is None:
+                from hermclaw.brain.model_catalog import ModelCatalog
+
+                self._model_catalog = ModelCatalog()
+            info = self._model_catalog.get(model_cfg.model_name)
+            if info is not None:
+                return float(info.input_cost_per_1m) == 0.0 and float(info.output_cost_per_1m) == 0.0
+        except Exception:
+            pass
+        return getattr(model_cfg, "api_base_env", None) == "OLLAMA_API_BASE"
+
     def _estimate_turn_cost(self, model_name: str, usage: Usage) -> float:
         try:
             if self._model_catalog is None:
@@ -640,6 +653,18 @@ class HermclawAgent:
                 )
             except Exception as exc:
                 logger.debug("agent.telemetry_record_failed", error=str(exc))
+        sentinel = getattr(self.tool_dispatcher, "sentinel", None)
+        if sentinel is not None and getattr(sentinel, "budget_guard", None) is not None and hasattr(self.memory_store, "a_get_spend_snapshot"):
+            try:
+                spend = await self.memory_store.a_get_spend_snapshot()
+                sentinel.budget_guard.record_turn_spend(
+                    spend=spend,
+                    turn_cost_usd=cost_usd,
+                    model_name=model_cfg.model_name,
+                    session_id=session_id,
+                )
+            except Exception as exc:
+                logger.debug("agent.budget_post_check_failed", error=str(exc))
         return cost_usd
 
     def get_tool_cache(self, session_id: str) -> Any:
@@ -1124,6 +1149,32 @@ class HermclawAgent:
             message_count=len(messages),
         )
         routed_tier: Optional[str] = route_assessment.tier if self.model_router.mode != "off" else None
+
+        sentinel = getattr(self.tool_dispatcher, "sentinel", None)
+        if sentinel is not None and getattr(sentinel, "budget_guard", None) is not None and hasattr(self.memory_store, "a_get_spend_snapshot"):
+            try:
+                spend = await self.memory_store.a_get_spend_snapshot()
+                ok_budget, budget_msg = sentinel.budget_guard.check_before_turn(
+                    spend,
+                    model_is_free=self._is_free_local_model(self.model_config),
+                    session_id=session_id,
+                )
+                if not ok_budget and budget_msg:
+                    await self.memory_store.a_add_message(session_id, "assistant", budget_msg)
+                    latency_ms = round((time.monotonic() - turn_t0) * 1000, 1)
+                    return AgentTurnResult(
+                        session_id=session_id,
+                        text=budget_msg,
+                        tool_calls_made=[],
+                        stop_reason="budget_limit_reached",
+                        usage=Usage(),
+                        compressed=compressed,
+                        cost_usd=0.0,
+                        latency_ms=latency_ms,
+                        routed_tier=routed_tier,
+                    )
+            except Exception as exc:
+                logger.debug("agent.budget_precheck_failed", error=str(exc))
 
         iteration = 0
         consecutive_identical_calls = 0

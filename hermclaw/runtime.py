@@ -121,6 +121,7 @@ async def build_agent_runtime(
     web_policy = WebSearchPolicy.from_config(config.tools)
     gate = build_approval_gate(mode=config.tools.approvals.mode)
     from hermclaw.sentinel.behavior import BehaviorThresholds
+    from hermclaw.sentinel.budget import BudgetSettings
     from hermclaw.sentinel.gateway import SentinelGateway
 
     sentinel = SentinelGateway(
@@ -133,6 +134,15 @@ async def build_agent_runtime(
         intent_lock_ttl_seconds=float(config.sentinel.intent_lock_ttl_seconds),
         approval_timeout_seconds=float(config.sentinel.approval_timeout_seconds),
         approval_gate_mode=config.tools.approvals.mode,
+        protected_paths=list(config.sentinel.protected_paths),
+        budget_settings=BudgetSettings(
+            daily_limit_usd=config.sentinel.budget.daily_limit_usd,
+            monthly_limit_usd=config.sentinel.budget.monthly_limit_usd,
+            per_turn_warn_usd=config.sentinel.budget.per_turn_warn_usd,
+            warn_at_percent=config.sentinel.budget.warn_at_percent,
+            pause_on_limit=config.sentinel.budget.pause_on_limit,
+            spike_multiplier=config.sentinel.budget.spike_multiplier,
+        ),
         thresholds=BehaviorThresholds(
             low_risk=config.sentinel.thresholds.low_risk,
             suspicious=config.sentinel.thresholds.suspicious,

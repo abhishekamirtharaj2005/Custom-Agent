@@ -2032,6 +2032,18 @@ async function loadDiagnostics() {
           }
         }
       }
+      const budRes = await fetch('/api/sentinel/budget');
+      if (budRes.ok) {
+        const bud = await budRes.json();
+        const badgeEl = document.getElementById('tel-budget-badge');
+        if (badgeEl) {
+          const todaySpent = Number(bud.spend?.today_usd || 0).toFixed(4);
+          const dailyCfg = bud.daily || {};
+          badgeEl.textContent = dailyCfg.configured
+            ? `Today: $${todaySpent} / $${Number(dailyCfg.limit_usd).toFixed(2)}`
+            : `Today: $${todaySpent}`;
+        }
+      }
     } catch (_) {}
 
     // Fetch and render Semantic Auto-Router status
@@ -3701,6 +3713,12 @@ function setupCommandPalette() {
         title: 'SENTINEL: Verify Audit Hash Chain',
         sub: 'Run cryptographic tamper-evidence audit verification',
         run: () => { switchTab('sentinel'); document.getElementById('btn-sentinel-verify-chain')?.click(); },
+      },
+      {
+        cat: 'SECURITY',
+        title: 'SENTINEL: Toggle Approval Mode (ON / OFF)',
+        sub: 'Switch interactive tool approvals between SMART (ON) and OFF',
+        run: () => document.getElementById('topbar-approval-pill')?.click(),
       },
       {
         cat: 'SECURITY',

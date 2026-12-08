@@ -6,16 +6,95 @@ import asyncio
 import json
 import os
 import subprocess
+import threading
 import time
 import uuid
+import weakref
 from typing import Any, Callable, Iterable, Optional
 
+import psutil
 import structlog
 
 from hermclaw.sentinel.models import GatewayDecision
 from hermclaw.sentinel.store import SentinelStore
 
 logger = structlog.get_logger(__name__)
+
+_PID_LOCK = threading.Lock()
+_GLOBAL_ACTIVE_PIDS: dict[int, dict[str, Any]] = {}
+_LIVE_CONTROLLERS: "weakref.WeakSet[EmergencyController]" = weakref.WeakSet()
+
+
+def track_live_pid(pid: Optional[int], label: str = "subprocess", source: str = "tool") -> None:
+    """Register an active Hermclaw subprocess PID across live EmergencyControllers."""
+    if not pid or pid <= 0 or pid == os.getpid():
+        return
+    clean_label = str(label or "subprocess")[:140]
+    with _PID_LOCK:
+        _GLOBAL_ACTIVE_PIDS[int(pid)] = {
+            "pid": int(pid),
+            "label": clean_label,
+            "source": str(source or "tool")[:32],
+            "started_at": time.time(),
+        }
+        ctrls = list(_LIVE_CONTROLLERS)
+    for ctrl in ctrls:
+        ctrl.register_pid(int(pid), clean_label)
+
+
+def untrack_live_pid(pid: Optional[int]) -> None:
+    """Unregister a finished Hermclaw subprocess PID."""
+    if not pid or pid <= 0:
+        return
+    with _PID_LOCK:
+        _GLOBAL_ACTIVE_PIDS.pop(int(pid), None)
+        ctrls = list(_LIVE_CONTROLLERS)
+    for ctrl in ctrls:
+        ctrl.unregister_pid(int(pid))
+
+
+def _kill_pid_tree(pid: int) -> bool:
+    """Terminate a subprocess and its children cleanly on Windows or POSIX."""
+    if not pid or pid <= 0 or pid == os.getpid():
+        return False
+    killed = False
+    try:
+        proc = psutil.Process(pid)
+        for child in proc.children(recursive=True):
+            try:
+                child.kill()
+            except psutil.Error:
+                pass
+        proc.terminate()
+        try:
+            proc.wait(timeout=0.5)
+        except psutil.TimeoutExpired:
+            proc.kill()
+        killed = True
+    except psutil.NoSuchProcess:
+        return False
+    except Exception:
+        pass
+
+    if os.name == "nt":
+        try:
+            res = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                timeout=5,
+            )
+            killed = killed or (res.returncode == 0)
+        except Exception:
+            pass
+    elif not killed:
+        try:
+            import signal
+
+            os.kill(pid, signal.SIGTERM)
+            killed = True
+        except Exception:
+            pass
+    return killed
 
 
 class EmergencyController:
@@ -35,17 +114,116 @@ class EmergencyController:
         self._notify = notify_callback
         self._active_tasks: set[asyncio.Task[Any]] = set()
         self._active_pids: dict[int, str] = {}
+        with _PID_LOCK:
+            _LIVE_CONTROLLERS.add(self)
 
     def register_task(self, task: asyncio.Task[Any]) -> None:
         self._active_tasks.add(task)
         task.add_done_callback(lambda t: self._active_tasks.discard(t))
 
     def register_pid(self, pid: int, label: str = "subprocess") -> None:
-        if pid and pid > 0:
-            self._active_pids[pid] = label
+        if pid and pid > 0 and pid != os.getpid():
+            self._active_pids[int(pid)] = str(label or "subprocess")[:140]
 
     def unregister_pid(self, pid: int) -> None:
-        self._active_pids.pop(pid, None)
+        self._active_pids.pop(int(pid), None)
+
+    def list_live_processes(self) -> dict[str, Any]:
+        """Return currently running Hermclaw-tracked child processes and async tasks."""
+        merged: dict[int, dict[str, Any]] = {}
+        with _PID_LOCK:
+            for pid, meta in _GLOBAL_ACTIVE_PIDS.items():
+                merged[pid] = dict(meta)
+        for pid, label in list(self._active_pids.items()):
+            merged.setdefault(pid, {"pid": pid, "label": label, "source": "tracked", "started_at": None})
+
+        live_procs: list[dict[str, Any]] = []
+        stale_pids: list[int] = []
+        for pid in sorted(merged.keys()):
+            meta = merged[pid]
+            if pid <= 0 or pid == os.getpid() or not psutil.pid_exists(pid):
+                stale_pids.append(pid)
+                continue
+            try:
+                proc = psutil.Process(pid)
+                status = proc.status()
+                if status == psutil.STATUS_ZOMBIE:
+                    stale_pids.append(pid)
+                    continue
+                mem_mb = round(proc.memory_info().rss / (1024 * 1024), 1)
+                proc_name = proc.name()
+                started = meta.get("started_at") or proc.create_time()
+            except psutil.NoSuchProcess:
+                stale_pids.append(pid)
+                continue
+            except psutil.AccessDenied:
+                status = "running"
+                mem_mb = None
+                proc_name = "restricted"
+                started = meta.get("started_at")
+            live_procs.append({
+                "pid": pid,
+                "label": meta.get("label", "subprocess"),
+                "source": meta.get("source", "tool"),
+                "name": proc_name,
+                "status": status,
+                "memory_mb": mem_mb,
+                "started_at": started,
+            })
+
+        for dead_pid in stale_pids:
+            self.unregister_pid(dead_pid)
+            with _PID_LOCK:
+                _GLOBAL_ACTIVE_PIDS.pop(dead_pid, None)
+
+        active_tasks: list[dict[str, Any]] = []
+        for t in list(self._active_tasks):
+            if t.done():
+                self._active_tasks.discard(t)
+                continue
+            active_tasks.append({
+                "name": t.get_name() if hasattr(t, "get_name") else "background_task",
+                "cancelling": bool(getattr(t, "cancelling", lambda: 0)()),
+            })
+        return {
+            "processes": live_procs,
+            "process_count": len(live_procs),
+            "active_tasks": active_tasks,
+            "task_count": len(active_tasks),
+        }
+
+    def stop_process(self, pid: int, *, authorized_by: str = "operator") -> dict[str, Any]:
+        """Stop an active Hermclaw-tracked child process by PID."""
+        if not authorized_by or authorized_by.startswith(("agent:", "llm:", "sub_", "tool:")):
+            raise PermissionError("Agents cannot invoke EmergencyController.stop_process.")
+        target_pid = int(pid)
+        if target_pid <= 0 or target_pid == os.getpid():
+            return {"ok": False, "error": f"Refused to stop invalid or host PID {target_pid}."}
+
+        with _PID_LOCK:
+            tracked = (target_pid in self._active_pids) or (target_pid in _GLOBAL_ACTIVE_PIDS)
+            meta = dict(_GLOBAL_ACTIVE_PIDS.get(target_pid) or {})
+        label = meta.get("label") or self._active_pids.get(target_pid) or "subprocess"
+        if not tracked:
+            return {"ok": False, "error": f"PID {target_pid} is not an active Hermclaw-tracked process."}
+
+        killed = _kill_pid_tree(target_pid)
+        untrack_live_pid(target_pid)
+        self.unregister_pid(target_pid)
+        self._store.append_audit_event(
+            profile="default",
+            agent_id="system",
+            principal_id=authorized_by,
+            requested_action="stop_process",
+            target_resource=f"pid:{target_pid}",
+            authorization_result="allow",
+            risk_score=25,
+            risk_level="low",
+            policy_applied="operator_process_stop",
+            execution_outcome="stopped" if killed else "already_exited",
+            details={"pid": target_pid, "label": label, "killed": killed},
+        )
+        return {"ok": True, "pid": target_pid, "label": label, "killed": killed}
 
     def get_state(self) -> dict[str, Any]:
         with self._store._lock:
@@ -125,22 +303,15 @@ class EmergencyController:
             actions.append(f"cancelled_{cancelled}_tasks")
 
         # 2. Terminate tracked subprocess PIDs (including process tree on Windows)
+        with _PID_LOCK:
+            all_pids = set(self._active_pids.keys()) | set(_GLOBAL_ACTIVE_PIDS.keys())
         killed_pids = 0
-        for pid in list(self._active_pids.keys()):
+        for pid in list(all_pids):
             try:
-                if os.name == "nt":
-                    subprocess.run(
-                        ["taskkill", "/PID", str(pid), "/T", "/F"],
-                        capture_output=True,
-                        timeout=5,
-                    )
-                else:
-                    import signal
-                    os.kill(pid, signal.SIGTERM)
-                killed_pids += 1
-            except Exception:
-                pass
+                if _kill_pid_tree(pid):
+                    killed_pids += 1
             finally:
+                untrack_live_pid(pid)
                 self._active_pids.pop(pid, None)
         if killed_pids:
             actions.append(f"killed_{killed_pids}_subprocesses")

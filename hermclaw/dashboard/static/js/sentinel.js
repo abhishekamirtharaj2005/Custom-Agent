@@ -9,11 +9,14 @@
   const sentinelState = {
     authenticated: false,
     status: null,
+    approvalMode: 'smart',
     activeSubPane: 'approvals',
     ws: null,
     wsReconnectDelayMs: 1500,
     activeModalApprovalId: null,
     authModalOpen: false,
+    auditEvents: [],
+    pendingDiffRestore: null,
   };
 
   function esc(val) {
@@ -197,7 +200,24 @@
     if (msg.type === 'tool_blocked') {
       toast(`SENTINEL blocked ${msg.tool_name || 'tool'}: ${msg.reason || 'Policy violation'}`, 'error');
     } else if (msg.type === 'emergency_state') {
-      toast('SENTINEL Emergency State updated!', 'error');
+      const m = String(msg.emergency?.mode || msg.mode || '').toLowerCase();
+      toast(
+        m === 'normal' ? '✓ SENTINEL returned to NORMAL operations.' : 'SENTINEL Emergency State updated!',
+        m === 'normal' ? 'success' : 'error',
+      );
+    } else if (msg.type === 'approval_mode_changed') {
+      renderApprovalModeUI(msg.mode);
+      toast(`Approval mode set to ${String(msg.mode || '').toUpperCase()}.`, msg.enabled ? 'success' : 'info');
+    } else if (msg.type === 'preset_applied' || msg.type === 'protected_paths_updated') {
+      if (window.state?.currentTab === 'sentinel') loadApprovalsPane();
+    } else if (msg.type === 'process_stopped' || msg.type === 'sandbox_network_updated') {
+      if (window.state?.currentTab === 'sentinel') loadAgentsAndRecoveryPane();
+    } else if (msg.type === 'budget_alert') {
+      const isCrit = msg.level === 'critical';
+      toast(`💰 ${msg.title || 'Spending Alert'}: ${msg.message || ''}`, isCrit ? 'error' : 'info');
+      if (window.state?.currentTab === 'sentinel' && sentinelState.activeSubPane === 'budget') loadBudgetPane();
+    } else if (msg.type === 'budget_updated') {
+      if (window.state?.currentTab === 'sentinel' && sentinelState.activeSubPane === 'budget') loadBudgetPane();
     }
 
     refreshSentinelStatus();
@@ -219,30 +239,67 @@
     } catch (_) {}
   }
 
+  function renderApprovalModeUI(rawMode) {
+    const mode = String(rawMode || sentinelState.approvalMode || 'smart').toLowerCase();
+    sentinelState.approvalMode = mode;
+    const isOff = mode === 'off';
+
+    const topText = document.getElementById('topbar-approval-text');
+    const topDot = document.getElementById('topbar-approval-dot');
+    if (topText && topDot) {
+      topText.textContent = `APPROVAL: ${mode.toUpperCase()}`;
+      if (isOff) {
+        topDot.className = 'pulse-indicator';
+        topDot.style.background = '#94a3b8';
+      } else if (mode === 'manual') {
+        topDot.className = 'pulse-indicator';
+        topDot.style.background = '#fcee0a';
+      } else {
+        topDot.className = 'pulse-indicator online';
+        topDot.style.background = '';
+      }
+    }
+
+    const toggleBtn = document.getElementById('btn-approval-quick-toggle');
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('mode-off', isOff);
+      toggleBtn.textContent = isOff ? '○ Approval: OFF' : `✓ Approval: ON (${mode.toUpperCase()})`;
+    }
+
+    document.querySelectorAll('#sentinel-approval-mode-controls .segment-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.approvalMode === mode);
+    });
+  }
+
   function renderStatusSummary(data) {
     const emg = data.emergency || {};
     const counts = data.counts || {};
     const mode = String(emg.mode || 'normal').toLowerCase();
+    if (data.approval_mode) {
+      renderApprovalModeUI(data.approval_mode);
+    }
 
     // Topbar pill & nav counter
     const pillText = document.getElementById('topbar-sentinel-text');
     const pillDot = document.getElementById('topbar-sentinel-dot');
     const navBadge = document.getElementById('badge-sentinel-alerts');
     const topKill = document.getElementById('btn-topbar-kill-switch');
+    const topResume = document.getElementById('btn-topbar-resume');
     const paneKill = document.getElementById('btn-sentinel-kill-toggle');
+    const paneContain = document.getElementById('btn-sentinel-contain');
 
     const alertCount = Number(counts.pending_approvals || 0) + Number(counts.open_incidents || 0);
     if (navBadge) navBadge.textContent = String(alertCount);
 
     const isKill = mode === 'kill_switch';
-    const isContain = mode === 'containment';
+    const isContain = mode === 'contained' || mode === 'containment';
 
     if (pillText && pillDot) {
       if (isKill) {
         pillText.textContent = 'SHIELD: KILL SWITCH';
         pillDot.className = 'pulse-indicator offline';
       } else if (isContain) {
-        pillText.textContent = 'SHIELD: CONTAINMENT';
+        pillText.textContent = 'SHIELD: CONTAINED';
         pillDot.className = 'pulse-indicator';
         pillDot.style.background = '#fcee0a';
       } else if (Number(counts.pending_approvals || 0) > 0) {
@@ -256,6 +313,9 @@
       }
     }
 
+    if (topResume) {
+      topResume.classList.toggle('hidden', !isContain);
+    }
     if (topKill) {
       topKill.classList.toggle('active', isKill);
       topKill.textContent = isKill ? '🔓 RESUME AGENT' : '⛔ KILL SWITCH';
@@ -264,13 +324,18 @@
       paneKill.classList.toggle('active', isKill);
       paneKill.textContent = isKill ? '🔓 Resume Operations' : '⛔ Activate Kill Switch';
     }
+    if (paneContain) {
+      paneContain.classList.toggle('hidden', isKill);
+      paneContain.classList.toggle('active', isContain);
+      paneContain.textContent = isContain ? '🔓 Exit Containment Mode' : '🛡️ Contain';
+    }
 
     const bar = document.getElementById('sentinel-emergency-bar');
     const badge = document.getElementById('sentinel-mode-badge');
     const titleEl = document.getElementById('sentinel-emg-title');
     const subEl = document.getElementById('sentinel-emg-subtitle');
     if (bar) {
-      bar.classList.remove('mode-normal', 'mode-containment', 'mode-kill_switch');
+      bar.classList.remove('mode-normal', 'mode-contained', 'mode-containment', 'mode-kill_switch');
       bar.classList.add(`mode-${mode}`);
     }
     if (badge) badge.textContent = mode.toUpperCase();
@@ -335,16 +400,22 @@
     document.getElementById('modal-sentinel-approval')?.classList.remove('hidden');
   }
 
-  async function submitApprovalDecision(approvalId, approved) {
+  async function submitApprovalDecision(approvalId, approved, scope = 'once') {
     if (!approvalId) return;
     try {
       const res = await fetch(`/api/sentinel/approvals/${encodeURIComponent(approvalId)}/decide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved, decided_by: 'dashboard-operator' }),
+        body: JSON.stringify({ approved, scope, decided_by: 'dashboard-operator' }),
       });
       if (res.ok) {
-        toast(approved ? 'Operation authorized once.' : 'Operation denied.', approved ? 'success' : 'error');
+        let msgText = 'Operation denied.';
+        if (approved) {
+          if (scope === 'task') msgText = '✓ Authorized for this entire task.';
+          else if (scope === 'always') msgText = '⭐ Rule saved — always allowed for matching target.';
+          else msgText = '✓ Operation authorized once.';
+        }
+        toast(msgText, approved ? 'success' : 'error');
         if (sentinelState.activeModalApprovalId === approvalId) {
           document.getElementById('modal-sentinel-approval')?.classList.add('hidden');
           sentinelState.activeModalApprovalId = null;
@@ -357,10 +428,101 @@
     }
   }
 
+  async function loadSafetyPresets() {
+    const grid = document.getElementById('sentinel-presets-grid');
+    const badge = document.getElementById('sentinel-active-preset-badge');
+    if (!grid) return;
+    try {
+      const res = await fetch('/api/sentinel/presets');
+      const data = await res.json();
+      const activeId = data.active_preset || 'custom';
+      if (badge) badge.textContent = String(activeId).toUpperCase();
+      grid.innerHTML = (data.presets || []).map(p => `
+        <button type="button" class="sentinel-preset-card ${p.id === activeId ? 'active' : ''}" data-preset-id="${esc(p.id)}">
+          <div class="sentinel-preset-top">
+            <span class="sentinel-preset-title">${esc(p.name)}</span>
+            <span class="badge">${esc(p.badge)}</span>
+          </div>
+          <p class="text-muted text-sm" style="margin:0;">${esc(p.summary)}</p>
+        </button>
+      `).join('');
+    } catch (_) {
+      grid.innerHTML = '<div class="text-dim text-sm">Unable to load safety profiles.</div>';
+    }
+  }
+
+  async function applySafetyPreset(presetId) {
+    const res = await fetch(`/api/sentinel/presets/${encodeURIComponent(presetId)}`, { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      toast(`🛡️ Safety profile applied: ${data.preset?.name || presetId}`, 'success');
+      if (typeof window.loadWebsearchSettings === 'function') window.loadWebsearchSettings();
+      await loadApprovalsPane();
+      await refreshSentinelStatus();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast(`Failed to apply safety profile: ${err.detail || res.status}`, 'error');
+    }
+  }
+
+  async function loadProtectedPaths() {
+    const listEl = document.getElementById('sentinel-protected-paths-list');
+    if (!listEl) return;
+    try {
+      const res = await fetch('/api/sentinel/protected-paths');
+      const data = await res.json();
+      const paths = data.paths || [];
+      if (paths.length === 0) {
+        listEl.innerHTML = '<div class="empty-state-card">No personal locked folders added yet.</div>';
+        return;
+      }
+      listEl.innerHTML = paths.map(p => `
+        <div class="workflow-item-card">
+          <div class="font-mono text-sm">🔐 ${esc(p)}</div>
+          <button type="button" class="btn btn-xs btn-danger-ghost" data-sec-action="unlock-folder" data-path="${esc(p)}">Unlock</button>
+        </div>
+      `).join('');
+    } catch (_) {
+      listEl.innerHTML = '<div class="empty-state-card">Failed to load locked folders.</div>';
+    }
+  }
+
+  async function addProtectedPath(folderPath) {
+    const clean = String(folderPath || '').trim();
+    if (!clean) return;
+    const res = await fetch('/api/sentinel/protected-paths', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ add: clean }),
+    });
+    if (res.ok) {
+      toast(`🔐 Folder locked: ${clean}`, 'success');
+      const inp = document.getElementById('sentinel-protected-path-input');
+      if (inp) inp.value = '';
+      await loadProtectedPaths();
+      await refreshSentinelStatus();
+    }
+  }
+
+  async function removeProtectedPath(folderPath) {
+    const res = await fetch('/api/sentinel/protected-paths', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ remove: folderPath }),
+    });
+    if (res.ok) {
+      toast(`Removed lock on: ${folderPath}`, 'info');
+      await loadProtectedPaths();
+      await refreshSentinelStatus();
+    }
+  }
+
   // ========================================================================
   // Sub-Pane Loaders (Real Data Only)
   // ========================================================================
   async function loadApprovalsPane() {
+    loadSafetyPresets();
+    loadProtectedPaths();
     const el = document.getElementById('sentinel-approvals-list');
     if (!el) return;
     try {
@@ -373,7 +535,9 @@
       el.innerHTML = rows.map(r => {
         const isPending = r.status === 'pending';
         const actions = isPending
-          ? `<button type="button" class="btn btn-xs btn-primary" data-sec-action="approve" data-id="${esc(r.approval_id)}">✓ Approve</button>
+          ? `<button type="button" class="btn btn-xs btn-outline" data-sec-action="approve" data-scope="once" data-id="${esc(r.approval_id)}">✓ Once</button>
+             <button type="button" class="btn btn-xs btn-outline" data-sec-action="approve" data-scope="task" data-id="${esc(r.approval_id)}">🔁 Task</button>
+             <button type="button" class="btn btn-xs btn-primary" data-sec-action="approve" data-scope="always" data-id="${esc(r.approval_id)}">⭐ Always</button>
              <button type="button" class="btn btn-xs sentinel-kill-btn" data-sec-action="deny" data-id="${esc(r.approval_id)}">✕ Deny</button>`
           : `<span class="badge">${esc(String(r.status || '').toUpperCase())} (${esc(r.decided_by || 'policy')})</span>`;
         const diffBlock = r.diff_preview
@@ -414,13 +578,16 @@
       const res = await fetch(`/api/sentinel/audit?${qs.toString()}`);
       const data = await res.json();
       const events = data.events || [];
+      sentinelState.auditEvents = events;
       if (events.length === 0) {
         tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No matching security audit events found.</td></tr>';
         return;
       }
-      tbody.innerHTML = events.map(e => {
+      tbody.innerHTML = events.map((e, idx) => {
         const decClass = e.authorization_result === 'deny' ? 'risk-critical' : (e.authorization_result === 'allow' ? 'risk-normal' : 'risk-suspicious');
-        const reasonDetail = e.details?.reason || e.details?.error || e.policy_applied || '—';
+        const reasonDetail = e.details?.human_summary || e.details?.reason || e.details?.error || e.policy_applied || '—';
+        const hasExcerpts = Array.isArray(e.details?.taint_excerpts) && e.details.taint_excerpts.length > 0;
+        const isBlocked = e.authorization_result === 'deny' || e.authorization_result === 'contained' || e.execution_outcome === 'blocked';
         return `
           <tr>
             <td class="font-mono">${formatTs(e.timestamp)}</td>
@@ -429,7 +596,11 @@
             <td><span class="sentinel-risk-pill ${decClass}">${esc(String(e.authorization_result || '').toUpperCase())}</span></td>
             <td>${riskBadge(e.risk_score, e.risk_level)}</td>
             <td>${trustBadge(e.trust_classification)}</td>
-            <td><div>${esc(e.policy_applied)}</div><div class="text-dim text-xs">${esc(String(reasonDetail).slice(0, 120))}</div></td>
+            <td>
+              <div>${esc(e.policy_applied)}</div>
+              <div class="text-dim text-xs">${esc(String(reasonDetail).slice(0, 120))}</div>
+              ${(isBlocked || hasExcerpts) ? `<button type="button" class="btn btn-xs btn-outline" style="margin-top:0.25rem;" data-sec-action="inspect-audit" data-idx="${idx}">🔍 Why?</button>` : ''}
+            </td>
           </tr>
         `;
       }).join('');
@@ -510,7 +681,8 @@
             <td>${q ? '<span class="sentinel-risk-pill risk-critical">QUARANTINED</span>' : '<span class="sentinel-risk-pill risk-normal">TRUSTED</span>'}</td>
             <td>
               <div class="saved-model-actions">
-                <button type="button" class="btn btn-xs btn-outline" data-sec-action="rollback-mem" data-rev="${Number(r.revision_id)}">⏪ Rollback</button>
+                <button type="button" class="btn btn-xs btn-outline" data-sec-action="preview-mem-diff" data-rev="${Number(r.revision_id)}">🔍 See Change</button>
+                <button type="button" class="btn btn-xs btn-outline" data-sec-action="rollback-mem" data-rev="${Number(r.revision_id)}">⏪ Undo</button>
                 <button type="button" class="btn btn-xs btn-danger-ghost" data-sec-action="quarantine-mem" data-id="${esc(r.record_id)}" data-q="${q ? 'false' : 'true'}">${q ? 'Release' : 'Quarantine'}</button>
               </div>
             </td>
@@ -522,16 +694,73 @@
     }
   }
 
+  function renderSandboxNetworkUI(netInfo) {
+    const badge = document.getElementById('sentinel-sandbox-net-badge');
+    const note = document.getElementById('sentinel-sandbox-net-note');
+    const offBtn = document.getElementById('btn-sandbox-net-off');
+    const onBtn = document.getElementById('btn-sandbox-net-on');
+    const isolated = netInfo?.isolated !== false;
+    const dockerActive = Boolean(netInfo?.docker_active);
+    const netName = String(netInfo?.network || (isolated ? 'none' : 'bridge')).toUpperCase();
+
+    if (badge) badge.textContent = isolated ? `OFF (${netName})` : `ON (${netName})`;
+    if (offBtn) offBtn.classList.toggle('active', isolated);
+    if (onBtn) onBtn.classList.toggle('active', !isolated);
+    if (note) {
+      const envNote = dockerActive
+        ? 'Docker sandbox is currently active.'
+        : `Currently using "${netInfo?.backend || 'local'}" shell backend (this setting saves for Docker mode).`;
+      note.textContent = isolated
+        ? `Commands inside the Docker box cannot connect to the internet. ${envNote}`
+        : `Commands inside the Docker box CAN connect to the internet via bridge networking. ${envNote}`;
+    }
+  }
+
   async function loadAgentsAndRecoveryPane() {
     const agentsEl = document.getElementById('sentinel-agents-list');
     const snapsEl = document.getElementById('sentinel-snapshots-list');
+    const procsEl = document.getElementById('sentinel-processes-list');
     try {
-      const [agRes, snRes] = await Promise.all([
+      const [agRes, snRes, prRes, netRes] = await Promise.all([
         fetch('/api/sentinel/agents'),
         fetch('/api/sentinel/recovery/snapshots?limit=40'),
+        fetch('/api/sentinel/processes'),
+        fetch('/api/sentinel/sandbox-network'),
       ]);
       const agents = await agRes.json();
       const snaps = await snRes.json();
+      const procData = await prRes.json().catch(() => ({ processes: [], active_tasks: [] }));
+      const netInfo = await netRes.json().catch(() => ({}));
+      renderSandboxNetworkUI(netInfo);
+
+      if (procsEl) {
+        const procs = procData.processes || [];
+        const tasks = procData.active_tasks || [];
+        if (procs.length === 0 && tasks.length === 0) {
+          procsEl.innerHTML = '<div class="empty-state-card">No agent programs currently running.</div>';
+        } else {
+          const procCards = procs.map(p => `
+            <div class="workflow-item-card">
+              <div>
+                <div><strong class="font-mono">PID ${Number(p.pid)}</strong> • <span class="badge">${esc(p.source || 'tool')}</span> <span class="badge">${esc(p.status || 'running')}</span>${p.memory_mb != null ? ` <span class="text-dim text-xs">${p.memory_mb} MB</span>` : ''}</div>
+                <div class="text-sm font-mono">${esc(p.label || p.name || 'subprocess')}</div>
+              </div>
+              <div class="workflow-item-actions">
+                <button type="button" class="btn btn-xs sentinel-kill-btn" data-sec-action="stop-process" data-pid="${Number(p.pid)}">⏹ Stop</button>
+              </div>
+            </div>
+          `).join('');
+          const taskCards = tasks.map(t => `
+            <div class="workflow-item-card">
+              <div>
+                <div><strong>Active Task</strong> • <span class="badge">${t.cancelling ? 'stopping' : 'running'}</span></div>
+                <div class="text-dim text-xs font-mono">${esc(t.name || 'background_task')}</div>
+              </div>
+            </div>
+          `).join('');
+          procsEl.innerHTML = procCards + taskCards;
+        }
+      }
 
       if (agentsEl) {
         if (!Array.isArray(agents) || agents.length === 0) {
@@ -563,13 +792,116 @@
                 <div class="text-dim text-xs font-mono">${esc(s.target_path || 'N/A')}</div>
               </div>
               <div class="workflow-item-actions">
-                ${s.status !== 'rolled_back' ? `<button type="button" class="btn btn-xs btn-outline" data-sec-action="rollback-snap" data-id="${esc(s.snapshot_id)}">⏪ Restore</button>` : ''}
+                <button type="button" class="btn btn-xs btn-outline" data-sec-action="preview-snap-diff" data-id="${esc(s.snapshot_id)}">🔍 See Change</button>
+                ${s.status !== 'rolled_back' ? `<button type="button" class="btn btn-xs btn-outline" data-sec-action="rollback-snap" data-id="${esc(s.snapshot_id)}">⏪ Undo</button>` : ''}
               </div>
             </div>
           `).join('');
         }
       }
     } catch (_) {}
+  }
+
+  async function loadBudgetPane() {
+    try {
+      const res = await fetch('/api/sentinel/budget');
+      if (!res.ok) return;
+      const b = await res.json();
+      const bannerEl = document.getElementById('sentinel-budget-banner');
+      const bannerTxt = document.getElementById('sentinel-budget-banner-text');
+      if (bannerEl) {
+        bannerEl.classList.remove('ok', 'warning', 'limit_reached', 'paused');
+        bannerEl.classList.add(String(b.state || 'ok'));
+      }
+      if (bannerTxt) bannerTxt.textContent = b.banner_message || 'Tracking AI spending automatically.';
+
+      const sp = b.spend || {};
+      const daily = b.daily || {};
+      const monthly = b.monthly || {};
+
+      const dAmt = document.getElementById('budget-daily-amount');
+      const dMeta = document.getElementById('budget-daily-meta');
+      const dBar = document.getElementById('budget-daily-bar');
+      const dLbl = document.getElementById('budget-daily-limit-label');
+      if (dAmt) dAmt.textContent = `$${Number(sp.today_usd || 0).toFixed(4)}`;
+      if (dMeta) dMeta.textContent = `${Number(sp.today_turns || 0)} turns • ${Number(sp.today_tokens || 0).toLocaleString()} tokens today`;
+      if (dBar) {
+        const pct = daily.configured ? Math.min(100, Number(daily.percent || 0)) : 0;
+        dBar.style.width = `${pct}%`;
+        dBar.className = `budget-meter-fill ${daily.exceeded ? 'exceeded' : (daily.warning ? 'warning' : 'ok')}`;
+      }
+      if (dLbl) {
+        dLbl.textContent = daily.configured
+          ? `Limit: $${Number(daily.limit_usd).toFixed(2)} (${Number(daily.percent || 0).toFixed(1)}% used • $${Number(daily.remaining_usd || 0).toFixed(4)} left)`
+          : 'No daily limit set';
+      }
+
+      const mAmt = document.getElementById('budget-monthly-amount');
+      const mMeta = document.getElementById('budget-monthly-meta');
+      const mBar = document.getElementById('budget-monthly-bar');
+      const mLbl = document.getElementById('budget-monthly-limit-label');
+      if (mAmt) mAmt.textContent = `$${Number(sp.month_usd || 0).toFixed(4)}`;
+      if (mMeta) mMeta.textContent = `${Number(sp.month_turns || 0)} turns • ${Number(sp.month_tokens || 0).toLocaleString()} tokens this month`;
+      if (mBar) {
+        const pct = monthly.configured ? Math.min(100, Number(monthly.percent || 0)) : 0;
+        mBar.style.width = `${pct}%`;
+        mBar.className = `budget-meter-fill ${monthly.exceeded ? 'exceeded' : (monthly.warning ? 'warning' : 'ok')}`;
+      }
+      if (mLbl) {
+        mLbl.textContent = monthly.configured
+          ? `Limit: $${Number(monthly.limit_usd).toFixed(2)} (${Number(monthly.percent || 0).toFixed(1)}% used • $${Number(monthly.remaining_usd || 0).toFixed(4)} left)`
+          : 'No monthly limit set';
+      }
+
+      const cfg = b.config || {};
+      const setVal = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.value = v == null ? '' : String(v);
+      };
+      setVal('budget-daily-input', cfg.daily_limit_usd);
+      setVal('budget-monthly-input', cfg.monthly_limit_usd);
+      setVal('budget-per-turn-input', cfg.per_turn_warn_usd);
+      setVal('budget-warn-pct-input', cfg.warn_at_percent ?? 80);
+      setVal('budget-spike-input', cfg.spike_multiplier ?? 3.0);
+      const pauseBox = document.getElementById('budget-pause-checkbox');
+      if (pauseBox) pauseBox.checked = cfg.pause_on_limit !== false;
+
+      const alertsEl = document.getElementById('sentinel-budget-alerts-list');
+      if (alertsEl) {
+        const alerts = b.recent_alerts || [];
+        if (alerts.length === 0) {
+          alertsEl.innerHTML = '<div class="empty-state-card">No spending alerts triggered yet.</div>';
+        } else {
+          alertsEl.innerHTML = alerts.map(a => `
+            <div class="workflow-item-card">
+              <div>
+                <div>
+                  <span class="sentinel-risk-pill ${a.level === 'critical' ? 'risk-critical' : 'risk-suspicious'}">${esc(String(a.level || 'warn').toUpperCase())}</span>
+                  <strong style="margin-left:0.35rem;">${esc(a.title || 'Spending Alert')}</strong>
+                </div>
+                <div class="text-sm" style="margin-top:0.2rem;">${esc(a.message || '')}</div>
+                <div class="text-dim text-xs font-mono">${formatTs(a.ts)}${a.model ? ` • ${esc(a.model)}` : ''}</div>
+              </div>
+            </div>
+          `).join('');
+        }
+      }
+    } catch (_) {}
+  }
+
+  async function saveBudgetSettingsPayload(payload) {
+    const res = await fetch('/api/sentinel/budget', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      toast('💰 Spending limits & alerts updated!', 'success');
+      await loadBudgetPane();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast(`Failed to save budget: ${err.detail || res.status}`, 'error');
+    }
   }
 
   async function loadIncidentsPane() {
@@ -606,6 +938,7 @@
     else if (p === 'policies') await loadPoliciesPane();
     else if (p === 'memory') await loadMemoryPane();
     else if (p === 'agents') await loadAgentsAndRecoveryPane();
+    else if (p === 'budget') await loadBudgetPane();
     else if (p === 'incidents') await loadIncidentsPane();
   }
 
@@ -617,8 +950,217 @@
   // ========================================================================
   // Action Handlers & Setup
   // ========================================================================
+  async function resumeNormalOperations(reason = 'Resumed explicitly by authorized operator') {
+    const res = await fetch('/api/sentinel/emergency/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    });
+    if (res.ok) {
+      toast('✓ Containment / Emergency mode turned OFF — normal operations resumed.', 'success');
+      await window.loadSentinelDashboard();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast(`Failed to resume: ${err.detail || res.status}`, 'error');
+    }
+  }
+
+  async function toggleContainment() {
+    const mode = String(sentinelState.status?.emergency?.mode || '').toLowerCase();
+    if (mode === 'contained' || mode === 'containment') {
+      await resumeNormalOperations('Turned off contained mode via SENTINEL HUD');
+      return;
+    }
+    const res = await fetch('/api/sentinel/emergency/contain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Operator containment via SENTINEL HUD', freeze_memory: true, lock_network: true }),
+    });
+    if (res.ok) {
+      toast('🛡️ Containment mode enabled (tools suspended, memory frozen).', 'error');
+      await window.loadSentinelDashboard();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast(`Failed to contain: ${err.detail || res.status}`, 'error');
+    }
+  }
+
+  async function setApprovalMode(targetMode) {
+    const clean = String(targetMode || '').trim().toLowerCase();
+    if (!['off', 'smart', 'manual'].includes(clean)) return;
+    const res = await fetch('/api/sentinel/approval-mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: clean }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      renderApprovalModeUI(data.mode);
+      toast(
+        data.enabled
+          ? `✓ Approval Mode turned ON (${String(data.mode).toUpperCase()}).`
+          : '○ Approval Mode turned OFF (hardline & security boundaries stay active).',
+        data.enabled ? 'success' : 'info',
+      );
+      await refreshSentinelStatus();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast(`Failed to update approval mode: ${err.detail || res.status}`, 'error');
+    }
+  }
+
+  async function toggleApprovalOnOff() {
+    const nextMode = sentinelState.approvalMode === 'off' ? 'smart' : 'off';
+    await setApprovalMode(nextMode);
+  }
+
+  function highlightExcerptHtml(excerpt, matchText) {
+    const rawEx = String(excerpt || '');
+    const rawMatch = String(matchText || '');
+    if (!rawMatch) return esc(rawEx);
+    const idx = rawEx.toLowerCase().indexOf(rawMatch.toLowerCase());
+    if (idx === -1) return esc(rawEx);
+    return `${esc(rawEx.slice(0, idx))}<mark class="sentinel-highlight-mark">${esc(rawEx.slice(idx, idx + rawMatch.length))}</mark>${esc(rawEx.slice(idx + rawMatch.length))}`;
+  }
+
+  function renderUnifiedDiffHtml(diffText) {
+    if (!diffText) return '<div class="empty-state-card">No line-by-line diff changes available.</div>';
+    const lines = String(diffText).split('\n').map(line => {
+      if (line.startsWith('+') && !line.startsWith('+++')) return `<span class="diff-add">${esc(line)}</span>`;
+      if (line.startsWith('-') && !line.startsWith('---')) return `<span class="diff-del">${esc(line)}</span>`;
+      if (line.startsWith('@@') || line.startsWith('---') || line.startsWith('+++')) return `<span class="diff-hunk">${esc(line)}</span>`;
+      return `<span class="diff-ctx">${esc(line)}</span>`;
+    });
+    return `<pre class="sentinel-diff-pre sentinel-unified-diff">${lines.join('')}</pre>`;
+  }
+
+  function openAuditInspectorModal(ev) {
+    const modal = document.getElementById('modal-sentinel-diff');
+    const titleEl = document.getElementById('modal-diff-title');
+    const subEl = document.getElementById('modal-diff-subtitle');
+    const bodyEl = document.getElementById('modal-diff-body');
+    const restoreBtn = document.getElementById('btn-modal-diff-restore');
+    if (!modal || !titleEl || !subEl || !bodyEl || !ev) return;
+
+    sentinelState.pendingDiffRestore = null;
+    if (restoreBtn) restoreBtn.classList.add('hidden');
+    titleEl.textContent = '🔍 Why Was This Flagged or Blocked?';
+    subEl.textContent = `Tool: ${ev.tool_name || 'system'} (${ev.requested_action || 'exec'}) • Target: ${ev.target_resource || 'N/A'} • Decision: ${String(ev.authorization_result || '').toUpperCase()}`;
+
+    const det = ev.details || {};
+    const summary = det.human_summary || det.reason || ev.policy_applied || 'Blocked by SENTINEL safety policy.';
+    const excerpts = Array.isArray(det.taint_excerpts) ? det.taint_excerpts : [];
+
+    let html = `
+      <div class="sentinel-why-card">
+        <div class="sentinel-why-summary"><strong>Plain-English Reason:</strong> ${esc(summary)}</div>
+        <div class="text-xs text-dim font-mono">Policy rule: ${esc(ev.policy_applied || '—')} • Trust level: ${esc(ev.trust_classification || 'UNKNOWN')} • Risk score: ${Number(ev.risk_score || 0)}</div>
+        ${det.reason && det.human_summary && det.reason !== det.human_summary ? `<div class="text-xs text-muted" style="margin-top:0.35rem;">Technical note: ${esc(det.reason)}</div>` : ''}
+      </div>
+    `;
+    if (excerpts.length > 0) {
+      html += '<div class="text-sm" style="margin:0.5rem 0 0.4rem; font-weight:600;">Flagged Hidden Instructions Found in Content:</div>';
+      html += excerpts.map(ex => `
+        <div class="sentinel-why-card">
+          <div><span class="sentinel-risk-pill risk-high">${esc(ex.flag)}</span> <strong style="margin-left:0.35rem;">${esc(ex.summary || '')}</strong></div>
+          <div class="sentinel-why-excerpt">${highlightExcerptHtml(ex.excerpt || ex.match || '', ex.match || '')}</div>
+        </div>
+      `).join('');
+    }
+    bodyEl.innerHTML = html;
+    modal.classList.remove('hidden');
+  }
+
+  async function openDiffModal(kind, idOrRev) {
+    const modal = document.getElementById('modal-sentinel-diff');
+    const titleEl = document.getElementById('modal-diff-title');
+    const subEl = document.getElementById('modal-diff-subtitle');
+    const bodyEl = document.getElementById('modal-diff-body');
+    const restoreBtn = document.getElementById('btn-modal-diff-restore');
+    if (!modal || !titleEl || !subEl || !bodyEl) return;
+
+    const url = kind === 'snapshot'
+      ? `/api/sentinel/recovery/snapshots/${encodeURIComponent(idOrRev)}/diff`
+      : `/api/sentinel/memory/revisions/${encodeURIComponent(idOrRev)}/diff`;
+    const res = await fetch(url);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      toast(`Could not load diff: ${err.detail || res.status}`, 'error');
+      return;
+    }
+    const d = await res.json();
+    titleEl.textContent = kind === 'snapshot' ? '🔍 File Change Preview' : '🔍 Memory Change Preview';
+    subEl.textContent = kind === 'snapshot'
+      ? `Target file: ${d.target_path || 'N/A'} (${d.status || 'unknown'})`
+      : `Memory store: ${d.store_name || 'N/A'} • Record: ${d.record_id || 'N/A'} • Changed by: ${d.changed_by || 'unknown'}`;
+
+    bodyEl.innerHTML = `
+      <div class="sentinel-diff-box" style="margin-bottom:0.65rem;">
+        <div class="sentinel-diff-box-title">Line-by-Line Changes${d.truncated ? ' (Truncated Preview)' : ''}</div>
+        ${renderUnifiedDiffHtml(d.unified_diff || '')}
+      </div>
+      <div class="sentinel-diff-grid">
+        <div class="sentinel-diff-box">
+          <div class="sentinel-diff-box-title">${esc(d.before_label || 'Before')}</div>
+          <pre class="sentinel-diff-pre">${esc(d.before || '(empty)')}</pre>
+        </div>
+        <div class="sentinel-diff-box">
+          <div class="sentinel-diff-box-title">${esc(d.after_label || 'After')}</div>
+          <pre class="sentinel-diff-pre">${esc(d.after || '(empty)')}</pre>
+        </div>
+      </div>
+    `;
+
+    sentinelState.pendingDiffRestore = (kind === 'snapshot' && d.status !== 'rolled_back')
+      ? { kind: 'snapshot', id: String(idOrRev) }
+      : (kind === 'memory' ? { kind: 'memory', rev: Number(idOrRev) } : null);
+    if (restoreBtn) {
+      restoreBtn.classList.toggle('hidden', !sentinelState.pendingDiffRestore);
+      restoreBtn.textContent = kind === 'snapshot' ? '⏪ Undo Change (Restore Backup)' : '⏪ Restore Previous Memory';
+    }
+    modal.classList.remove('hidden');
+  }
+
+  async function stopTrackedProcess(pid) {
+    const res = await fetch(`/api/sentinel/processes/${encodeURIComponent(pid)}/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Stopped via Cyberdeck Running Programs list' }),
+    });
+    if (res.ok) {
+      toast(`⏹ Stopped program PID ${pid}.`, 'success');
+      await loadAgentsAndRecoveryPane();
+      refreshSentinelStatus();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast(`Failed to stop PID ${pid}: ${err.detail || res.status}`, 'error');
+    }
+  }
+
+  async function setSandboxNetwork(isolated) {
+    const res = await fetch('/api/sentinel/sandbox-network', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isolated: Boolean(isolated) }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      renderSandboxNetworkUI(data);
+      toast(
+        data.isolated
+          ? '🔒 Docker sandbox internet turned OFF (safer default).'
+          : '🌐 Docker sandbox internet turned ON (bridge mode).',
+        data.isolated ? 'success' : 'info',
+      );
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast(`Failed to update Docker internet: ${err.detail || res.status}`, 'error');
+    }
+  }
+
   async function toggleKillSwitch() {
-    const isKill = String(sentinelState.status?.emergency?.mode || '').toLowerCase() === 'kill_switch';
+    const mode = String(sentinelState.status?.emergency?.mode || '').toLowerCase();
+    const isKill = mode === 'kill_switch';
     const nextActive = !isKill;
     const reason = nextActive
       ? 'Manual Emergency Kill Switch activated from Cyberdeck HUD'
@@ -631,6 +1173,9 @@
     if (res.ok) {
       toast(nextActive ? '⛔ EMERGENCY KILL SWITCH ACTIVATED' : '✓ Agent operations resumed.', nextActive ? 'error' : 'success');
       await window.loadSentinelDashboard();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast(`Failed to toggle kill switch: ${err.detail || res.status}`, 'error');
     }
   }
 
@@ -648,21 +1193,18 @@
       }
     });
 
+    document.getElementById('btn-topbar-resume')?.addEventListener('click', () => resumeNormalOperations('Turned off contained mode from topbar'));
+    document.getElementById('topbar-approval-pill')?.addEventListener('click', toggleApprovalOnOff);
+    document.getElementById('btn-approval-quick-toggle')?.addEventListener('click', toggleApprovalOnOff);
+    document.getElementById('sentinel-approval-mode-controls')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-approval-mode]');
+      if (btn) setApprovalMode(btn.dataset.approvalMode);
+    });
     document.getElementById('btn-topbar-kill-switch')?.addEventListener('click', toggleKillSwitch);
     document.getElementById('btn-sentinel-kill-toggle')?.addEventListener('click', toggleKillSwitch);
     document.getElementById('btn-sentinel-refresh')?.addEventListener('click', () => window.loadSentinelDashboard());
 
-    document.getElementById('btn-sentinel-contain')?.addEventListener('click', async () => {
-      const res = await fetch('/api/sentinel/emergency/contain', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'Operator containment via SENTINEL HUD', freeze_memory: true, lock_network: true }),
-      });
-      if (res.ok) {
-        toast('🛡️ Containment mode enabled (tools suspended, memory frozen).', 'error');
-        window.loadSentinelDashboard();
-      }
-    });
+    document.getElementById('btn-sentinel-contain')?.addEventListener('click', toggleContainment);
 
     document.getElementById('btn-sentinel-verify-chain')?.addEventListener('click', async () => {
       const res = await fetch('/api/sentinel/audit/verify');
@@ -675,8 +1217,50 @@
       refreshSentinelStatus();
     });
 
-    document.getElementById('btn-modal-ap-approve')?.addEventListener('click', () => submitApprovalDecision(sentinelState.activeModalApprovalId, true));
-    document.getElementById('btn-modal-ap-deny')?.addEventListener('click', () => submitApprovalDecision(sentinelState.activeModalApprovalId, false));
+    document.getElementById('btn-modal-ap-approve')?.addEventListener('click', () => submitApprovalDecision(sentinelState.activeModalApprovalId, true, 'once'));
+    document.getElementById('btn-modal-ap-task')?.addEventListener('click', () => submitApprovalDecision(sentinelState.activeModalApprovalId, true, 'task'));
+    document.getElementById('btn-modal-ap-always')?.addEventListener('click', () => submitApprovalDecision(sentinelState.activeModalApprovalId, true, 'always'));
+    document.getElementById('btn-modal-ap-deny')?.addEventListener('click', () => submitApprovalDecision(sentinelState.activeModalApprovalId, false, 'once'));
+
+    document.getElementById('btn-sentinel-refresh-procs')?.addEventListener('click', () => loadAgentsAndRecoveryPane());
+    document.getElementById('sentinel-sandbox-net-controls')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-sandbox-isolated]');
+      if (btn) setSandboxNetwork(btn.dataset.sandboxIsolated === 'true');
+    });
+    document.getElementById('btn-modal-diff-restore')?.addEventListener('click', async () => {
+      const target = sentinelState.pendingDiffRestore;
+      if (!target) return;
+      if (target.kind === 'snapshot') {
+        const res = await fetch(`/api/sentinel/recovery/snapshots/${encodeURIComponent(target.id)}/rollback`, { method: 'POST' });
+        if (res.ok) {
+          toast(`Snapshot ${target.id} restored!`, 'success');
+          document.getElementById('modal-sentinel-diff')?.classList.add('hidden');
+          loadAgentsAndRecoveryPane();
+        }
+      } else if (target.kind === 'memory') {
+        const res = await fetch('/api/sentinel/memory/rollback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ revision_id: target.rev }),
+        });
+        if (res.ok) {
+          toast(`Rolled back memory revision #${target.rev}.`, 'success');
+          document.getElementById('modal-sentinel-diff')?.classList.add('hidden');
+          loadMemoryPane();
+        }
+      }
+    });
+
+    document.getElementById('sentinel-presets-grid')?.addEventListener('click', (e) => {
+      const card = e.target.closest('[data-preset-id]');
+      if (card) applySafetyPreset(card.dataset.presetId);
+    });
+
+    document.getElementById('form-sentinel-protected-path')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = document.getElementById('sentinel-protected-path-input')?.value || '';
+      addProtectedPath(val);
+    });
 
     document.getElementById('sentinel-subnav')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-sec-pane]');
@@ -693,6 +1277,37 @@
 
     document.getElementById('sentinel-audit-decision-filter')?.addEventListener('change', loadAuditPane);
     document.getElementById('sentinel-audit-risk-filter')?.addEventListener('change', loadAuditPane);
+
+    document.getElementById('budget-quick-presets')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-budget-preset]');
+      if (!btn) return;
+      const p = btn.dataset.budgetPreset;
+      if (p === '1d') saveBudgetSettingsPayload({ daily_limit_usd: 1.0, pause_on_limit: true });
+      else if (p === '5d') saveBudgetSettingsPayload({ daily_limit_usd: 5.0, pause_on_limit: true });
+      else if (p === '20m') saveBudgetSettingsPayload({ monthly_limit_usd: 20.0, pause_on_limit: true });
+      else if (p === 'none') saveBudgetSettingsPayload({ daily_limit_usd: null, monthly_limit_usd: null, per_turn_warn_usd: null });
+    });
+
+    document.getElementById('form-sentinel-budget')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const numOrNull = (id) => {
+        const raw = document.getElementById(id)?.value?.trim() || '';
+        if (!raw) return null;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      };
+      const warnPct = Number(document.getElementById('budget-warn-pct-input')?.value || 80);
+      const spikeMult = Number(document.getElementById('budget-spike-input')?.value || 3.0);
+      const pause = Boolean(document.getElementById('budget-pause-checkbox')?.checked);
+      saveBudgetSettingsPayload({
+        daily_limit_usd: numOrNull('budget-daily-input'),
+        monthly_limit_usd: numOrNull('budget-monthly-input'),
+        per_turn_warn_usd: numOrNull('budget-per-turn-input'),
+        warn_at_percent: warnPct,
+        pause_on_limit: pause,
+        spike_multiplier: spikeMult,
+      });
+    });
 
     document.getElementById('form-sentinel-add-rule')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -717,9 +1332,20 @@
       if (!el) return;
       const act = el.dataset.secAction;
       const id = el.dataset.id || '';
-      if (act === 'approve') await submitApprovalDecision(id, true);
-      else if (act === 'deny') await submitApprovalDecision(id, false);
-      else if (act === 'revoke-lock') {
+      if (act === 'approve') await submitApprovalDecision(id, true, el.dataset.scope || 'once');
+      else if (act === 'deny') await submitApprovalDecision(id, false, 'once');
+      else if (act === 'unlock-folder') await removeProtectedPath(el.dataset.path || '');
+      else if (act === 'inspect-audit') {
+        const idx = Number(el.dataset.idx);
+        const ev = sentinelState.auditEvents[idx];
+        if (ev) openAuditInspectorModal(ev);
+      } else if (act === 'preview-mem-diff') {
+        await openDiffModal('memory', Number(el.dataset.rev));
+      } else if (act === 'preview-snap-diff') {
+        await openDiffModal('snapshot', id);
+      } else if (act === 'stop-process') {
+        await stopTrackedProcess(Number(el.dataset.pid));
+      } else if (act === 'revoke-lock') {
         const res = await fetch(`/api/sentinel/intent-locks/${encodeURIComponent(id)}/revoke`, { method: 'POST' });
         if (res.ok) { toast('Intent lock revoked.', 'success'); loadPoliciesPane(); refreshSentinelStatus(); }
       } else if (act === 'delete-rule') {

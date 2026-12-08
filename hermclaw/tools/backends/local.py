@@ -13,6 +13,7 @@ import asyncio
 import os
 from typing import Optional
 
+from hermclaw.sentinel.emergency import track_live_pid, untrack_live_pid
 from hermclaw.tools.base import ToolResult
 
 DEFAULT_TIMEOUT_S = 30
@@ -50,12 +51,16 @@ async def run_local_command(
                 cwd=cwd,
                 env=env if env is not None else {},
             )
+        track_live_pid(proc.pid, f"shell: {command}", source="local")
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            return ToolResult(ok=False, output="", error=f"Command timed out after {timeout_s}s")
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                return ToolResult(ok=False, output="", error=f"Command timed out after {timeout_s}s")
+        finally:
+            untrack_live_pid(proc.pid)
 
         output = stdout.decode(errors="replace")
         err = stderr.decode(errors="replace")

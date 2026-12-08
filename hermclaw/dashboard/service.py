@@ -1052,6 +1052,567 @@ class DashboardService:
 
         return self.get_websearch_settings()
 
+    def get_approval_mode(self) -> dict[str, Any]:
+        """Return active and persisted tool approval mode (`manual`, `smart`, or `off`)."""
+        res = load_config(self.config_path)
+        cfg_mode = res.config.tools.approvals.mode if res.config else "smart"
+        rt = getattr(self, "_runtime", None)
+        live_mode = None
+        if rt is not None and getattr(rt, "tool_dispatcher", None) is not None:
+            gate = getattr(rt.tool_dispatcher, "_approval_gate", None)
+            if gate is not None and getattr(gate, "config", None) is not None:
+                live_mode = gate.config.mode
+        active_mode = live_mode or cfg_mode
+        return {
+            "mode": active_mode,
+            "enabled": active_mode != "off",
+        }
+
+    def set_approval_mode(self, mode: str) -> dict[str, Any]:
+        """Validate, persist `tools.approvals.mode` to hermclaw.yaml, and hot-update runtime."""
+        import io
+        from hermclaw.config import _yaml
+
+        clean_mode = str(mode or "").strip().lower()
+        if clean_mode not in ("manual", "smart", "off"):
+            raise ValueError(f"Invalid approval mode '{mode}'. Choose one of: manual, smart, off.")
+
+        res = load_config(self.config_path)
+        if not res.valid or res.config is None:
+            raise ValueError(f"Current configuration is invalid: {'; '.join(res.errors)}")
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen_pre = get_or_create_sentinel(self, self._sentinel_hub)
+            if sen_pre.reversible_engine is not None and self.config_path.exists():
+                sen_pre.reversible_engine.record_config_or_file_snapshot(self.config_path, action_type="config_save")
+        except Exception:
+            pass
+
+        raw = _yaml.load(self.config_path.read_text(encoding="utf-8"))
+        if raw is None:
+            raw = {}
+        tools_section = raw.get("tools")
+        if tools_section is None:
+            tools_section = {}
+            raw["tools"] = tools_section
+        approvals_section = tools_section.get("approvals")
+        if not isinstance(approvals_section, dict):
+            approvals_section = {}
+            tools_section["approvals"] = approvals_section
+        approvals_section["mode"] = clean_mode
+
+        buf = io.StringIO()
+        _yaml.dump(raw, buf)
+        yaml_text = buf.getvalue()
+        HermclawConfig.model_validate(dict(raw))
+        save_config_text(yaml_text, self.config_path)
+
+        rt = getattr(self, "_runtime", None)
+        if rt is not None:
+            if getattr(rt, "tool_dispatcher", None) is not None:
+                gate = getattr(rt.tool_dispatcher, "_approval_gate", None)
+                if gate is not None and getattr(gate, "config", None) is not None:
+                    gate.config.mode = clean_mode
+            if getattr(rt, "sentinel", None) is not None:
+                rt.sentinel.approval_gate_mode = clean_mode
+                rt.sentinel.bump_policy_epoch()
+
+        fb = getattr(self, "_sentinel_fallback", None)
+        if fb is not None:
+            fb.approval_gate_mode = clean_mode
+            fb.bump_policy_epoch()
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            sen.store.append_audit_event(
+                profile=self.profile,
+                agent_id="system",
+                principal_id="dashboard-operator",
+                requested_action="set_approval_mode",
+                target_resource="tools.approvals.mode",
+                authorization_result="allow",
+                risk_score=15,
+                risk_level="low",
+                policy_applied="operator_config",
+                execution_outcome="success",
+                details={"mode": clean_mode, "enabled": clean_mode != "off"},
+            )
+        except Exception:
+            pass
+
+        return {"mode": clean_mode, "enabled": clean_mode != "off"}
+
+    def _mutate_and_save_config(self, mutator) -> HermclawConfig:
+        """Snapshot config, apply YAML mutator preserving comments/blocks, validate, and save."""
+        import io
+        from ruamel.yaml.comments import CommentedMap
+        from hermclaw.config import _yaml
+
+        res = load_config(self.config_path)
+        if not res.valid or res.config is None:
+            raise ValueError(f"Current configuration is invalid: {'; '.join(res.errors)}")
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen_pre = get_or_create_sentinel(self, self._sentinel_hub)
+            if sen_pre.reversible_engine is not None and self.config_path.exists():
+                sen_pre.reversible_engine.record_config_or_file_snapshot(self.config_path, action_type="config_save")
+        except Exception:
+            pass
+
+        raw = _yaml.load(self.config_path.read_text(encoding="utf-8"))
+        if raw is None:
+            raw = CommentedMap()
+        mutator(raw)
+
+        buf = io.StringIO()
+        _yaml.dump(raw, buf)
+        yaml_text = buf.getvalue()
+        reparsed = dict(_yaml.load(yaml_text) or {})
+        validated = HermclawConfig.model_validate(reparsed)
+        save_config_text(yaml_text, self.config_path)
+        return validated
+
+    def get_protected_paths(self) -> list[str]:
+        """Return personal locked folders/paths configured in sentinel.protected_paths."""
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "sentinel", None) is not None:
+            return list(rt.sentinel.permissions.protected_paths)
+        res = load_config(self.config_path)
+        if res.config is not None:
+            return list(res.config.sentinel.protected_paths)
+        return []
+
+    def set_protected_paths(self, paths: list[str]) -> list[str]:
+        """Persist custom personal locked folders/paths and hot-update active SENTINEL engines."""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw_p in paths:
+            p_str = str(raw_p or "").strip()
+            if not p_str:
+                continue
+            key = p_str.lower()
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(p_str)
+
+        def _mutate(raw: Any) -> None:
+            from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+            sen_sec = raw.get("sentinel")
+            if not isinstance(sen_sec, dict):
+                sen_sec = CommentedMap()
+                raw["sentinel"] = sen_sec
+            if hasattr(sen_sec, "ca") and hasattr(sen_sec.ca, "items"):
+                sen_sec.ca.items.pop("protected_paths", None)
+            seq = CommentedSeq(cleaned)
+            sen_sec["protected_paths"] = seq
+
+        self._mutate_and_save_config(_mutate)
+
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "sentinel", None) is not None:
+            rt.sentinel.permissions.protected_paths = list(cleaned)
+            rt.sentinel.bump_policy_epoch()
+        fb = getattr(self, "_sentinel_fallback", None)
+        if fb is not None:
+            fb.permissions.protected_paths = list(cleaned)
+            fb.bump_policy_epoch()
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            sen.store.append_audit_event(
+                profile=self.profile,
+                agent_id="system",
+                principal_id="dashboard-operator",
+                requested_action="set_protected_paths",
+                target_resource="sentinel.protected_paths",
+                authorization_result="allow",
+                risk_score=15,
+                risk_level="low",
+                policy_applied="operator_config",
+                execution_outcome="success",
+                details={"protected_paths": cleaned},
+            )
+        except Exception:
+            pass
+        return cleaned
+
+    def get_sandbox_network(self) -> dict[str, Any]:
+        """Return Docker sandbox container network mode ('none' = internet off, 'bridge' = internet on)."""
+        res = load_config(self.config_path)
+        cfg_net = "none"
+        backend = "local"
+        if res.config is not None:
+            cfg_net = (res.config.tools.docker_network or "none").strip().lower()
+            backend = (res.config.tools.backend or "local").strip().lower()
+
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "tool_dispatcher", None) is not None:
+            shell_tool = getattr(rt.tool_dispatcher, "_tools", {}).get("shell")
+            if shell_tool is not None and getattr(shell_tool, "docker_network", None) is not None:
+                cfg_net = str(shell_tool.docker_network).strip().lower() or "none"
+
+        return {
+            "network": cfg_net,
+            "isolated": (cfg_net == "none"),
+            "backend": backend,
+            "docker_active": (backend == "docker"),
+        }
+
+    def set_sandbox_network(
+        self,
+        *,
+        isolated: Optional[bool] = None,
+        network: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Persist tools.docker_network ('none' or 'bridge') and hot-update live ShellTool."""
+        if network is not None:
+            target_net = str(network).strip().lower()
+        elif isolated is not None:
+            target_net = "none" if isolated else "bridge"
+        else:
+            raise ValueError("Provide either 'isolated' (bool) or 'network' ('none'|'bridge').")
+
+        if target_net not in ("none", "bridge"):
+            raise ValueError(f"Unsupported docker network '{target_net}'. Choose 'none' (internet OFF) or 'bridge' (internet ON).")
+
+        def _mutate(raw: Any) -> None:
+            from ruamel.yaml.comments import CommentedMap
+
+            tools_sec = raw.get("tools")
+            if not isinstance(tools_sec, dict):
+                tools_sec = CommentedMap()
+                raw["tools"] = tools_sec
+            if hasattr(tools_sec, "ca") and hasattr(tools_sec.ca, "items"):
+                tools_sec.ca.items.pop("docker_network", None)
+            tools_sec["docker_network"] = target_net
+
+        validated = self._mutate_and_save_config(_mutate)
+
+        rt = getattr(self, "_runtime", None)
+        if rt is not None:
+            if getattr(rt, "config", None) is not None and getattr(rt.config, "tools", None) is not None:
+                rt.config.tools.docker_network = target_net
+            if getattr(rt, "tool_dispatcher", None) is not None:
+                shell_tool = getattr(rt.tool_dispatcher, "_tools", {}).get("shell")
+                if shell_tool is not None and hasattr(shell_tool, "docker_network"):
+                    shell_tool.docker_network = target_net
+            if getattr(rt, "sentinel", None) is not None:
+                rt.sentinel.bump_policy_epoch()
+
+        fb = getattr(self, "_sentinel_fallback", None)
+        if fb is not None:
+            fb.bump_policy_epoch()
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            sen.store.append_audit_event(
+                profile=self.profile,
+                agent_id="system",
+                principal_id="dashboard-operator",
+                requested_action="set_sandbox_network",
+                target_resource="tools.docker_network",
+                authorization_result="allow",
+                risk_score=15,
+                risk_level="low",
+                policy_applied="operator_config",
+                execution_outcome="success",
+                details={"docker_network": target_net, "isolated": target_net == "none"},
+            )
+        except Exception:
+            pass
+
+        return {
+            "network": target_net,
+            "isolated": (target_net == "none"),
+            "backend": (validated.tools.backend or "local").strip().lower(),
+            "docker_active": (validated.tools.backend or "local").strip().lower() == "docker",
+        }
+
+    async def _get_spend_snapshot(self) -> dict[str, Any]:
+        """Read today's & monthly spend from state.db without leaking unclosed connections."""
+        from hermclaw.brain.memory.store import MemoryStore
+
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "memory_store", None) is not None:
+            return await rt.memory_store.a_get_spend_snapshot()
+
+        paths = self.pm.ensure_profile(self.profile)
+        store = MemoryStore(paths.state_db)
+        try:
+            return await store.a_get_spend_snapshot()
+        finally:
+            store.close()
+
+    async def get_budget_status(self) -> dict[str, Any]:
+        """Return live AI spending totals, budget limits, and recent alert history."""
+        from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+        spend = await self._get_spend_snapshot()
+        sen = get_or_create_sentinel(self, self._sentinel_hub)
+        status = sen.budget_guard.evaluate_status(spend)
+        status["recent_alerts"] = sen.budget_guard.get_recent_alerts(limit=20)
+        return status
+
+    def update_budget_settings(
+        self,
+        updates: dict[str, Any],
+        *,
+        fields_set: Optional[set[str]] = None,
+    ) -> dict[str, Any]:
+        """Validate, persist `sentinel.budget`, and hot-update active BudgetGuard instances."""
+        from hermclaw.config import SentinelBudgetConfig
+
+        res = load_config(self.config_path)
+        current_cfg = res.config.sentinel.budget if res.config is not None else SentinelBudgetConfig()
+        merged = current_cfg.model_dump()
+        provided = fields_set if fields_set is not None else set(updates.keys())
+
+        for key in (
+            "daily_limit_usd",
+            "monthly_limit_usd",
+            "per_turn_warn_usd",
+            "warn_at_percent",
+            "pause_on_limit",
+            "spike_multiplier",
+        ):
+            if key in provided:
+                merged[key] = updates.get(key)
+
+        try:
+            validated_budget = SentinelBudgetConfig.model_validate(merged)
+        except Exception as exc:
+            raise ValueError(f"Invalid budget settings: {exc}") from exc
+
+        clean_dict = validated_budget.model_dump()
+
+        def _mutate(raw: Any) -> None:
+            from ruamel.yaml.comments import CommentedMap
+
+            sen_sec = raw.get("sentinel")
+            if not isinstance(sen_sec, dict):
+                sen_sec = CommentedMap()
+                raw["sentinel"] = sen_sec
+            if hasattr(sen_sec, "ca") and hasattr(sen_sec.ca, "items"):
+                sen_sec.ca.items.pop("budget", None)
+            budget_sec = sen_sec.get("budget")
+            if not isinstance(budget_sec, dict):
+                budget_sec = CommentedMap()
+                sen_sec["budget"] = budget_sec
+            for bk, bv in clean_dict.items():
+                if hasattr(budget_sec, "ca") and hasattr(budget_sec.ca, "items"):
+                    budget_sec.ca.items.pop(bk, None)
+                budget_sec[bk] = bv
+
+        self._mutate_and_save_config(_mutate)
+
+        def _sync_guard(guard: Any) -> None:
+            if guard is None:
+                return
+            clear = {
+                k for k in ("daily_limit_usd", "monthly_limit_usd", "per_turn_warn_usd")
+                if clean_dict.get(k) is None
+            }
+            guard.update_settings(
+                daily_limit_usd=clean_dict["daily_limit_usd"],
+                monthly_limit_usd=clean_dict["monthly_limit_usd"],
+                per_turn_warn_usd=clean_dict["per_turn_warn_usd"],
+                warn_at_percent=clean_dict["warn_at_percent"],
+                pause_on_limit=clean_dict["pause_on_limit"],
+                spike_multiplier=clean_dict["spike_multiplier"],
+                clear_fields=clear,
+            )
+
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "sentinel", None) is not None:
+            _sync_guard(getattr(rt.sentinel, "budget_guard", None))
+            rt.sentinel.bump_policy_epoch()
+        fb = getattr(self, "_sentinel_fallback", None)
+        if fb is not None:
+            _sync_guard(getattr(fb, "budget_guard", None))
+            fb.bump_policy_epoch()
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            sen.store.append_audit_event(
+                profile=self.profile,
+                agent_id="system",
+                principal_id="dashboard-operator",
+                requested_action="update_budget_settings",
+                target_resource="sentinel.budget",
+                authorization_result="allow",
+                risk_score=15,
+                risk_level="low",
+                policy_applied="operator_config",
+                execution_outcome="success",
+                details=clean_dict,
+            )
+        except Exception:
+            pass
+        return clean_dict
+
+    @staticmethod
+    def _safety_preset_definitions() -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "strict",
+                "name": "Strict Shield",
+                "badge": "STRICT",
+                "summary": "Asks before modifying files or running commands, and only visits trusted websites.",
+                "approvals_mode": "manual",
+                "websearch_mode": "safe",
+                "thresholds": {"low_risk": 15, "suspicious": 30, "high_risk": 50, "critical": 70},
+            },
+            {
+                "id": "coding",
+                "name": "Coding Mode",
+                "badge": "RECOMMENDED",
+                "summary": "Works smoothly inside your workspace while blocking secrets, personal folders, and risky surprises.",
+                "approvals_mode": "smart",
+                "websearch_mode": "on",
+                "thresholds": {"low_risk": 20, "suspicious": 40, "high_risk": 60, "critical": 80},
+            },
+            {
+                "id": "safe_research",
+                "name": "Safe Research",
+                "badge": "SAFE WEB",
+                "summary": "Searches trusted documentation sites only and watches closely for webpage prompt-injection tricks.",
+                "approvals_mode": "smart",
+                "websearch_mode": "safe",
+                "thresholds": {"low_risk": 20, "suspicious": 40, "high_risk": 60, "critical": 75},
+            },
+            {
+                "id": "relaxed",
+                "name": "Fast / Minimal Prompts",
+                "badge": "FAST",
+                "summary": "Skips normal pop-up confirmations for speed while keeping core blocks against secrets and attacks.",
+                "approvals_mode": "off",
+                "websearch_mode": "on",
+                "thresholds": {"low_risk": 25, "suspicious": 50, "high_risk": 65, "critical": 85},
+            },
+        ]
+
+    def get_safety_presets(self) -> dict[str, Any]:
+        """Return safety presets plus which preset matches the active config (or 'custom')."""
+        res = load_config(self.config_path)
+        presets = self._safety_preset_definitions()
+        active_id = "custom"
+        if res.config is not None:
+            ap_mode = self.get_approval_mode()["mode"]
+            ws_mode = res.config.tools.websearch.mode
+            th = res.config.sentinel.thresholds
+            for p in presets:
+                pth = p["thresholds"]
+                if (
+                    p["approvals_mode"] == ap_mode
+                    and p["websearch_mode"] == ws_mode
+                    and th.low_risk == pth["low_risk"]
+                    and th.suspicious == pth["suspicious"]
+                    and th.high_risk == pth["high_risk"]
+                    and th.critical == pth["critical"]
+                ):
+                    active_id = p["id"]
+                    break
+        return {"active_preset": active_id, "presets": presets}
+
+    def apply_safety_preset(self, preset_id: str) -> dict[str, Any]:
+        """Apply a 1-click safety profile across config and live runtime engines."""
+        from hermclaw.sentinel.behavior import BehaviorThresholds
+
+        presets = {p["id"]: p for p in self._safety_preset_definitions()}
+        clean_id = str(preset_id or "").strip().lower()
+        preset = presets.get(clean_id)
+        if preset is None:
+            raise ValueError(f"Unknown safety preset '{preset_id}'. Choose one of: {', '.join(presets.keys())}.")
+
+        def _mutate(raw: Any) -> None:
+            from ruamel.yaml.comments import CommentedMap
+
+            tools_sec = raw.get("tools")
+            if not isinstance(tools_sec, dict):
+                tools_sec = CommentedMap()
+                raw["tools"] = tools_sec
+            ap_sec = tools_sec.get("approvals")
+            if not isinstance(ap_sec, dict):
+                ap_sec = CommentedMap()
+                tools_sec["approvals"] = ap_sec
+            ap_sec["mode"] = preset["approvals_mode"]
+
+            ws_sec = tools_sec.get("websearch")
+            if not isinstance(ws_sec, dict):
+                ws_sec = CommentedMap()
+                tools_sec["websearch"] = ws_sec
+            ws_sec["mode"] = preset["websearch_mode"]
+
+            sen_sec = raw.get("sentinel")
+            if not isinstance(sen_sec, dict):
+                sen_sec = CommentedMap()
+                raw["sentinel"] = sen_sec
+            th_sec = sen_sec.get("thresholds")
+            if not isinstance(th_sec, dict):
+                th_sec = CommentedMap()
+                sen_sec["thresholds"] = th_sec
+            for tk, tv in preset["thresholds"].items():
+                th_sec[tk] = tv
+
+        validated = self._mutate_and_save_config(_mutate)
+
+        th = BehaviorThresholds(**preset["thresholds"])
+        rt = getattr(self, "_runtime", None)
+        if rt is not None:
+            if getattr(rt, "tool_dispatcher", None) is not None:
+                gate = getattr(rt.tool_dispatcher, "_approval_gate", None)
+                if gate is not None and getattr(gate, "config", None) is not None:
+                    gate.config.mode = preset["approvals_mode"]
+            if getattr(rt, "web_policy", None) is not None:
+                rt.web_policy.update(mode=preset["websearch_mode"], network_enabled=validated.tools.network_enabled)
+            if getattr(rt, "sentinel", None) is not None:
+                rt.sentinel.approval_gate_mode = preset["approvals_mode"]
+                if rt.sentinel.behavior_detector is not None:
+                    rt.sentinel.behavior_detector.thresholds = th
+                rt.sentinel.bump_policy_epoch()
+
+        fb = getattr(self, "_sentinel_fallback", None)
+        if fb is not None:
+            fb.approval_gate_mode = preset["approvals_mode"]
+            if fb.behavior_detector is not None:
+                fb.behavior_detector.thresholds = th
+            fb.bump_policy_epoch()
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            sen.store.append_audit_event(
+                profile=self.profile,
+                agent_id="system",
+                principal_id="dashboard-operator",
+                requested_action="apply_safety_preset",
+                target_resource=clean_id,
+                authorization_result="allow",
+                risk_score=15,
+                risk_level="low",
+                policy_applied="operator_preset",
+                execution_outcome="success",
+                details=preset,
+            )
+        except Exception:
+            pass
+
+        return {"active_preset": clean_id, "preset": preset}
+
     def test_websearch_url(
         self,
         url_or_domain: str,

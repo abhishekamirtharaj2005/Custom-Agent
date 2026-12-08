@@ -149,6 +149,7 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 | `sentinel.memory_protection_enabled` | bool | `true` | SENTINEL Memory Firewall |
 | `sentinel.reversible_snapshots_enabled` | bool | `true` | SENTINEL Reversible Action Engine |
 | `sentinel.strict_subagent_isolation` | bool | `true` | SENTINEL Multi-Agent Zero-Trust |
+| `sentinel.protected_paths` | list of path strings | `[]` | Custom personal folders/paths blocked from all agent access |
 | `sentinel.thresholds.low_risk` | int | `20` | SENTINEL behavioral low-risk score cutoff |
 | `sentinel.thresholds.suspicious` | int | `40` | SENTINEL behavioral suspicious score cutoff |
 | `sentinel.thresholds.high_risk` | int | `60` | SENTINEL behavioral high-risk score cutoff |
@@ -156,6 +157,12 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 | `sentinel.opa.enabled` | bool | `false` | Optional Open Policy Agent evaluator toggle |
 | `sentinel.opa.url` | string \| null | `null` | Optional OPA server base URL |
 | `sentinel.opa.fail_closed` | bool | `true` | Fail closed if OPA endpoint is unreachable |
+| `sentinel.budget.daily_limit_usd` | float \| null | `null` | Maximum daily cloud AI spending limit in USD (blank/null = no daily limit) |
+| `sentinel.budget.monthly_limit_usd` | float \| null | `null` | Maximum monthly cloud AI spending limit in USD (blank/null = no monthly limit) |
+| `sentinel.budget.per_turn_warn_usd` | float \| null | `null` | Optional single-turn cost alert threshold in USD |
+| `sentinel.budget.warn_at_percent` | int | `80` | Percentage (`1–99`) of daily/monthly budget at which an early warning alert fires |
+| `sentinel.budget.pause_on_limit` | bool | `true` | Pause paid cloud model turns once daily or monthly limit is reached (free local models stay active) |
+| `sentinel.budget.spike_multiplier` | float | `3.0` | Alert when a paid turn costs `>= N` times the recent paid-turn average |
 
 ## profiles
 

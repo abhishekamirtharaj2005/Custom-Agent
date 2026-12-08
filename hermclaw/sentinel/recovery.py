@@ -14,7 +14,7 @@ import structlog
 
 from hermclaw.config import hermclaw_home
 from hermclaw.sentinel.models import GatewayDecision, compute_integrity_hash, get_current_context
-from hermclaw.sentinel.store import SentinelStore
+from hermclaw.sentinel.store import SentinelStore, sanitize_for_log
 
 logger = structlog.get_logger(__name__)
 
@@ -184,6 +184,62 @@ class ReversibleActionEngine:
                 (max(1, min(int(limit), 500)),),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    @staticmethod
+    def _read_preview_text(path: Optional[Path], max_chars: int = 4000) -> tuple[str, bool, bool]:
+        if path is None or not path.exists() or not path.is_file():
+            return "", False, False
+        raw = path.read_bytes()
+        if b"\x00" in raw[:4096]:
+            return f"[Binary file ({len(raw)} bytes)]", True, False
+        text = raw.decode("utf-8", errors="replace")
+        truncated = len(text) > max_chars
+        return str(sanitize_for_log(text[:max_chars])), False, truncated
+
+    def get_snapshot_diff(self, snapshot_id: str, *, max_chars: int = 4000) -> dict[str, Any]:
+        """Return before/after text and unified diff for a recovery snapshot before restoring."""
+        with self._store._lock:
+            row = self._store._db.execute(
+                "SELECT * FROM recovery_snapshots WHERE snapshot_id = ?",
+                (snapshot_id,),
+            ).fetchone()
+        if row is None:
+            return {"ok": False, "error": f"Snapshot '{snapshot_id}' not found."}
+
+        target = Path(row["target_path"])
+        backup = Path(row["backup_path"]) if row["backup_path"] else None
+        before_text, before_bin, before_trunc = self._read_preview_text(backup, max_chars=max_chars)
+        after_text, after_bin, after_trunc = self._read_preview_text(target, max_chars=max_chars)
+
+        if before_bin or after_bin:
+            diff_text = "Binary file change cannot be shown line-by-line."
+        else:
+            diff_lines = list(
+                difflib.unified_diff(
+                    before_text.splitlines(),
+                    after_text.splitlines(),
+                    fromfile=f"backup/{target.name}",
+                    tofile=f"current/{target.name}",
+                    lineterm="",
+                )
+            )
+            diff_text = "\n".join(diff_lines)
+            if not diff_text and row["preview_diff"]:
+                diff_text = str(sanitize_for_log(str(row["preview_diff"])))
+        return {
+            "ok": True,
+            "kind": "snapshot",
+            "snapshot_id": snapshot_id,
+            "tool_name": row["tool_name"],
+            "status": row["status"],
+            "target_path": str(target),
+            "before_label": "Saved Backup (Before Change)" if backup else "(File did not exist before)",
+            "after_label": "Current File on Disk" if target.exists() else "(File currently missing / deleted)",
+            "before": before_text,
+            "after": after_text,
+            "unified_diff": diff_text[:max_chars],
+            "truncated": before_trunc or after_trunc or len(diff_text) > max_chars,
+        }
 
     def rollback_snapshot(self, snapshot_id: str, *, triggered_by: str = "operator") -> dict[str, Any]:
         """Restore *snapshot_id* to its exact pre-execution state and verify SHA-256 hash."""

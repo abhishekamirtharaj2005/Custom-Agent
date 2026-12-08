@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets as py_secrets
 import sqlite3
 import threading
@@ -237,12 +238,18 @@ def _collect_secret_literals() -> list[str]:
     return secrets_list
 
 
+_INLINE_SECRET_RE = re.compile(
+    r"\b(?:sk-(?:ant|proj|svcacct)?-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b"
+)
+
+
 def sanitize_for_log(payload: Any) -> Any:
     """Recursively redact sensitive dict keys AND scrub known secret literals."""
     redacted = redact(payload)
     secret_vals = _collect_secret_literals()
     if isinstance(redacted, str):
-        return scrub_string(redacted, secret_vals)
+        scrubbed = scrub_string(redacted, secret_vals)
+        return _INLINE_SECRET_RE.sub("***REDACTED***", scrubbed)
     if isinstance(redacted, dict):
         return {k: sanitize_for_log(v) for k, v in redacted.items()}
     if isinstance(redacted, list):

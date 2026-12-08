@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 import structlog
 
+from hermclaw.sentinel.emergency import track_live_pid, untrack_live_pid
 from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 
 logger = structlog.get_logger(__name__)
@@ -109,9 +110,13 @@ class CodeSandboxTool(ToolABC):
                 cwd=workdir,
                 env=env,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=self._timeout
-            )
+            track_live_pid(proc.pid, f"code_exec: {' '.join(cmd[:2])}", source="code_exec")
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    proc.communicate(), timeout=self._timeout
+                )
+            finally:
+                untrack_live_pid(proc.pid)
 
             stdout_str = stdout.decode("utf-8", errors="replace").strip()
             stderr_str = stderr.decode("utf-8", errors="replace").strip()
@@ -191,7 +196,9 @@ class ProcessManagerTool(ToolABC):
                 dead.append(name)
 
         for d in dead:
-            del self._processes[d]
+            proc_obj = self._processes.pop(d, None)
+            if proc_obj is not None:
+                untrack_live_pid(proc_obj.pid)
 
         if not alive:
             return ToolResult(ok=True, output="No background processes running.")
@@ -215,6 +222,7 @@ class ProcessManagerTool(ToolABC):
             )
 
             self._processes[name] = proc
+            track_live_pid(proc.pid, f"bg:{name}: {command}", source="background")
             return ToolResult(ok=True, output=f"Started '{name}' (PID: {proc.pid})")
         except Exception as exc:
             return ToolResult(ok=False, output="", error=f"Failed to start: {exc}")
@@ -225,6 +233,7 @@ class ProcessManagerTool(ToolABC):
             return ToolResult(ok=False, output="", error=f"Process '{name}' not found.")
         try:
             proc.kill()
+            untrack_live_pid(proc.pid)
             del self._processes[name]
             return ToolResult(ok=True, output=f"Killed process '{name}'")
         except Exception as exc:

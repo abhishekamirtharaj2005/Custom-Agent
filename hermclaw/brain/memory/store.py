@@ -394,6 +394,76 @@ class MemoryStore:
             "recent_turns": [dict(r) for r in recent_rows],
         }
 
+    def get_spend_snapshot(self) -> dict[str, Any]:
+        """Return today's, this month's, and recent paid-turn spend metrics (UTC)."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        today_start = now.strftime("%Y-%m-%d")
+        month_start = now.strftime("%Y-%m-01")
+
+        with self._lock:
+            today_row = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS turns,
+                    COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd
+                FROM turn_telemetry
+                WHERE created_at >= ?
+                """,
+                (today_start,),
+            ).fetchone()
+
+            month_row = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS turns,
+                    COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd
+                FROM turn_telemetry
+                WHERE created_at >= ?
+                """,
+                (month_start,),
+            ).fetchone()
+
+            paid_rows = self._conn.execute(
+                """
+                SELECT cost_usd
+                FROM turn_telemetry
+                WHERE cost_usd > 0
+                ORDER BY id DESC
+                LIMIT 21
+                """
+            ).fetchall()
+
+            last_row = self._conn.execute(
+                """
+                SELECT model, provider, cost_usd, (input_tokens + output_tokens) AS tokens, created_at
+                FROM turn_telemetry
+                ORDER BY id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+
+        paid_costs = [float(r["cost_usd"]) for r in paid_rows]
+        prior_paid = paid_costs[1:] if len(paid_costs) > 1 else []
+        avg_paid = round(sum(paid_costs) / len(paid_costs), 6) if paid_costs else 0.0
+        prev_paid_avg = round(sum(prior_paid) / len(prior_paid), 6) if prior_paid else 0.0
+        return {
+            "today_date": today_start,
+            "month_prefix": month_start[:7],
+            "today_turns": int(today_row["turns"]),
+            "today_tokens": int(today_row["tokens"]),
+            "today_usd": round(float(today_row["cost_usd"]), 6),
+            "month_turns": int(month_row["turns"]),
+            "month_tokens": int(month_row["tokens"]),
+            "month_usd": round(float(month_row["cost_usd"]), 6),
+            "paid_turns_count": len(paid_costs),
+            "prior_paid_count": len(prior_paid),
+            "avg_paid_turn_usd": avg_paid,
+            "prev_paid_avg_usd": prev_paid_avg,
+            "last_turn": dict(last_row) if last_row else None,
+        }
+
     # ------------------------------------------------------------------
     # Async wrappers (agent_loop.py and friends run inside an event loop;
     # sqlite3 is sync, so these hop to a worker thread rather than block it)
@@ -431,3 +501,6 @@ class MemoryStore:
 
     async def a_get_telemetry_summary(self, days: int = 30) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_telemetry_summary, days)
+
+    async def a_get_spend_snapshot(self) -> dict[str, Any]:
+        return await asyncio.to_thread(self.get_spend_snapshot)

@@ -11,6 +11,7 @@ import asyncio
 import shlex
 from typing import Optional
 
+from hermclaw.sentinel.emergency import track_live_pid, untrack_live_pid
 from hermclaw.tools.base import ToolResult
 
 DEFAULT_IMAGE = "python:3.11-slim"
@@ -48,21 +49,25 @@ async def run_docker_command(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+        track_live_pid(proc.pid, f"docker: {command}", source="docker")
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
             try:
-                kill_p = await asyncio.create_subprocess_exec(
-                    "docker", "rm", "-f", container_name,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                await asyncio.wait_for(kill_p.wait(), timeout=5)
-            except Exception:
-                pass
-            return ToolResult(ok=False, output="", error=f"Docker command timed out after {timeout_s}s")
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                try:
+                    kill_p = await asyncio.create_subprocess_exec(
+                        "docker", "rm", "-f", container_name,
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await asyncio.wait_for(kill_p.wait(), timeout=5)
+                except Exception:
+                    pass
+                return ToolResult(ok=False, output="", error=f"Docker command timed out after {timeout_s}s")
+        finally:
+            untrack_live_pid(proc.pid)
 
         ok = proc.returncode == 0
         return ToolResult(

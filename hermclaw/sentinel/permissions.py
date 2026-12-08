@@ -187,14 +187,30 @@ def extract_paths(tool_name: str, args: dict[str, Any]) -> list[str]:
     return paths
 
 
-def is_protected_path(raw_path: str) -> tuple[bool, str]:
-    """Return True if *raw_path* points to a protected internal/secret/credential path."""
+def _normalize_protected_entry(entry: str) -> tuple[Optional[Path], str]:
+    clean = str(entry or "").strip()
+    if not clean:
+        return None, ""
+    try:
+        resolved = Path(os.path.expanduser(clean)).resolve()
+        return resolved, resolved.as_posix().lower()
+    except Exception:
+        return None, clean.replace("\\", "/").lower()
+
+
+def is_protected_path(
+    raw_path: str,
+    *,
+    extra_protected: Iterable[str] = (),
+) -> tuple[bool, str]:
+    """Return True if *raw_path* points to a protected internal/secret/credential or personal locked path."""
     if not raw_path:
         return False, ""
     try:
         resolved = Path(os.path.expanduser(raw_path)).resolve()
         norm = resolved.as_posix().lower()
     except Exception:
+        resolved = None
         norm = raw_path.replace("\\", "/").lower()
 
     # Always allow only non-sensitive profile workspace / skills / macros; block .env / keys / security DBs
@@ -210,6 +226,23 @@ def is_protected_path(raw_path: str) -> tuple[bool, str]:
     for marker in _PROTECTED_PATH_MARKERS:
         if marker in norm or norm.endswith(marker.rstrip("/")):
             return True, f"Access to protected credential/system path '{marker.strip('/')}' is prohibited."
+
+    for entry in extra_protected:
+        raw_entry = str(entry or "").strip()
+        if not raw_entry:
+            continue
+        prot_resolved, prot_norm = _normalize_protected_entry(raw_entry)
+        if resolved is not None and prot_resolved is not None:
+            try:
+                if resolved == prot_resolved or resolved.is_relative_to(prot_resolved):
+                    return True, f"Access to personal locked folder/path '{raw_entry}' is prohibited."
+            except Exception:
+                pass
+        if prot_norm and (norm == prot_norm or norm.startswith(prot_norm.rstrip("/") + "/")):
+            return True, f"Access to personal locked folder/path '{raw_entry}' is prohibited."
+        pat_norm = raw_entry.replace("\\", "/").lower()
+        if ("*" in pat_norm or "?" in pat_norm) and fnmatch.fnmatch(norm, pat_norm):
+            return True, f"Access to personal locked folder/path '{raw_entry}' is prohibited."
     return False, ""
 
 
@@ -258,6 +291,7 @@ class PermissionEngine:
         network_enabled: bool = True,
         opa_adapter: Optional[OpaPolicyAdapter] = None,
         static_rules: Optional[Iterable[PermissionRule]] = None,
+        protected_paths: Optional[Iterable[str]] = None,
     ) -> None:
         self.filesystem_scope = filesystem_scope
         self.web_policy = web_policy
@@ -265,6 +299,7 @@ class PermissionEngine:
         self.network_enabled = network_enabled
         self.opa = opa_adapter or OpaPolicyAdapter()
         self.static_rules: list[PermissionRule] = list(static_rules or [])
+        self.protected_paths: list[str] = [str(p).strip() for p in (protected_paths or ()) if str(p).strip()]
         self._threat_detector = ThreatDetector()
 
     @staticmethod
@@ -390,7 +425,7 @@ class PermissionEngine:
             else:
                 p_resolved = p
             resolved_paths.append(p_resolved)
-            blocked, reason = is_protected_path(p_resolved)
+            blocked, reason = is_protected_path(p_resolved, extra_protected=self.protected_paths)
             if blocked:
                 return GatewayDecision(
                     allowed=False,
@@ -402,6 +437,25 @@ class PermissionEngine:
                     operation=operation,
                     target_resource=p_resolved,
                 )
+
+        if self.protected_paths and all_strings:
+            combined_norm = "\n".join(all_strings).replace("\\", "/").lower()
+            for entry in self.protected_paths:
+                _res_p, prot_norm = _normalize_protected_entry(entry)
+                raw_norm = str(entry).strip().replace("\\", "/").rstrip("/").lower()
+                if (prot_norm and len(prot_norm) >= 3 and prot_norm in combined_norm) or (
+                    raw_norm and len(raw_norm) >= 3 and raw_norm in combined_norm
+                ):
+                    return GatewayDecision(
+                        allowed=False,
+                        decision="deny",
+                        reason=f"Access to personal locked folder/path '{entry}' is prohibited.",
+                        policy_applied="protected_path",
+                        risk_score=90,
+                        risk_level="critical",
+                        operation=operation,
+                        target_resource=target_resource or entry,
+                    )
 
         if resolved_paths:
             target_resource = resolved_paths[0]
@@ -655,8 +709,9 @@ class PermissionEngine:
             else "normal"
         )
 
-        # High threats or suspicious/high scores require human approval
-        if high_threats or score >= 45:
+        # High threats or suspicious/high scores require human approval (unless matched by explicit operator ALLOW below risk 60)
+        operator_allow_matched = matched is not None and matched.effect == "allow" and score < 60 and not high_threats
+        if high_threats or (score >= 45 and not operator_allow_matched):
             reason_msg = (
                 f"Risk score {score}/100 ({risk_level}): "
                 + ("; ".join(f.reason for f in factors) or f"{tool_name} requires approval.")
@@ -678,8 +733,12 @@ class PermissionEngine:
         return GatewayDecision(
             allowed=True,
             decision="allow",
-            reason="Permitted by SENTINEL permission policy.",
-            policy_applied="default_least_privilege",
+            reason=(
+                f"Allowed by operator rule '{matched.rule_id}'."
+                if operator_allow_matched and matched is not None
+                else "Permitted by SENTINEL permission policy."
+            ),
+            policy_applied=f"rule:{matched.rule_id}" if operator_allow_matched and matched is not None else "default_least_privilege",
             matched_rules=matched_ids,
             risk_score=score,
             risk_level=risk_level,  # type: ignore[arg-type]

@@ -115,6 +115,7 @@ sentinel:
   memory_protection_enabled: true
   reversible_snapshots_enabled: true
   strict_subagent_isolation: true
+  protected_paths: []                # personal folders/files the agent can never access
   thresholds:
     low_risk: 20
     suspicious: 40

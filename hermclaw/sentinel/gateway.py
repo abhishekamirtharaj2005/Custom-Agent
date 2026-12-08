@@ -14,6 +14,7 @@ from hermclaw.security.url_safety import UnsafeURLError, validate_url
 from hermclaw.security.web_policy import WebSearchPolicy
 from hermclaw.sentinel.agent_isolation import AgentIsolationManager
 from hermclaw.sentinel.behavior import BehaviorThresholds, BehavioralDeviationDetector
+from hermclaw.sentinel.budget import BudgetGuard, BudgetSettings
 from hermclaw.sentinel.emergency import EmergencyController
 from hermclaw.sentinel.intent_lock import IntentLockEngine
 from hermclaw.sentinel.memory_guard import MemoryGuard
@@ -41,6 +42,26 @@ logger = structlog.get_logger(__name__)
 InteractiveApprover = Callable[[ApprovalRequest], Coroutine[Any, Any, bool]]
 
 
+def _humanize_block_reason(policy_applied: str, reason: str, decision: str) -> str:
+    """Translate technical policy block metadata into plain everyday English."""
+    pol = (policy_applied or "").lower()
+    if decision == "contained" or pol.startswith("emergency") or pol.startswith("behavior"):
+        return f"Paused automatically because unusual or risky activity triggered safety protection ({reason})."
+    if "protected_path" in pol:
+        return "Stopped because this target is inside a locked/private folder or contains sensitive secrets."
+    if "hardline" in pol or "ssrf" in pol:
+        return "Stopped by a non-negotiable core safety rule that blocks dangerous system or private-network actions."
+    if "intent_lock" in pol:
+        return "Stopped because this action was outside what you originally asked the AI to do for this task."
+    if "permission_rule" in pol:
+        return "Stopped by one of your custom Allow/Block rules."
+    if "agent_isolation" in pol:
+        return "Stopped because this helper agent does not have permission to use that tool."
+    if "web_policy" in pol:
+        return "Stopped because website access rules do not allow visiting this domain."
+    return reason or "Blocked by SENTINEL safety checks."
+
+
 class SentinelGateway:
     """Central SENTINEL enforcement engine sitting outside the LLM."""
 
@@ -59,6 +80,8 @@ class SentinelGateway:
         interactive_approver: Optional[InteractiveApprover] = None,
         approval_gate_mode: str = "smart",
         thresholds: Optional[BehaviorThresholds] = None,
+        protected_paths: Optional[list[str]] = None,
+        budget_settings: Optional[BudgetSettings] = None,
         enable_behavior: bool = True,
         enable_memory_guard: bool = True,
         enable_recovery: bool = True,
@@ -76,11 +99,14 @@ class SentinelGateway:
             shell_enabled=shell_enabled,
             network_enabled=network_enabled,
             opa_adapter=opa_adapter,
+            protected_paths=protected_paths,
         )
         self.approval_timeout_seconds = float(approval_timeout_seconds)
         self.approval_gate_mode = approval_gate_mode
         self._interactive_approver = interactive_approver
         self._pending_futures: dict[str, asyncio.Future[bool]] = {}
+        self._approval_scopes: dict[str, str] = {}
+        self._task_grants: dict[str, set[tuple[str, str]]] = {}
         self._active_turn_locks: dict[str, IntentLock] = {}
         self._turn_dna_chains: dict[str, list[TrustDNA]] = {}
         self._policy_epoch: int = 1
@@ -115,6 +141,11 @@ class SentinelGateway:
         )
         self.reversible_engine: Optional[ReversibleActionEngine] = (
             ReversibleActionEngine(self.store) if enable_recovery else None
+        )
+        self.budget_guard = BudgetGuard(
+            self.store,
+            settings=budget_settings,
+            event_emitter=self._emit_event,
         )
 
     @property
@@ -208,7 +239,7 @@ class SentinelGateway:
     def check_path_safety(self, path: str, *, operation: str = "write", context: Optional[ExecutionContext] = None) -> tuple[bool, str]:
         """Validate path against protected paths & active scope (used by SelfHealing, Vault, etc.)."""
         ctx = context or self._default_context()
-        blocked, reason = is_protected_path(path)
+        blocked, reason = is_protected_path(path, extra_protected=self.permissions.protected_paths)
         if blocked:
             self.store.append_audit_event(
                 profile=ctx.profile,
@@ -354,8 +385,52 @@ class SentinelGateway:
         finally:
             self._pending_futures.pop(req.approval_id, None)
 
-    def resolve_approval(self, approval_id: str, approved: bool, decided_by: str = "operator") -> bool:
-        """Resolve a pending approval future from Dashboard REST/WebSocket."""
+    @staticmethod
+    def _derive_always_resource_pattern(target_resource: str, action: str) -> str:
+        from pathlib import Path
+        from urllib.parse import urlparse
+
+        res = str(target_resource or "").strip()
+        if not res:
+            return "*"
+        if res.startswith(("http://", "https://")):
+            parsed = urlparse(res)
+            if parsed.netloc:
+                return f"{parsed.scheme}://{parsed.netloc}/*"
+            return res
+        if action in ("read", "write"):
+            try:
+                p = Path(res)
+                if len(p.parts) >= 3:
+                    return str(p.parent / "*")
+            except Exception:
+                pass
+        return res
+
+    def has_task_grant(self, context: ExecutionContext, tool_name: str, target_resource: str = "") -> bool:
+        keys = [k for k in (context.task_id, context.session_id) if k]
+        for k in keys:
+            grants = self._task_grants.get(k)
+            if not grants:
+                continue
+            if (tool_name, "*") in grants or (tool_name, target_resource) in grants:
+                return True
+        return False
+
+    def record_task_grant(self, task_key: Optional[str], tool_name: str, target_resource: str = "*") -> None:
+        if not task_key:
+            return
+        self._task_grants.setdefault(task_key, set()).add((tool_name, target_resource or "*"))
+
+    def resolve_approval(
+        self,
+        approval_id: str,
+        approved: bool,
+        decided_by: str = "operator",
+        scope: str = "once",
+    ) -> bool:
+        """Resolve a pending approval future from Dashboard REST/WebSocket (`scope`: once | task | always)."""
+        clean_scope = scope if scope in ("once", "task", "always") else "once"
         reqs = self.store.list_approvals(status=None, limit=500)
         target = next((r for r in reqs if r.approval_id == approval_id), None)
         if target is None:
@@ -364,6 +439,35 @@ class SentinelGateway:
         target.decided_by = decided_by
         target.decided_at = time.time()
         self.store.save_approval_request(target)
+        if approved:
+            self._approval_scopes[approval_id] = clean_scope
+            if clean_scope == "task":
+                self.record_task_grant(target.task_id, target.tool_name, "*")
+                if target.task_id:
+                    for lk in self.store.list_intent_locks(active_only=True, limit=100):
+                        if lk.task_id == target.task_id:
+                            self.intent_locks.expand_with_approval(
+                                lk.lock_id,
+                                tool_name=target.tool_name,
+                                operation=target.action,
+                                path=target.target_resource if target.action == "write" else None,
+                            )
+            elif clean_scope == "always":
+                from hermclaw.sentinel.models import PermissionRule
+
+                pat = self._derive_always_resource_pattern(target.target_resource, target.action)
+                rule = PermissionRule(
+                    priority=40,
+                    effect="allow",
+                    principal_pattern="*",
+                    tool_pattern=target.tool_name,
+                    action_pattern=target.action or "*",
+                    resource_pattern=pat,
+                    conditions={"remembered_from_approval": approval_id},
+                    created_by=decided_by,
+                )
+                self.store.save_permission_rule(rule)
+                self.bump_policy_epoch()
         fut = self._pending_futures.get(approval_id)
         if fut is not None and not fut.done():
             fut_loop = fut.get_loop()
@@ -386,10 +490,10 @@ class SentinelGateway:
             authorization_result="approved" if approved else "deny",
             risk_score=target.risk_score,
             risk_level="suspicious",
-            policy_applied="human_approval",
+            policy_applied=f"human_approval:{clean_scope}",
             approval_id=approval_id,
             execution_outcome="success",
-            details={"decision": target.status},
+            details={"decision": target.status, "scope": clean_scope},
         )
         return True
 
@@ -501,10 +605,12 @@ class SentinelGateway:
         # 3.5 Turn Taint Escalation: prompt injection ingested earlier in turn escalates execution/mutation tools
         turn_key = f"{ctx.session_id or 'default'}:{ctx.agent_id}"
         turn_chain = self._turn_dna_chains.get(turn_key, [])
+        taint_escalated = False
         if any(d.trust_classification == TrustLevel.SUSPICIOUS_CONTENT for d in turn_chain):
             if decision.operation in ("execute", "desktop", "delegate") or tool_name in (
                 "shell", "code_exec", "process", "patch", "clipboard", "notify", "app_launcher",
             ):
+                taint_escalated = True
                 decision = GatewayDecision(
                     allowed=False,
                     decision="require_approval",
@@ -521,18 +627,41 @@ class SentinelGateway:
                     risk_factors=decision.risk_factors,
                 )
 
+        # 3.8 Task-scoped grant or explicit operator PermissionRule("allow") below risk 60
+        is_trusted_actor = ctx.source_trust in (TrustLevel.USER_AUTHORIZED, TrustLevel.SYSTEM_POLICY)
+        explicit_allow_rule = (
+            decision.policy_applied.startswith("rule:")
+            and decision.decision == "allow"
+            and decision.risk_score < 60
+        )
+        task_grant_hit = (
+            is_trusted_actor
+            and not taint_escalated
+            and decision.risk_score < 60
+            and self.has_task_grant(ctx, tool_name, decision.target_resource)
+        )
+        if task_grant_hit:
+            return decision.model_copy(
+                update={
+                    "allowed": True,
+                    "decision": "allow",
+                    "reason": "Permitted by operator 'Allow for This Task' authorization.",
+                    "policy_applied": f"{decision.policy_applied}+task_grant",
+                }
+            )
+
         # 4. Approval Gate & explicit manual/smart/require_approval handling
         needs_human = decision.decision == "require_approval"
-        if approval_mode == "manual" and requires_approval_gate:
+        if approval_mode == "manual" and requires_approval_gate and not explicit_allow_rule:
             needs_human = True
 
         # Non-trusted external channel origins always require human approval for gated/escalated ops
-        if ctx.source_trust not in (TrustLevel.USER_AUTHORIZED, TrustLevel.SYSTEM_POLICY) and requires_approval_gate:
+        if not is_trusted_actor and requires_approval_gate:
             if decision.operation in ("write", "execute", "desktop", "delegate", "smart_home"):
                 needs_human = True
 
         # Check legacy smart_classifier when mode == 'smart' and not yet flagged
-        if not needs_human and approval_mode == "smart" and requires_approval_gate:
+        if not needs_human and approval_mode == "smart" and requires_approval_gate and not explicit_allow_rule:
             if getattr(self, "_legacy_smart_classifier", None) is not None:
                 if await self._legacy_smart_classifier(tool_name, args):
                     needs_human = True
@@ -569,8 +698,11 @@ class SentinelGateway:
                     self._record_block(ctx, tool_name, deny_dec)
                     return deny_dec
 
-                # Expand IntentLock strictly for the approved tool/operation/path
-                if lock is not None and decision.policy_applied.startswith("intent_lock:"):
+                grant_scope = self._approval_scopes.pop(approval_id, "once") if approval_id else "once"
+                if grant_scope == "task":
+                    self.record_task_grant(ctx.task_id or ctx.session_id, tool_name, "*")
+                # Expand IntentLock when approved for task OR triggered by intent_lock
+                if lock is not None and (grant_scope == "task" or decision.policy_applied.startswith("intent_lock:")):
                     self.intent_locks.expand_with_approval(
                         lock.lock_id,
                         tool_name=tool_name,
@@ -581,7 +713,7 @@ class SentinelGateway:
                     allowed=True,
                     decision="allow",
                     reason="Approved by authorized human operator.",
-                    policy_applied=f"{decision.policy_applied}+approved",
+                    policy_applied=f"{decision.policy_applied}+approved:{grant_scope}",
                     risk_score=decision.risk_score,
                     risk_level=decision.risk_level,
                     approval_id=approval_id,
@@ -641,6 +773,7 @@ class SentinelGateway:
                 )
             except Exception:
                 pass
+        human_summary = _humanize_block_reason(decision.policy_applied, decision.reason, decision.decision)
         self.store.append_audit_event(
             profile=ctx.profile,
             agent_id=ctx.agent_id,
@@ -657,7 +790,7 @@ class SentinelGateway:
             policy_applied=decision.policy_applied,
             approval_id=decision.approval_id,
             execution_outcome="blocked",
-            details={"reason": decision.reason},
+            details={"reason": decision.reason, "human_summary": human_summary},
         )
         try:
             get_audit_logger().log(
@@ -719,6 +852,20 @@ class SentinelGateway:
             risk_score = max(risk_score, 70)
             risk_level = "high"
 
+        taint_excerpts = self.trust_dna.scan_content_excerpts(output_text) if dna.taint_flags else []
+        outcome_details: dict[str, Any] = {
+            "ok": ok,
+            "elapsed_s": round(elapsed_s, 3),
+            "output_len": len(output_text),
+            "taint_flags": dna.taint_flags,
+            "error": (error or "")[:200] if error else None,
+        }
+        if taint_excerpts:
+            outcome_details["taint_excerpts"] = taint_excerpts
+            outcome_details["human_summary"] = (
+                "Suspicious hidden instructions were spotted inside external content from this tool."
+            )
+
         self.store.append_audit_event(
             profile=ctx.profile,
             agent_id=ctx.agent_id,
@@ -736,13 +883,7 @@ class SentinelGateway:
             policy_applied=decision.policy_applied,
             approval_id=decision.approval_id,
             execution_outcome=outcome,
-            details={
-                "ok": ok,
-                "elapsed_s": round(elapsed_s, 3),
-                "output_len": len(output_text),
-                "taint_flags": dna.taint_flags,
-                "error": (error or "")[:200] if error else None,
-            },
+            details=outcome_details,
         )
         try:
             get_audit_logger().log(

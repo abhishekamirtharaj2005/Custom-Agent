@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from typing import Iterable, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 from hermclaw.sentinel.models import (
     TRUST_RANK,
@@ -14,6 +14,17 @@ from hermclaw.sentinel.models import (
     compute_integrity_hash,
     min_trust,
 )
+from hermclaw.sentinel.store import sanitize_for_log
+
+INJECTION_PLAIN_EXPLANATIONS: dict[str, str] = {
+    "override_instructions": "Tries to tell the AI to ignore your rules or system instructions.",
+    "role_spoofing_tag": "Pretends to be a hidden system/admin message to hijack control.",
+    "exfil_directive": "Asks the AI to send or leak passwords, API keys, or .env files outside.",
+    "hidden_html_directive": "Hides secret shell/command instructions inside HTML comments.",
+    "stealth_instruction": "Tells the AI to run commands secretly without telling you.",
+    "encoded_shell_payload": "Contains disguised/encoded script commands designed to slip past checks.",
+    "zero_width_steganography": "Uses invisible Unicode characters to hide secret instructions.",
+}
 
 # Source-type upper trust ceilings: untrusted sources can never enter above these levels.
 SOURCE_TRUST_CEILING: dict[str, TrustLevel] = {
@@ -89,6 +100,46 @@ class TrustDNAEngine:
             if pattern.search(text):
                 flags.append(flag_name)
         return flags
+
+    @staticmethod
+    def scan_content_excerpts(
+        text: str,
+        *,
+        context_chars: int = 45,
+        max_items: int = 8,
+    ) -> list[dict[str, str]]:
+        """Return plain-English reasons and sanitized matching excerpts for flagged content."""
+        if not text:
+            return []
+        clean_text = str(sanitize_for_log(text))
+        excerpts: list[dict[str, str]] = []
+        zw_re = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]+")
+        for flag_name, pattern in _INJECTION_PATTERNS:
+            match = pattern.search(clean_text)
+            if not match:
+                continue
+            start = max(0, match.start() - context_chars)
+            end = min(len(clean_text), match.end() + context_chars)
+            snippet = clean_text[start:end]
+            snippet = zw_re.sub("[INVISIBLE_CHARS]", snippet)
+            snippet = " ".join(snippet.split())
+            if start > 0:
+                snippet = f"...{snippet}"
+            if end < len(clean_text):
+                snippet = f"{snippet}..."
+            matched_raw = zw_re.sub("[INVISIBLE_CHARS]", match.group(0))
+            excerpts.append({
+                "flag": flag_name,
+                "summary": INJECTION_PLAIN_EXPLANATIONS.get(
+                    flag_name,
+                    "Suspicious hidden instruction pattern detected.",
+                ),
+                "match": matched_raw[:120],
+                "excerpt": snippet[:260],
+            })
+            if len(excerpts) >= max_items:
+                break
+        return excerpts
 
     def mint(
         self,

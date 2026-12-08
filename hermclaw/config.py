@@ -338,6 +338,16 @@ class SentinelOpaConfig(BaseModel):
     fail_closed: bool = True
 
 
+class SentinelBudgetConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    daily_limit_usd: Optional[float] = Field(default=None, ge=0.0)
+    monthly_limit_usd: Optional[float] = Field(default=None, ge=0.0)
+    per_turn_warn_usd: Optional[float] = Field(default=None, ge=0.0)
+    warn_at_percent: int = Field(default=80, ge=1, le=99)
+    pause_on_limit: bool = True
+    spike_multiplier: float = Field(default=3.0, ge=1.5, le=20.0)
+
+
 class SentinelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = True
@@ -347,8 +357,10 @@ class SentinelConfig(BaseModel):
     memory_protection_enabled: bool = True
     reversible_snapshots_enabled: bool = True
     strict_subagent_isolation: bool = True
+    protected_paths: list[str] = Field(default_factory=list)
     thresholds: SentinelThresholdsConfig = Field(default_factory=SentinelThresholdsConfig)
     opa: SentinelOpaConfig = Field(default_factory=SentinelOpaConfig)
+    budget: SentinelBudgetConfig = Field(default_factory=SentinelBudgetConfig)
 
 
 class AgentIdentity(BaseModel):

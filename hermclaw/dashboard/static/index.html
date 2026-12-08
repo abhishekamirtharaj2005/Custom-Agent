@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/dashboard.css?v=3.1.0">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=3.3.0">
 </head>
 <body class="dark-theme cyberdeck-theme">
   <div class="cyber-scanlines" aria-hidden="true"></div>
@@ -160,6 +160,13 @@
           <button class="pill-indicator pill-btn" id="topbar-sentinel-pill" type="button" title="SENTINEL Security Gateway — Click to open security dashboard">
             <span class="pulse-indicator online" id="topbar-sentinel-dot"></span>
             <span id="topbar-sentinel-text">SHIELD: ACTIVE</span>
+          </button>
+          <button class="pill-indicator pill-btn" id="topbar-approval-pill" type="button" title="Approval Mode — Click to toggle human approval prompts ON / OFF">
+            <span class="pulse-indicator online" id="topbar-approval-dot"></span>
+            <span id="topbar-approval-text">APPROVAL: SMART</span>
+          </button>
+          <button class="btn btn-sm sentinel-contain-btn hidden" id="btn-topbar-resume" type="button" title="Exit Contained Mode — Restore normal agent operations">
+            <span>🔓 EXIT CONTAINED</span>
           </button>
           <button class="btn btn-sm sentinel-kill-btn" id="btn-topbar-kill-switch" type="button" title="Emergency Kill Switch — Suspend tools & isolate processes">
             <span>⛔ KILL SWITCH</span>
@@ -1081,7 +1088,10 @@
         <div class="full-width-card" style="margin-bottom: 1.5rem;">
           <div class="card-header">
             <h3 class="card-title">📊 Token Usage, Model Cost &amp; Latency Analytics (30d)</h3>
-            <span class="card-badge" id="tel-total-turns-badge">0 turns</span>
+            <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+              <span class="card-badge" id="tel-budget-badge">Today: $0.0000</span>
+              <span class="card-badge" id="tel-total-turns-badge">0 turns</span>
+            </div>
           </div>
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-top: 0.85rem;">
             <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
@@ -1384,18 +1394,62 @@
           <button type="button" class="tab-subnav-btn" data-sec-pane="policies">🔒 Intent Locks &amp; Rules</button>
           <button type="button" class="tab-subnav-btn" data-sec-pane="memory">🧬 Memory Provenance</button>
           <button type="button" class="tab-subnav-btn" data-sec-pane="agents">🤖 Agents &amp; Recovery</button>
+          <button type="button" class="tab-subnav-btn" data-sec-pane="budget">💰 Spending &amp; Limits</button>
           <button type="button" class="tab-subnav-btn" data-sec-pane="incidents">🚨 Incidents</button>
         </div>
 
         <!-- Sub-Pane: Pending Approvals -->
         <div class="sentinel-subpane active" id="sec-pane-approvals">
           <div class="full-width-card">
-            <div class="card-header">
-              <h3 class="card-title">Pending &amp; Recent Human Approval Requests</h3>
-              <span class="card-hint">High-risk or destructive operations require explicit operator decision</span>
+            <div class="card-header" style="flex-wrap: wrap; gap: 0.75rem;">
+              <div>
+                <h3 class="card-title">Pending &amp; Recent Human Approval Requests</h3>
+                <span class="card-hint">Turn approval prompts OFF (auto), SMART (adaptive risk), or MANUAL (strict)</span>
+              </div>
+              <div class="sentinel-approval-mode-controls" id="sentinel-approval-mode-controls">
+                <div class="segmented-control" role="group" aria-label="Approval Mode Selector">
+                  <button type="button" class="segment-btn" data-approval-mode="off" title="OFF — skip prompts on normal user-authorized tools">OFF</button>
+                  <button type="button" class="segment-btn active" data-approval-mode="smart" title="SMART — prompt only on escalated risk/boundaries">SMART</button>
+                  <button type="button" class="segment-btn" data-approval-mode="manual" title="MANUAL — require explicit confirmation for all gated tools">MANUAL</button>
+                </div>
+                <button type="button" class="btn btn-sm btn-outline" id="btn-approval-quick-toggle">✓ Approval: ON</button>
+              </div>
             </div>
             <div id="sentinel-approvals-list" class="workflows-list-stack">
               <div class="empty-state-card">No approval requests recorded yet.</div>
+            </div>
+          </div>
+
+          <div class="overview-two-col" style="margin-top: 1.15rem;">
+            <!-- 1-Click Safety Profiles -->
+            <div class="col-card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">🛡️ 1-Click Safety Profiles</h3>
+                  <span class="card-hint">Quick presets that balance convenience &amp; protection</span>
+                </div>
+                <span class="badge" id="sentinel-active-preset-badge">custom</span>
+              </div>
+              <div class="sentinel-presets-grid" id="sentinel-presets-grid">
+                <div class="text-dim text-sm">Loading safety profiles...</div>
+              </div>
+            </div>
+
+            <!-- Lock Personal Folders -->
+            <div class="col-card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">🔐 Personal Locked Folders</h3>
+                  <span class="card-hint">Folders or files the AI is never allowed to read or touch</span>
+                </div>
+              </div>
+              <form id="form-sentinel-protected-path" class="ws-input-row" style="margin-bottom: 0.75rem;">
+                <input type="text" id="sentinel-protected-path-input" class="engine-input font-mono" placeholder="e.g. ~/Documents/Finance or D:\Private" autocomplete="off">
+                <button type="submit" class="btn btn-sm btn-primary">+ Lock Folder</button>
+              </form>
+              <div id="sentinel-protected-paths-list" class="workflows-list-stack">
+                <div class="empty-state-card">No personal locked folders added yet.</div>
+              </div>
             </div>
           </div>
         </div>
@@ -1509,6 +1563,35 @@
 
         <!-- Sub-Pane: Multi-Agent Zero-Trust & Recovery Snapshots -->
         <div class="sentinel-subpane hidden" id="sec-pane-agents">
+          <div class="overview-two-col" style="margin-bottom: 1rem;">
+            <div class="col-card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Running Programs &amp; Tasks</h3>
+                  <span class="card-hint">Live scripts or commands started by the AI — stop anything stuck with 1 click</span>
+                </div>
+                <button type="button" class="btn btn-xs btn-outline" id="btn-sentinel-refresh-procs">↻ Refresh</button>
+              </div>
+              <div id="sentinel-processes-list" class="workflows-list-stack">
+                <div class="empty-state-card">No agent programs currently running.</div>
+              </div>
+            </div>
+            <div class="col-card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Docker Box Internet Access</h3>
+                  <span class="card-hint">Choose whether commands inside the Docker sandbox can reach the internet</span>
+                </div>
+                <span class="badge" id="sentinel-sandbox-net-badge">OFF (NONE)</span>
+              </div>
+              <p class="text-sm text-muted" style="margin-bottom: 0.65rem;" id="sentinel-sandbox-net-note">Loading Docker box network setting...</p>
+              <div class="sentinel-approval-mode-controls" id="sentinel-sandbox-net-controls">
+                <button type="button" class="btn btn-sm segment-btn" id="btn-sandbox-net-off" data-sandbox-isolated="true">🔒 Internet OFF (Safe)</button>
+                <button type="button" class="btn btn-sm segment-btn" id="btn-sandbox-net-on" data-sandbox-isolated="false">🌐 Internet ON (Bridge)</button>
+              </div>
+            </div>
+          </div>
+
           <div class="overview-two-col">
             <div class="col-card">
               <div class="card-header">
@@ -1526,6 +1609,105 @@
               </div>
               <div id="sentinel-snapshots-list" class="workflows-list-stack">
                 <div class="empty-state-card">No recovery snapshots recorded yet.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-Pane: Spending Limits & Alerts -->
+        <div class="sentinel-subpane hidden" id="sec-pane-budget">
+          <div class="alert-banner budget-banner ok" id="sentinel-budget-banner" style="margin-bottom: 1rem;">
+            <span id="sentinel-budget-banner-text">Tracking AI spending automatically. Set a daily or monthly dollar limit below if you want automatic warnings or pauses.</span>
+          </div>
+
+          <div class="overview-two-col" style="margin-bottom: 1rem;">
+            <div class="col-card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Spent Today</h3>
+                  <span class="card-hint" id="budget-daily-meta">0 turns • 0 tokens today</span>
+                </div>
+                <strong class="font-mono" id="budget-daily-amount">$0.0000</strong>
+              </div>
+              <div class="budget-meter-track">
+                <div class="budget-meter-fill ok" id="budget-daily-bar" style="width: 0%;"></div>
+              </div>
+              <div class="text-xs text-dim" style="margin-top: 0.45rem;" id="budget-daily-limit-label">No daily limit set</div>
+            </div>
+
+            <div class="col-card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Spent This Month</h3>
+                  <span class="card-hint" id="budget-monthly-meta">0 turns • 0 tokens this month</span>
+                </div>
+                <strong class="font-mono" id="budget-monthly-amount">$0.0000</strong>
+              </div>
+              <div class="budget-meter-track">
+                <div class="budget-meter-fill ok" id="budget-monthly-bar" style="width: 0%;"></div>
+              </div>
+              <div class="text-xs text-dim" style="margin-top: 0.45rem;" id="budget-monthly-limit-label">No monthly limit set</div>
+            </div>
+          </div>
+
+          <div class="overview-two-col">
+            <div class="col-card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Set Spending Limits &amp; Alerts</h3>
+                  <span class="card-hint">Leave dollar boxes empty for no cap. Free local Ollama models ($0.00) never get paused.</span>
+                </div>
+              </div>
+              <div class="budget-quick-chips" id="budget-quick-presets" style="margin-bottom: 0.75rem;">
+                <button type="button" class="btn btn-xs btn-outline" data-budget-preset="1d">$1 / day</button>
+                <button type="button" class="btn btn-xs btn-outline" data-budget-preset="5d">$5 / day</button>
+                <button type="button" class="btn btn-xs btn-outline" data-budget-preset="20m">$20 / month</button>
+                <button type="button" class="btn btn-xs btn-outline" data-budget-preset="none">No Limits</button>
+              </div>
+              <form id="form-sentinel-budget">
+                <div class="budget-form-grid">
+                  <div>
+                    <label class="input-label" for="budget-daily-input">Daily Limit (USD $)</label>
+                    <input type="number" step="0.01" min="0" id="budget-daily-input" class="form-control font-mono" placeholder="e.g. 2.00 (blank = off)">
+                  </div>
+                  <div>
+                    <label class="input-label" for="budget-monthly-input">Monthly Limit (USD $)</label>
+                    <input type="number" step="0.01" min="0" id="budget-monthly-input" class="form-control font-mono" placeholder="e.g. 25.00 (blank = off)">
+                  </div>
+                  <div>
+                    <label class="input-label" for="budget-per-turn-input">Single-Turn Warning ($)</label>
+                    <input type="number" step="0.01" min="0" id="budget-per-turn-input" class="form-control font-mono" placeholder="e.g. 0.50 (blank = off)">
+                  </div>
+                  <div>
+                    <label class="input-label" for="budget-warn-pct-input">Warn Early At (%)</label>
+                    <input type="number" min="1" max="99" id="budget-warn-pct-input" class="form-control font-mono" value="80">
+                  </div>
+                  <div>
+                    <label class="input-label" for="budget-spike-input">Spike Alert Multiplier (x avg)</label>
+                    <input type="number" step="0.5" min="1.5" max="20" id="budget-spike-input" class="form-control font-mono" value="3.0">
+                  </div>
+                  <div style="display:flex; align-items:flex-end; padding-bottom:0.45rem;">
+                    <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; font-size:0.86rem;">
+                      <input type="checkbox" id="budget-pause-checkbox" checked>
+                      <span>Pause paid AI turns if limit hit</span>
+                    </label>
+                  </div>
+                </div>
+                <div style="margin-top: 0.85rem;">
+                  <button type="submit" class="btn btn-sm btn-primary">💾 Save Spending Limits</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="col-card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Recent Spending Alerts</h3>
+                  <span class="card-hint">Warnings when budgets hit 80%, reach 100%, or cost jumps unusually fast</span>
+                </div>
+              </div>
+              <div id="sentinel-budget-alerts-list" class="workflows-list-stack">
+                <div class="empty-state-card">No spending alerts triggered yet.</div>
               </div>
             </div>
           </div>
@@ -1727,9 +1909,29 @@
         <div class="text-sm text-dim font-mono" style="margin-top: 0.35rem;" id="modal-ap-target"></div>
         <pre class="code-shell-pre hidden" id="modal-ap-diff" style="max-height: 220px; margin-top: 0.65rem;"></pre>
       </div>
-      <div class="modal-footer">
-        <button type="button" class="btn sentinel-kill-btn" id="btn-modal-ap-deny">✕ Deny Action</button>
-        <button type="button" class="btn btn-primary" id="btn-modal-ap-approve">✓ Authorize Once</button>
+      <div class="modal-footer" style="flex-wrap: wrap; gap: 0.5rem;">
+        <button type="button" class="btn sentinel-kill-btn" id="btn-modal-ap-deny">✕ Deny</button>
+        <button type="button" class="btn btn-outline" id="btn-modal-ap-approve">✓ Allow Once</button>
+        <button type="button" class="btn btn-outline" id="btn-modal-ap-task">🔁 Allow for This Task</button>
+        <button type="button" class="btn btn-primary" id="btn-modal-ap-always">⭐ Always Allow This</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SENTINEL Change Preview & Block Reason Inspector Modal -->
+  <div class="modal-overlay hidden" id="modal-sentinel-diff" role="dialog" aria-modal="true" aria-label="SENTINEL Change & Block Inspector">
+    <div class="modal-card" style="max-width: 780px;">
+      <div class="modal-header">
+        <h3 id="modal-diff-title">Inspect Details</h3>
+        <button class="btn-modal-close" data-close="modal-sentinel-diff">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="text-sm text-dim font-mono" id="modal-diff-subtitle" style="margin-bottom: 0.65rem;"></div>
+        <div id="modal-diff-body" style="max-height: 430px; overflow-y: auto;"></div>
+      </div>
+      <div class="modal-footer" style="gap: 0.6rem;">
+        <button type="button" class="btn btn-outline hidden" id="btn-modal-diff-restore">⏪ Restore Backup Now</button>
+        <button type="button" class="btn btn-primary" data-close="modal-sentinel-diff">Close</button>
       </div>
     </div>
   </div>
@@ -1738,7 +1940,7 @@
   <div id="toast-container" class="toast-stack"></div>
 
   <!-- Core Dashboard Application Script & SENTINEL Security Controller -->
-  <script src="/static/js/dashboard.js?v=3.2.0"></script>
-  <script src="/static/js/sentinel.js?v=1.0.0"></script>
+  <script src="/static/js/dashboard.js?v=3.3.0"></script>
+  <script src="/static/js/sentinel.js?v=1.5.0"></script>
 </body>
 </html>

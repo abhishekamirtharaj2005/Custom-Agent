@@ -15,6 +15,7 @@ sentinel:
   memory_protection_enabled: true
   reversible_snapshots_enabled: true
   strict_subagent_isolation: true
+  protected_paths: []
   thresholds:
     low_risk: 20
     suspicious: 40
@@ -24,6 +25,13 @@ sentinel:
     enabled: false
     url: null
     fail_closed: true
+  budget:
+    daily_limit_usd: null
+    monthly_limit_usd: null
+    per_turn_warn_usd: null
+    warn_at_percent: 80
+    pause_on_limit: true
+    spike_multiplier: 3.0
 ```
 
 ### Field Reference
@@ -37,6 +45,7 @@ sentinel:
 | `sentinel.memory_protection_enabled` | `true` | Enables `MemoryGuard` write authorization, SHA-256 integrity checks, quarantine, and versioning |
 | `sentinel.reversible_snapshots_enabled` | `true` | Enables `ReversibleActionEngine` pre-mutation backups and diff previews |
 | `sentinel.strict_subagent_isolation` | `true` | Enables `AgentIsolationManager` capability tokens, scratch scopes, and stored tool ACL enforcement |
+| `sentinel.protected_paths` | `[]` | Personal folders or paths always blocked across all tools even when approvals are OFF |
 | `sentinel.thresholds.low_risk` | `20` | Threshold (`0–19` Normal, `20–39` Low risk) |
 | `sentinel.thresholds.suspicious` | `40` | Threshold (`40–59` Suspicious — requires additional human verification) |
 | `sentinel.thresholds.high_risk` | `60` | Threshold (`60–79` High risk — blocked or requires explicit approval) |
@@ -44,6 +53,12 @@ sentinel:
 | `sentinel.opa.enabled` | `false` | Enables external Open Policy Agent HTTP query (`POST <url>/v1/data/sentinel/allow`) |
 | `sentinel.opa.url` | `null` | OPA REST base URL (can also be supplied via `HERMCLAW_OPA_URL`) |
 | `sentinel.opa.fail_closed` | `true` | Denies requests if OPA is enabled but unreachable |
+| `sentinel.budget.daily_limit_usd` | `null` | Optional daily AI spending cap in USD (`null` disables cap) |
+| `sentinel.budget.monthly_limit_usd` | `null` | Optional monthly AI spending cap in USD (`null` disables cap) |
+| `sentinel.budget.per_turn_warn_usd` | `null` | Optional single-turn spend alert threshold in USD |
+| `sentinel.budget.warn_at_percent` | `80` | Fires early budget warning when daily/monthly spend reaches this percentage |
+| `sentinel.budget.pause_on_limit` | `true` | Automatically pauses paid cloud AI turns when budget is exceeded (free `$0.00` local models still run) |
+| `sentinel.budget.spike_multiplier` | `3.0` | Alerts when a paid turn exceeds `N x` recent paid-turn average |
 
 ## 2. Companion Tool & Backend Security Defaults (`tools.*`)
 

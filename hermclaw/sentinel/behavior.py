@@ -75,6 +75,12 @@ class BehavioralDeviationDetector:
         rl.set_limit("file_write", 45)
         return rl
 
+    def clear_windows(self) -> None:
+        """Reset sliding behavioral windows and denial streaks after operator resume."""
+        self._windows.clear()
+        self._denied_streak.clear()
+        self._rate_limiter = self._build_default_limiter()
+
     def record_denial(self, *, agent_id: str, task_id: Optional[str], tool_name: str, reason: str) -> None:
         """Track consecutive/repeated denied calls so escalation probing raises risk."""
         key = f"{agent_id}:{task_id or 'default'}"

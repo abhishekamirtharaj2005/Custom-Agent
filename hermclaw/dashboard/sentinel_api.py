@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from hermclaw.config import HermclawConfig, load_config
 from hermclaw.sentinel.behavior import BehaviorThresholds
+from hermclaw.sentinel.budget import BudgetSettings
 from hermclaw.sentinel.gateway import SentinelGateway
 from hermclaw.sentinel.models import PermissionRule
 from hermclaw.sentinel.permissions import is_protected_path
@@ -44,6 +45,13 @@ class AuthSessionRequest(BaseModel):
 class ApprovalDecisionRequest(BaseModel):
     approved: bool
     decided_by: str = "dashboard-operator"
+    scope: str = "once"  # once | task | always
+
+
+class ProtectedPathsRequest(BaseModel):
+    paths: Optional[list[str]] = None
+    add: Optional[str] = None
+    remove: Optional[str] = None
 
 
 class PermissionRuleRequest(BaseModel):
@@ -70,12 +78,40 @@ class ContainRequest(BaseModel):
     lock_network: bool = False
 
 
+class ResumeRequest(BaseModel):
+    reason: str = "Resumed by authorized operator via SENTINEL Dashboard"
+
+
+class ApprovalModeRequest(BaseModel):
+    mode: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
 class MemoryRollbackRequest(BaseModel):
     revision_id: int
 
 
 class MemoryQuarantineRequest(BaseModel):
     quarantined: bool = True
+
+
+class StopProcessRequest(BaseModel):
+    reason: str = "Stopped by operator via SENTINEL Dashboard"
+    stopped_by: str = "dashboard-operator"
+
+
+class SandboxNetworkRequest(BaseModel):
+    isolated: Optional[bool] = None
+    network: Optional[str] = None
+
+
+class BudgetSettingsRequest(BaseModel):
+    daily_limit_usd: Optional[float] = None
+    monthly_limit_usd: Optional[float] = None
+    per_turn_warn_usd: Optional[float] = None
+    warn_at_percent: Optional[int] = None
+    pause_on_limit: Optional[bool] = None
+    spike_multiplier: Optional[float] = None
 
 
 class IncidentResolveRequest(BaseModel):
@@ -396,6 +432,15 @@ def get_or_create_sentinel(svc: Any, hub: Optional[SentinelHub] = None) -> Senti
         intent_lock_ttl_seconds=float(cfg.sentinel.intent_lock_ttl_seconds),
         approval_timeout_seconds=float(cfg.sentinel.approval_timeout_seconds),
         approval_gate_mode=cfg.tools.approvals.mode,
+        protected_paths=list(cfg.sentinel.protected_paths),
+        budget_settings=BudgetSettings(
+            daily_limit_usd=cfg.sentinel.budget.daily_limit_usd,
+            monthly_limit_usd=cfg.sentinel.budget.monthly_limit_usd,
+            per_turn_warn_usd=cfg.sentinel.budget.per_turn_warn_usd,
+            warn_at_percent=cfg.sentinel.budget.warn_at_percent,
+            pause_on_limit=cfg.sentinel.budget.pause_on_limit,
+            spike_multiplier=cfg.sentinel.budget.spike_multiplier,
+        ),
         thresholds=BehaviorThresholds(
             low_risk=cfg.sentinel.thresholds.low_risk,
             suspicious=cfg.sentinel.thresholds.suspicious,
@@ -437,7 +482,10 @@ def _build_status_payload(sentinel: SentinelGateway) -> dict[str, Any]:
 
     return {
         "active": True,
+        "approval_mode": sentinel.approval_gate_mode,
         "policy_epoch": sentinel.policy_epoch,
+        "protected_paths": list(sentinel.permissions.protected_paths),
+        "task_grants_count": sum(len(v) for v in sentinel._task_grants.values()),
         "emergency": emergency,
         "thresholds": thresholds,
         "counts": {
@@ -448,6 +496,11 @@ def _build_status_payload(sentinel: SentinelGateway) -> dict[str, Any]:
             "agents": len(agents),
             "blocked_recent": blocked_recent,
             "audit_events_verified": chain.get("count", 0),
+            "live_processes": (
+                sentinel.emergency_controller.list_live_processes()["process_count"]
+                if sentinel.emergency_controller
+                else 0
+            ),
         },
         "max_recent_risk": max_risk,
         "audit_chain": chain,
@@ -565,12 +618,25 @@ def attach_sentinel_routes(
     async def decide_sentinel_approval(approval_id: str, req: ApprovalDecisionRequest) -> dict[str, Any]:
         if req.decided_by.startswith(("agent:", "llm:", "sub_", "tool:")):
             raise HTTPException(status_code=403, detail="Agents cannot approve SENTINEL approval requests.")
+        clean_scope = str(req.scope or "once").strip().lower()
+        if clean_scope not in ("once", "task", "always"):
+            raise HTTPException(status_code=400, detail="scope must be once, task, or always.")
         sentinel = get_or_create_sentinel(svc, hub)
-        ok = sentinel.resolve_approval(approval_id, approved=req.approved, decided_by=req.decided_by)
+        ok = sentinel.resolve_approval(
+            approval_id,
+            approved=req.approved,
+            decided_by=req.decided_by,
+            scope=clean_scope,
+        )
         if not ok:
             raise HTTPException(status_code=404, detail=f"Approval '{approval_id}' not found.")
-        hub.broadcast({"type": "approval_resolved", "approval_id": approval_id, "approved": req.approved})
-        return {"ok": True, "approval_id": approval_id, "approved": req.approved}
+        hub.broadcast({
+            "type": "approval_resolved",
+            "approval_id": approval_id,
+            "approved": req.approved,
+            "scope": clean_scope,
+        })
+        return {"ok": True, "approval_id": approval_id, "approved": req.approved, "scope": clean_scope}
 
     @app.get("/api/sentinel/audit")
     async def query_sentinel_audit(
@@ -688,6 +754,59 @@ def attach_sentinel_routes(
         hub.broadcast({"type": "snapshot_rolled_back", "snapshot_id": snapshot_id})
         return res
 
+    @app.get("/api/sentinel/recovery/snapshots/{snapshot_id}/diff")
+    async def diff_sentinel_snapshot(snapshot_id: str) -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        if not sentinel.reversible_engine:
+            raise HTTPException(status_code=400, detail="Reversible action engine disabled.")
+        res = sentinel.reversible_engine.get_snapshot_diff(snapshot_id)
+        if not res.get("ok"):
+            raise HTTPException(status_code=404, detail=res.get("error") or "Snapshot not found.")
+        return res
+
+    @app.get("/api/sentinel/memory/revisions/{revision_id}/diff")
+    async def diff_sentinel_memory_revision(revision_id: int) -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        if not sentinel.memory_guard:
+            raise HTTPException(status_code=400, detail="Memory protection engine disabled.")
+        res = sentinel.memory_guard.get_revision_diff(revision_id)
+        if not res.get("ok"):
+            raise HTTPException(status_code=404, detail=res.get("error") or "Memory revision not found.")
+        return res
+
+    @app.get("/api/sentinel/processes")
+    async def list_sentinel_processes() -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        if not sentinel.emergency_controller:
+            return {"processes": [], "process_count": 0, "active_tasks": [], "task_count": 0}
+        return sentinel.emergency_controller.list_live_processes()
+
+    @app.post("/api/sentinel/processes/{pid}/stop")
+    async def stop_sentinel_process(pid: int, req: StopProcessRequest = StopProcessRequest()) -> dict[str, Any]:
+        if req.stopped_by.startswith(("agent:", "llm:", "sub_", "tool:")):
+            raise HTTPException(status_code=403, detail="Agents cannot stop monitored processes via dashboard.")
+        sentinel = get_or_create_sentinel(svc, hub)
+        if not sentinel.emergency_controller:
+            raise HTTPException(status_code=400, detail="Emergency controller unavailable.")
+        res = sentinel.emergency_controller.stop_process(pid, authorized_by=req.stopped_by)
+        if not res.get("ok"):
+            raise HTTPException(status_code=404, detail=res.get("error") or f"Process {pid} not found.")
+        hub.broadcast({"type": "process_stopped", **res})
+        return res
+
+    @app.get("/api/sentinel/sandbox-network")
+    async def get_sentinel_sandbox_network() -> dict[str, Any]:
+        return svc.get_sandbox_network()
+
+    @app.post("/api/sentinel/sandbox-network")
+    async def set_sentinel_sandbox_network(req: SandboxNetworkRequest) -> dict[str, Any]:
+        try:
+            res = svc.set_sandbox_network(isolated=req.isolated, network=req.network)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.broadcast({"type": "sandbox_network_updated", **res})
+        return {"ok": True, **res}
+
     @app.post("/api/sentinel/emergency/kill-switch")
     async def toggle_sentinel_kill_switch(req: KillSwitchRequest) -> dict[str, Any]:
         sentinel = get_or_create_sentinel(svc, hub)
@@ -703,6 +822,8 @@ def attach_sentinel_routes(
                 authorized_by="dashboard-operator",
                 reason=req.reason or "Resumed via dashboard",
             )
+            if sentinel.behavior_detector is not None:
+                sentinel.behavior_detector.clear_windows()
         sentinel.bump_policy_epoch()
         hub.broadcast({"type": "emergency_state", "emergency": state})
         return {"ok": True, "emergency": state}
@@ -722,6 +843,97 @@ def attach_sentinel_routes(
         sentinel.bump_policy_epoch()
         hub.broadcast({"type": "emergency_state", "emergency": state})
         return {"ok": True, "emergency": state}
+
+    @app.post("/api/sentinel/emergency/resume")
+    async def resume_sentinel_operations(req: ResumeRequest = ResumeRequest()) -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        if not sentinel.emergency_controller:
+            raise HTTPException(status_code=400, detail="Emergency controller unavailable.")
+        state = sentinel.emergency_controller.resume(
+            authorized_by="dashboard-operator",
+            reason=req.reason or "Resumed via dashboard",
+            restore_network=True,
+        )
+        if sentinel.behavior_detector is not None:
+            sentinel.behavior_detector.clear_windows()
+        sentinel.bump_policy_epoch()
+        hub.broadcast({"type": "emergency_state", "emergency": state})
+        return {"ok": True, "emergency": state}
+
+    @app.get("/api/sentinel/approval-mode")
+    async def get_sentinel_approval_mode() -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        info = svc.get_approval_mode() if hasattr(svc, "get_approval_mode") else {
+            "mode": sentinel.approval_gate_mode,
+            "enabled": sentinel.approval_gate_mode != "off",
+        }
+        return info
+
+    @app.post("/api/sentinel/approval-mode")
+    async def set_sentinel_approval_mode(req: ApprovalModeRequest) -> dict[str, Any]:
+        target_mode = req.mode
+        if target_mode is None and req.enabled is not None:
+            target_mode = "smart" if req.enabled else "off"
+        if not target_mode:
+            raise HTTPException(status_code=400, detail="Provide either 'mode' (manual|smart|off) or 'enabled' (bool).")
+        try:
+            result = svc.set_approval_mode(target_mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        sentinel = get_or_create_sentinel(svc, hub)
+        sentinel.approval_gate_mode = result["mode"]
+        sentinel.bump_policy_epoch()
+        hub.broadcast({"type": "approval_mode_changed", "mode": result["mode"], "enabled": result["enabled"]})
+        return {"ok": True, **result}
+
+    @app.get("/api/sentinel/presets")
+    async def list_sentinel_presets() -> dict[str, Any]:
+        return svc.get_safety_presets()
+
+    @app.post("/api/sentinel/presets/{preset_id}")
+    async def apply_sentinel_preset(preset_id: str) -> dict[str, Any]:
+        try:
+            res = svc.apply_safety_preset(preset_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.broadcast({"type": "preset_applied", **res})
+        return {"ok": True, **res}
+
+    @app.get("/api/sentinel/protected-paths")
+    async def get_sentinel_protected_paths() -> dict[str, Any]:
+        return {"paths": svc.get_protected_paths()}
+
+    @app.post("/api/sentinel/protected-paths")
+    async def update_sentinel_protected_paths(req: ProtectedPathsRequest) -> dict[str, Any]:
+        current = svc.get_protected_paths()
+        if req.paths is not None:
+            next_paths = list(req.paths)
+        else:
+            next_paths = list(current)
+            if req.add:
+                val = str(req.add).strip()
+                if val and val.lower() not in {p.lower() for p in next_paths}:
+                    next_paths.append(val)
+            if req.remove:
+                rm_low = str(req.remove).strip().lower()
+                next_paths = [p for p in next_paths if p.strip().lower() != rm_low]
+        updated = svc.set_protected_paths(next_paths)
+        hub.broadcast({"type": "protected_paths_updated", "paths": updated})
+        return {"ok": True, "paths": updated}
+
+    @app.get("/api/sentinel/budget")
+    async def get_sentinel_budget() -> dict[str, Any]:
+        return await svc.get_budget_status()
+
+    @app.post("/api/sentinel/budget")
+    async def update_sentinel_budget(req: BudgetSettingsRequest) -> dict[str, Any]:
+        try:
+            svc.update_budget_settings(req.model_dump(), fields_set=set(req.model_fields_set))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        status = await svc.get_budget_status()
+        hub.broadcast({"type": "budget_updated", "budget": status})
+        return {"ok": True, **status}
 
     @app.websocket("/ws/sentinel")
     async def ws_sentinel(websocket: WebSocket) -> None:

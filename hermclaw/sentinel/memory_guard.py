@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import difflib
 import time
 import uuid
 from pathlib import Path
@@ -314,6 +315,45 @@ class MemoryGuard:
         return {
             "provenance": [dict(r) for r in prov_rows],
             "revisions": [dict(r) for r in rev_rows],
+        }
+
+    def get_revision_diff(self, revision_id: int, *, max_chars: int = 4000) -> dict[str, Any]:
+        """Return before/after text and unified diff for a memory revision before rolling back."""
+        with self._store._lock:
+            rev = self._store._db.execute(
+                "SELECT * FROM memory_revisions WHERE revision_id = ?",
+                (revision_id,),
+            ).fetchone()
+        if rev is None:
+            return {"ok": False, "error": f"Revision {revision_id} not found."}
+
+        before_full = str(sanitize_for_log(str(rev["previous_content"] or "")))
+        after_full = str(sanitize_for_log(str(rev["new_content"] or "")))
+        before = before_full[:max_chars]
+        after = after_full[:max_chars]
+        diff_lines = list(
+            difflib.unified_diff(
+                before.splitlines(),
+                after.splitlines(),
+                fromfile=f"rev_{revision_id}_before",
+                tofile=f"rev_{revision_id}_after",
+                lineterm="",
+            )
+        )
+        diff_text = "\n".join(diff_lines)
+        return {
+            "ok": True,
+            "kind": "memory_revision",
+            "revision_id": int(revision_id),
+            "store_name": rev["store_name"],
+            "record_id": rev["record_id"],
+            "changed_by": rev["changed_by"],
+            "before_label": "Previous Version (Will Restore To This)",
+            "after_label": "Modified Version",
+            "before": before,
+            "after": after,
+            "unified_diff": diff_text[:max_chars],
+            "truncated": len(before_full) > max_chars or len(after_full) > max_chars or len(diff_text) > max_chars,
         }
 
     def rollback_revision(
