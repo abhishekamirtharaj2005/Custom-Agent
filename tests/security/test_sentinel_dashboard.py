@@ -805,3 +805,79 @@ def test_thresholds_phone_alerts_and_security_report_download(tmp_path: Path, mo
     assert "decision,risk_score" in rep_csv.text
 
     assert client.get("/api/sentinel/report?format=xml").status_code == 400
+
+
+def test_sentinel_remote_control_alerts_toggle_and_poll_once(tmp_path: Path, monkeypatch) -> None:
+    """Verify remote_control_enabled saves cleanly and /api/sentinel/alerts/poll-once processes Telegram updates."""
+    from contextlib import asynccontextmanager
+
+    app, svc, token = _setup_app(tmp_path, monkeypatch)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    sent_payloads: list[tuple[str, dict]] = []
+
+    class _Resp:
+        def __init__(self, data: dict) -> None:
+            self._data = data
+            self.status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._data
+
+    class _MockHttp:
+        async def post(self, url: str, json=None):
+            method = url.rsplit("/", 1)[-1]
+            sent_payloads.append((method, dict(json or {})))
+            if method == "getUpdates":
+                return _Resp({
+                    "ok": True,
+                    "result": [
+                        {
+                            "update_id": 501,
+                            "message": {"chat": {"id": 5551234}, "text": "/status"},
+                        }
+                    ],
+                })
+            return _Resp({"ok": True, "result": {"message_id": 1}})
+
+    @asynccontextmanager
+    async def _factory():
+        yield _MockHttp()
+
+    with TestClient(app) as client:
+        client.headers.update(headers)
+        save_res = client.post(
+            "/api/sentinel/alerts",
+            json={
+                "enabled": True,
+                "notify_on_approval": True,
+                "remote_control_enabled": True,
+                "telegram_chat_id": "5551234",
+                "telegram_bot_token": "tg-remote-secret-123",
+            },
+        )
+        assert save_res.status_code == 200
+        body = save_res.json()
+        assert body["remote_control_enabled"] is True
+        assert body["remote_control_ready"] is True
+
+        sen = get_or_create_sentinel(svc, svc._sentinel_hub)
+        sen.alert_notifier._client_factory = _factory
+        poll_res = client.post("/api/sentinel/alerts/poll-once")
+        assert poll_res.status_code == 200
+        pj = poll_res.json()
+        assert pj["ok"] is True
+        assert pj["processed"] == 1
+        assert any(
+            m == "sendMessage" and "Hermclaw SENTINEL Status" in p.get("text", "")
+            for m, p in sent_payloads
+        )
+
+        # Ensure disabling remote_control_enabled turns off polling cleanly before exit
+        off_res = client.post("/api/sentinel/alerts", json={"remote_control_enabled": False})
+        assert off_res.status_code == 200
+        assert off_res.json()["remote_control_enabled"] is False
+        assert off_res.json()["polling_active"] is False

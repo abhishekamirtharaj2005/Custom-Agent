@@ -731,3 +731,154 @@ async def test_codebase_hardening_ssrf_mcp_patch_git_and_schema(tmp_path: Path) 
     sched.register_profile(pr, hb_off, [])
     assert sched._scheduler.get_job("heartbeat:default") is None
     assert sched._scheduler.get_job("job_a") is None
+
+
+@pytest.mark.asyncio
+async def test_two_way_phone_control_approvals_and_emergency(tmp_path: Path, monkeypatch) -> None:
+    """Verify 2-way Telegram inline button approvals, constant-time chat verification, & emergency control."""
+    from contextlib import asynccontextmanager
+    from hermclaw.sentinel.alerts import AlertSettings
+    from hermclaw.sentinel.models import GatewayDecision
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot-secret-2way")
+    calls: list[tuple[str, dict]] = []
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"ok": True, "result": []}
+
+    class _MockHttp:
+        async def post(self, url: str, json=None):
+            method = url.rsplit("/", 1)[-1]
+            calls.append((method, dict(json or {})))
+            return _Resp()
+
+    @asynccontextmanager
+    async def _factory():
+        yield _MockHttp()
+
+    store = SentinelStore(db_path=tmp_path / "sentinel.db", key_path=tmp_path / ".sentinel_key")
+    sen = SentinelGateway(
+        store=store,
+        approval_timeout_seconds=5.0,
+        alert_settings=AlertSettings(
+            enabled=True,
+            notify_on_approval=True,
+            remote_control_enabled=True,
+            telegram_chat_id="999001",
+        ),
+        home_provider=lambda: tmp_path,
+    )
+    sen.alert_notifier._client_factory = _factory
+    sen.alert_notifier.attach_gateway(
+        sen,
+        spend_getter=lambda: {
+            "config": {"daily_limit_usd": 5.0, "monthly_limit_usd": 20.0},
+            "spend": {"today_usd": 0.42, "month_usd": 2.15},
+            "banner_message": "Spending is healthy.",
+        },
+    )
+    ui_events: list[dict] = []
+    # 1. Even with event_listener=None, 2-way phone approval stays open for human decision
+    assert sen.alert_notifier.can_receive_remote_approvals() is True
+    ctx = ExecutionContext(agent_id="main", principal_id="operator", task_id="tsk_phone1", session_id="s1")
+    decision = GatewayDecision(
+        allowed=False,
+        decision="require_approval",
+        operation="write",
+        target_resource=str(tmp_path / "notes.md"),
+        reason="Confirm writing notes.md",
+        risk_score=55,
+        risk_level="suspicious",
+    )
+
+    try:
+        wait_task = asyncio.create_task(
+            sen.request_human_approval(
+                tool_name="file_write",
+                args={"path": "notes.md"},
+                decision=decision,
+                context=ctx,
+            )
+        )
+        await asyncio.sleep(0.05)
+
+        pending = sen.store.list_approvals(status="pending", limit=20)
+        assert len(pending) == 1
+        ap_id = pending[0].approval_id
+
+        # Outbound Telegram approval card must carry 1-tap inline buttons
+        send_calls = [p for m, p in calls if m == "sendMessage"]
+        assert send_calls
+        kb = send_calls[0]["reply_markup"]["inline_keyboard"]
+        assert kb[0][0]["callback_data"] == f"ap:once:{ap_id}"
+        assert kb[0][1]["callback_data"] == f"ap:task:{ap_id}"
+        assert kb[1][0]["callback_data"] == f"ap:deny:{ap_id}"
+
+        # Unauthorized chat ID must fail closed
+        bad_cb = await sen.alert_notifier.handle_telegram_update({
+            "update_id": 100,
+            "callback_query": {
+                "id": "cb_bad",
+                "from": {"id": 888000},
+                "message": {"message_id": 11, "chat": {"id": 888000}},
+                "data": f"ap:once:{ap_id}",
+            },
+        })
+        assert bad_cb["ok"] is False and bad_cb["reason"] == "unauthorized"
+        assert not wait_task.done()
+
+        # Re-attach event listener now to verify live desktop broadcast on phone tap
+        sen.event_listener = ui_events.append
+        ok_cb = await sen.alert_notifier.handle_telegram_update({
+            "update_id": 101,
+            "callback_query": {
+                "id": "cb_ok",
+                "from": {"id": 999001},
+                "message": {"message_id": 11, "chat": {"id": 999001}},
+                "data": f"ap:task:{ap_id}",
+            },
+        })
+        assert ok_cb["ok"] is True
+        approved, ret_id = await asyncio.wait_for(wait_task, timeout=2.0)
+        assert approved is True and ret_id == ap_id
+        assert any(e.get("type") == "approval_resolved" and e.get("scope") == "task" for e in ui_events)
+
+        saved_ap = next(r for r in sen.store.list_approvals(status=None, limit=50) if r.approval_id == ap_id)
+        assert saved_ap.status == "approved"
+        assert saved_ap.decided_by == "telegram:999001"
+
+        # 2. Phone commands: /status, /budget, /kill, /contain, /resume
+        calls.clear()
+        st = await sen.alert_notifier.handle_telegram_update({
+            "update_id": 102,
+            "message": {"chat": {"id": 999001}, "text": "/status"},
+        })
+        assert st["ok"] is True and "$0.420 today" in st["reply"]
+
+        await sen.alert_notifier.handle_telegram_update({
+            "update_id": 103,
+            "message": {"chat": {"id": 999001}, "text": "/kill"},
+        })
+        assert sen.emergency_controller.get_state()["mode"] == "kill_switch"
+
+        await sen.alert_notifier.handle_telegram_update({
+            "update_id": 104,
+            "message": {"chat": {"id": 999001}, "text": "/resume"},
+        })
+        assert sen.emergency_controller.get_state()["mode"] == "normal"
+
+        # Unauthorized text command must fail closed
+        bad_msg = await sen.alert_notifier.handle_telegram_update({
+            "update_id": 105,
+            "message": {"chat": {"id": 12345}, "text": "/kill"},
+        })
+        assert bad_msg["ok"] is False and bad_msg["reason"] == "unauthorized"
+        assert sen.emergency_controller.get_state()["mode"] == "normal"
+    finally:
+        store.close()

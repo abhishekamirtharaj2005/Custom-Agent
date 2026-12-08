@@ -366,6 +366,8 @@
             <!-- Chat Input Row -->
             <div class="chat-input-wrapper">
               <div class="slash-commands-hint" id="slash-commands-hint">
+                <span class="slash-chip" data-cmd="/preview">/preview &lt;task&gt;</span>
+                <span class="slash-chip" data-cmd="/council">/council &lt;question&gt;</span>
                 <span class="slash-chip" data-cmd="/model">/model &lt;name&gt;</span>
                 <span class="slash-chip" data-cmd="/models">/models</span>
                 <span class="slash-chip" data-cmd="/reflect">/reflect</span>
@@ -373,6 +375,12 @@
               </div>
               <div class="input-controls-row">
                 <textarea id="chat-input-textarea" rows="2" placeholder="Send a message to Hermclaw... (Press Enter to send, Shift+Enter for newline)"></textarea>
+                <button class="btn btn-outline" id="btn-dry-run-preview" type="button" title="Dry-run preview: see steps, approvals &amp; estimated cost without running anything">
+                  <span>🔍 Preview</span>
+                </button>
+                <button class="btn btn-outline" id="btn-chat-council" type="button" title="Multi-AI Council: ask multiple configured AI models in parallel and compare a synthesized consensus">
+                  <span>🏛️ Council</span>
+                </button>
                 <button class="btn btn-outline btn-mic" id="btn-mic-ptt" type="button" title="Click or hold to talk (Push-to-Talk)">
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
@@ -526,6 +534,7 @@
           <button class="tab-subnav-btn" data-memtab="user">USER.md (User Facts)</button>
           <button class="tab-subnav-btn" data-memtab="soul">SOUL.md (Personality & Behavior)</button>
           <button class="tab-subnav-btn" data-memtab="vector">🔍 Vector Memory Search</button>
+          <button class="tab-subnav-btn" data-memtab="vault">📚 Knowledge Vault (Ask My Files)</button>
         </div>
 
         <!-- Markdown File Editor -->
@@ -545,6 +554,45 @@
           </div>
           <div class="vector-results-list" id="vector-results-list">
             <div class="empty-state-card">Enter a query above to search embeddings in vector_memory.db</div>
+          </div>
+        </div>
+
+        <!-- Private Knowledge Vault ("Ask My Files") -->
+        <div class="vector-search-container hidden" id="vault-files-box">
+          <div style="margin-bottom:0.85rem; padding:0.75rem 0.9rem; border-radius:8px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.25); font-size:0.85rem; color:rgba(255,255,255,0.86);">
+            <strong>100% Local Private Library:</strong> Upload PDFs, Word (.docx), Markdown, TXT, CSV, JSON, YAML, or HTML files. SENTINEL scans every uploaded page for hidden instructions before indexing so Chat and Search can answer with exact page &amp; file citations.
+          </div>
+
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:0.85rem; margin-bottom:0.9rem;">
+            <div class="col-card" style="padding:0.9rem;">
+              <label class="input-label" for="vault-file-input">Upload Files to Vault</label>
+              <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+                <input type="file" id="vault-file-input" class="form-control" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.html,.htm,.log" style="flex:1; min-width:170px;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-vault-upload">📤 Add to Vault</button>
+              </div>
+            </div>
+            <div class="col-card" style="padding:0.9rem;">
+              <label class="input-label" for="vault-folder-input">Or Index a Local Folder (Docs / Notes)</label>
+              <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+                <input type="text" id="vault-folder-input" class="form-control font-mono" placeholder="e.g. C:\Users\you\Documents\ProjectNotes" style="flex:1; min-width:170px;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-vault-import-folder">📁 Scan Folder</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="search-bar-row" style="margin-bottom:0.85rem;">
+            <input type="text" id="vault-ask-input" placeholder="Ask a question across your uploaded PDFs &amp; notes (e.g. 'What is the refund deadline in contract.pdf?')...">
+            <button type="button" class="btn btn-primary" id="btn-vault-ask">🔎 Ask My Files</button>
+          </div>
+
+          <div id="vault-answer-box" class="col-card hidden" style="padding:0.95rem; margin-bottom:0.9rem; border-color:rgba(56,189,248,0.4);"></div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+            <h4 style="margin:0; font-size:0.92rem;">Indexed Private Files (<span id="vault-docs-count">0</span>)</h4>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-vault-refresh">🔄 Refresh</button>
+          </div>
+          <div class="vector-results-list" id="vault-docs-list">
+            <div class="empty-state-card">No private files indexed yet. Upload a PDF or Markdown file above to start.</div>
           </div>
         </div>
       </section>
@@ -1331,6 +1379,99 @@
           </div>
           <pre id="worktree-diff-panel" class="code-shell-pre workflows-output-box hidden"></pre>
         </div>
+
+        <!-- Hands-Free Automations & Schedule Studio -->
+        <div class="full-width-card" style="margin-top: 1.25rem;" id="schedule-studio-card">
+          <div class="card-header" style="flex-wrap:wrap; gap:0.75rem;">
+            <div>
+              <h3 class="card-title">⏰ Hands-Free Automations &amp; Schedule Studio</h3>
+              <span class="card-hint">Schedule recurring morning briefings, daily checks, &amp; background tasks with plain-English timing previews</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-schedules-refresh">🔄 Sync Schedules</button>
+          </div>
+
+          <!-- Heartbeat Check-In Config -->
+          <div style="padding:0.75rem 0.9rem; margin-bottom:1rem; border-radius:8px; background:rgba(15,23,42,0.55); border:1px solid rgba(255,255,255,0.08); display:flex; flex-wrap:wrap; gap:0.85rem; align-items:center; justify-content:space-between;">
+            <div style="display:flex; flex-wrap:wrap; gap:0.85rem; align-items:center;">
+              <strong style="font-size:0.88rem;">💓 Automatic Check-In (Heartbeat)</strong>
+              <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.84rem; cursor:pointer;">
+                <input type="checkbox" id="hb-enabled-checkbox" checked>
+                <span>Enabled</span>
+              </label>
+              <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.84rem;">
+                <span>Every:</span>
+                <input type="text" id="hb-every-input" class="form-control font-mono" value="30m" style="width:74px; padding:0.25rem 0.45rem;">
+              </label>
+              <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.84rem; cursor:pointer;">
+                <input type="checkbox" id="hb-show-alerts-checkbox" checked>
+                <span>Send alerts</span>
+              </label>
+              <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.84rem; cursor:pointer;">
+                <input type="checkbox" id="hb-show-ok-checkbox">
+                <span>Report OK ticks</span>
+              </label>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-hb-save">💾 Save Check-In</button>
+          </div>
+
+          <!-- Create / Edit Recurring Cron Job -->
+          <div class="tasks-lower-grid" style="align-items:start;">
+            <div class="col-card" style="padding:0.95rem;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+                <h4 style="margin:0; font-size:0.95rem;">+ Add / Edit Scheduled Task</h4>
+                <select id="sched-template-select" class="form-control" style="max-width:210px; padding:0.25rem 0.45rem;">
+                  <option value="">Load starter automation...</option>
+                </select>
+              </div>
+              <form id="form-schedule-job" class="workflows-form-stack">
+                <div class="workflows-inline-fields">
+                  <div>
+                    <label class="input-label" for="sched-job-id-input">Name / ID</label>
+                    <input type="text" id="sched-job-id-input" class="form-control font-mono" placeholder="morning-briefing">
+                  </div>
+                  <div>
+                    <label class="input-label" for="sched-cron-preset-select">Frequency Preset</label>
+                    <select id="sched-cron-preset-select" class="form-control">
+                      <option value="">Custom cron expression...</option>
+                      <option value="0 9 * * *">Daily at 9:00 AM (0 9 * * *)</option>
+                      <option value="0 18 * * 1-5">Weekdays at 6:00 PM (0 18 * * 1-5)</option>
+                      <option value="0 * * * *">Every Hour (0 * * * *)</option>
+                      <option value="0 */4 * * *">Every 4 Hours (0 */4 * * *)</option>
+                      <option value="0 20 * * 0">Every Sunday 8:00 PM (0 20 * * 0)</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label class="input-label" for="sched-cron-expr-input">Cron Schedule (5 fields)</label>
+                  <input type="text" id="sched-cron-expr-input" class="form-control font-mono" value="0 9 * * *" placeholder="0 9 * * *">
+                  <div id="sched-cron-preview" style="margin-top:0.35rem; font-size:0.8rem; color:#38bdf8;">Checking schedule preview...</div>
+                </div>
+                <div>
+                  <label class="input-label" for="sched-job-prompt-input">What should Hermclaw do automatically?</label>
+                  <textarea id="sched-job-prompt-input" class="form-control" rows="3" placeholder="e.g. Check my open tasks and give me a crisp morning summary..."></textarea>
+                </div>
+                <div>
+                  <button type="submit" class="btn btn-primary btn-sm" id="btn-sched-save-job">⏰ Save Scheduled Automation</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="col-card" style="padding:0.95rem;">
+              <h4 style="margin:0 0 0.65rem 0; font-size:0.95rem;">📅 Active Recurring Automations</h4>
+              <div id="sched-jobs-list" class="workflows-list-stack">
+                <div class="empty-state-card">No scheduled cron automations configured yet.</div>
+              </div>
+              <h4 style="margin:1rem 0 0.5rem 0; font-size:0.9rem;">⏱️ Quick Reminders &amp; Timers</h4>
+              <div id="sched-timers-list" class="workflows-list-stack">
+                <div class="text-dim text-sm">No quick agent timers active.</div>
+              </div>
+              <h4 style="margin:1rem 0 0.5rem 0; font-size:0.9rem;">📜 Recent Run Output</h4>
+              <div id="sched-history-list" class="workflows-list-stack">
+                <div class="text-dim text-sm">No manual or scheduled runs recorded yet.</div>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 12: SENTINEL SECURITY & DEFENSE GATEWAY -->
@@ -1775,6 +1916,7 @@
               </div>
               <div style="display:flex; gap:0.4rem; flex-wrap:wrap;" id="alerts-channel-badges">
                 <span class="badge" id="alerts-badge-telegram">Telegram: Off</span>
+                <span class="badge" id="alerts-badge-remote">2-Way Control: Off</span>
                 <span class="badge" id="alerts-badge-discord">Discord: Off</span>
                 <span class="badge" id="alerts-badge-slack">Slack: Off</span>
                 <span class="badge" id="alerts-badge-custom">Custom: Off</span>
@@ -1802,6 +1944,14 @@
                   <input type="checkbox" id="alerts-on-approval-checkbox">
                   <span>Approval needed</span>
                 </label>
+                <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-size:0.85rem; color: var(--neon-cyan, #38bdf8);">
+                  <input type="checkbox" id="alerts-remote-control-checkbox">
+                  <span>2-Way Phone Control (Telegram 1-tap Allow/Deny + /status, /kill, /resume)</span>
+                </label>
+              </div>
+              <div style="margin-bottom:0.85rem; padding:0.55rem 0.75rem; border-radius:8px; background:rgba(56,189,248,0.06); border:1px solid rgba(56,189,248,0.18); font-size:0.8rem; color:rgba(255,255,255,0.78);" id="alerts-remote-commands-hint">
+                <strong style="color:#e2e8f0;">Telegram Phone Commands:</strong>
+                <code>/status</code> &bull; <code>/pending</code> &bull; <code>/approve &lt;id&gt;</code> &bull; <code>/deny &lt;id&gt;</code> &bull; <code>/budget</code> &bull; <code>/contain</code> &bull; <code>/kill</code> &bull; <code>/resume</code> &mdash; Only your matching Telegram Chat ID can approve or run commands.
               </div>
               <div class="budget-form-grid">
                 <div>
@@ -1832,6 +1982,7 @@
               <div style="margin-top: 0.9rem; display:flex; gap:0.65rem; flex-wrap:wrap;">
                 <button type="submit" class="btn btn-sm btn-primary">💾 Save Phone Alert Settings</button>
                 <button type="button" class="btn btn-sm btn-outline" id="btn-alerts-send-test">🔔 Send Test Message</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btn-alerts-poll-once">🔄 Check Phone Replies</button>
               </div>
             </form>
           </div>
@@ -2064,7 +2215,7 @@
   <div id="toast-container" class="toast-stack"></div>
 
   <!-- Core Dashboard Application Script & SENTINEL Security Controller -->
-  <script src="/static/js/dashboard.js?v=3.3.0"></script>
-  <script src="/static/js/sentinel.js?v=1.6.0"></script>
+  <script src="/static/js/dashboard.js?v=3.7.0"></script>
+  <script src="/static/js/sentinel.js?v=1.7.0"></script>
 </body>
 </html>

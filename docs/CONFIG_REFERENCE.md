@@ -168,6 +168,7 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 | `sentinel.alerts.notify_on_emergency` | bool | `true` | Send phone/chat alert when Containment or Kill Switch mode toggles |
 | `sentinel.alerts.notify_on_budget` | bool | `true` | Send phone/chat alert on budget warnings, limits, or spending spikes |
 | `sentinel.alerts.notify_on_approval` | bool | `false` | Send phone/chat alert whenever human approval is needed |
+| `sentinel.alerts.remote_control_enabled` | bool | `false` | Enable 2-way Telegram phone control (1-tap Allow/Deny buttons + `/status`, `/pending`, `/kill`, `/contain`, `/resume`, `/budget` commands) |
 | `sentinel.alerts.telegram_chat_id` | string \| null | `null` | Telegram chat/user ID to receive SENTINEL alerts |
 | `sentinel.alerts.telegram_bot_token_env` | string | `"TELEGRAM_BOT_TOKEN"` | Environment/.env variable storing Telegram bot token |
 | `sentinel.alerts.discord_webhook_url_env` | string | `"SENTINEL_DISCORD_WEBHOOK_URL"` | Environment/.env variable storing Discord HTTPS webhook URL |

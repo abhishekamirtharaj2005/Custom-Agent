@@ -129,7 +129,10 @@ function switchTab(tabId) {
   }
   else if (tabId === 'skills') loadSkills();
   else if (tabId === 'graph') loadLearningGraph();
-  else if (tabId === 'memory') loadMemoryFile(state.activeMemTab);
+  else if (tabId === 'memory') {
+    if (state.activeMemTab === 'vault') loadVaultDocuments();
+    else if (state.activeMemTab !== 'vector') loadMemoryFile(state.activeMemTab);
+  }
   else if (tabId === 'tasks') { loadKanban(); loadTodos(); loadGoals(); }
   else if (tabId === 'workflows') { loadWorkflowsAndSwarm(); }
   else if (tabId === 'tools') loadToolsCatalog();
@@ -565,9 +568,20 @@ function setupChatHandlers() {
 
   btnVoiceStop?.addEventListener('click', stopVoicePlayback);
 
-  const sendMessage = async () => {
-    const text = input.value.trim();
+  const sendMessage = async (overrideText = null, { clearInput = true } = {}) => {
+    const text = (overrideText !== null ? String(overrideText) : input.value).trim();
     if (!text) return;
+
+    if (text.toLowerCase().startsWith('/preview ')) {
+      if (clearInput) input.value = text.slice(9).trim();
+      await runDryRunPreview(text.slice(9).trim());
+      return;
+    }
+    if (text.toLowerCase().startsWith('/council ')) {
+      if (clearInput) input.value = text.slice(9).trim();
+      await runChatCouncil(text.slice(9).trim());
+      return;
+    }
 
     if (!state.activeSessionId) {
       // Auto-create session
@@ -590,7 +604,7 @@ function setupChatHandlers() {
       <div class="msg-bubble">${escapeHtml(text)}</div>
     `;
     stream.appendChild(userRow);
-    input.value = '';
+    if (clearInput) input.value = '';
     stream.scrollTop = stream.scrollHeight;
 
     // Show Thinking Pill
@@ -768,6 +782,156 @@ function setupChatHandlers() {
       }
     } catch (err) {
       showToast('Error communicating with agent', 'error');
+    } finally {
+      pill.classList.add('hidden');
+    }
+  };
+
+  window._dryRunSendFn = (promptText) => {
+    stopVoicePlayback();
+    return sendMessage(promptText, { clearInput: false });
+  };
+
+  const runDryRunPreview = async (explicitText = null) => {
+    const raw = (explicitText !== null ? String(explicitText) : input.value).trim();
+    if (!raw) {
+      showToast('Type a task first to see a Dry-Run Preview.', 'info');
+      return;
+    }
+    const stream = document.getElementById('chat-messages-stream');
+    const pill = document.getElementById('agent-thinking-pill');
+    const modelSelectEl = document.getElementById('chat-model-select');
+    const selectedOpt = modelSelectEl?.selectedOptions ? modelSelectEl.selectedOptions[0] : null;
+    const selectedModel = selectedOpt?.value || modelSelectEl?.value;
+    const selectedProvider = selectedOpt?.dataset?.provider;
+
+    pill.classList.remove('hidden');
+    try {
+      const res = await fetch('/api/chat/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: raw,
+          model: selectedModel || undefined,
+          provider: selectedProvider || undefined,
+          use_ai: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || 'Dry-run preview failed', 'error');
+        return;
+      }
+
+      window._dryRunPrompts = window._dryRunPrompts || [];
+      const promptIdx = window._dryRunPrompts.push(raw) - 1;
+      const costInfo = data.cost_estimate || {};
+      const costTxt = costInfo.is_free
+        ? `$0.00 (Free / Local ${escapeHtml(costInfo.model || '')})`
+        : `~$${Number(costInfo.min_usd || 0).toFixed(4)} – $${Number(costInfo.max_usd || 0).toFixed(4)} (${escapeHtml(costInfo.model || '')})`;
+      const warns = [...(data.blocked_warnings || []), ...(data.approval_reasons || [])];
+      const warnHtml = warns.length
+        ? `<div style="margin:0.5rem 0; padding:0.5rem 0.65rem; border-radius:6px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); font-size:0.82rem;">${warns.map(w => `<div>⚠️ ${escapeHtml(w)}</div>`).join('')}</div>`
+        : '<div style="margin:0.4rem 0; font-size:0.82rem; color:#4ade80;">✓ No security blocks expected for this prompt.</div>';
+      const stepsHtml = (data.steps || []).map((s, i) => `<div style="margin:0.2rem 0;">${i + 1}. ${escapeHtml(String(s))}</div>`).join('');
+      const toolsHtml = (data.expected_tools || []).slice(0, 10).map(t => `<span class="badge">${escapeHtml(t)}</span>`).join(' ');
+
+      const card = document.createElement('div');
+      card.className = 'chat-msg-row assistant';
+      card.innerHTML = `
+        <div class="msg-avatar assistant">🔍</div>
+        <div class="msg-bubble" style="border-color: rgba(56,189,248,0.45); background: rgba(15,23,42,0.85);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.45rem;">
+            <strong style="color:#38bdf8;">Dry-Run Task Preview (Zero Actions Executed)</strong>
+            <span class="badge">${escapeHtml(String(data.approval_mode || 'smart').toUpperCase())} GATE</span>
+          </div>
+          <div style="font-size:0.82rem; margin-bottom:0.4rem;"><strong>Estimated Cost:</strong> ${costTxt}</div>
+          ${warnHtml}
+          <div style="font-size:0.82rem; font-weight:600; margin-top:0.45rem;">Planned Steps:</div>
+          <div style="font-size:0.83rem; line-height:1.45; margin-bottom:0.55rem;">${stepsHtml}</div>
+          <div style="margin-bottom:0.65rem; display:flex; gap:0.3rem; flex-wrap:wrap;">${toolsHtml}</div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-primary" data-action="dryrun-approve" data-dryrun-idx="${promptIdx}">🚀 Approve &amp; Run Task</button>
+            <button type="button" class="btn btn-sm btn-outline" data-action="dryrun-edit" data-dryrun-idx="${promptIdx}">✎ Edit Prompt</button>
+          </div>
+        </div>
+      `;
+      stream.appendChild(card);
+      stream.scrollTop = stream.scrollHeight;
+    } catch (_) {
+      showToast('Failed to generate dry-run preview.', 'error');
+    } finally {
+      pill.classList.add('hidden');
+    }
+  };
+
+  const runChatCouncil = async (explicitText = null) => {
+    const raw = (explicitText !== null ? String(explicitText) : input.value).trim();
+    if (!raw) {
+      showToast('Type a question first for Multi-AI Council.', 'info');
+      return;
+    }
+    const stream = document.getElementById('chat-messages-stream');
+    const userRow = document.createElement('div');
+    userRow.className = 'chat-msg-row user';
+    userRow.innerHTML = `
+      <div class="msg-avatar user">👤</div>
+      <div class="msg-bubble"><span class="badge" style="margin-right:0.4rem;">🏛️ COUNCIL</span>${escapeHtml(raw)}</div>
+    `;
+    stream.appendChild(userRow);
+    if (explicitText === null) input.value = '';
+    stream.scrollTop = stream.scrollHeight;
+
+    const pill = document.getElementById('agent-thinking-pill');
+    pill.classList.remove('hidden');
+    try {
+      const res = await fetch('/api/chat/council', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: raw,
+          session_id: state.activeSessionId || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || 'Multi-AI Council failed', 'error');
+        return;
+      }
+      const opinions = Array.isArray(data.individual_responses) ? data.individual_responses : [];
+      const opinionCards = opinions.map((op) => {
+        const statusBadge = op.ok
+          ? `<span class="badge ready">${escapeHtml(String(op.time_s || 0))}s ✓</span>`
+          : `<span class="badge" style="border-color:#ef4444; color:#f87171;">Error</span>`;
+        const bodyTxt = op.ok ? formatMarkdown(op.text || '') : escapeHtml(op.error || 'Failed');
+        return `
+          <details style="margin-top:0.45rem; padding:0.5rem 0.65rem; border-radius:6px; background:rgba(15,23,42,0.65); border:1px solid rgba(255,255,255,0.08);">
+            <summary style="cursor:pointer; font-size:0.82rem; font-weight:600; display:flex; justify-content:space-between; align-items:center;">
+              <span>🤖 ${escapeHtml(op.model || 'Model')}</span>
+              ${statusBadge}
+            </summary>
+            <div style="margin-top:0.45rem; font-size:0.84rem; line-height:1.45;">${bodyTxt}</div>
+          </details>
+        `;
+      }).join('');
+      const usedBadges = (data.models_used || []).map((m) => `<span class="badge ready">${escapeHtml(m)}</span>`).join(' ');
+      const row = document.createElement('div');
+      row.className = 'chat-msg-row assistant';
+      row.innerHTML = `
+        <div class="msg-avatar assistant">🏛️</div>
+        <div class="msg-bubble" style="border-color: rgba(168,85,247,0.45); background: rgba(30,27,75,0.42);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.5rem; flex-wrap:wrap;">
+            <strong style="color:#c084fc;">Council Consensus (${escapeHtml(String((data.models_used || []).length))} model(s) • ${escapeHtml(String(data.total_time_s || 0))}s)</strong>
+            <div>${usedBadges}</div>
+          </div>
+          <div>${formatMarkdown(data.merged_response || '(no consensus)')}</div>
+          ${opinions.length ? `<div style="margin-top:0.75rem; font-size:0.8rem; color:rgba(255,255,255,0.72); font-weight:600;">Individual Model Opinions (click to inspect disagreements &amp; nuances):</div>${opinionCards}` : ''}
+        </div>
+      `;
+      stream.appendChild(row);
+      stream.scrollTop = stream.scrollHeight;
+    } catch (_) {
+      showToast('Failed to run Multi-AI Council.', 'error');
     } finally {
       pill.classList.add('hidden');
     }
@@ -972,6 +1136,16 @@ function setupChatHandlers() {
     } else {
       startPttRecording();
     }
+  });
+
+  document.getElementById('btn-dry-run-preview')?.addEventListener('click', () => {
+    stopVoicePlayback();
+    runDryRunPreview();
+  });
+
+  document.getElementById('btn-chat-council')?.addEventListener('click', () => {
+    stopVoicePlayback();
+    runChatCouncil();
   });
 
   btnSend.addEventListener('click', () => {
@@ -1507,9 +1681,16 @@ function setupMemoryHandlers() {
       if (memtab === 'vector') {
         document.getElementById('mem-editor-box').classList.add('hidden');
         document.getElementById('vector-search-box').classList.remove('hidden');
+        document.getElementById('vault-files-box')?.classList.add('hidden');
+      } else if (memtab === 'vault') {
+        document.getElementById('mem-editor-box').classList.add('hidden');
+        document.getElementById('vector-search-box').classList.add('hidden');
+        document.getElementById('vault-files-box')?.classList.remove('hidden');
+        loadVaultDocuments();
       } else {
         document.getElementById('mem-editor-box').classList.remove('hidden');
         document.getElementById('vector-search-box').classList.add('hidden');
+        document.getElementById('vault-files-box')?.classList.add('hidden');
         loadMemoryFile(memtab);
       }
     });
@@ -1517,7 +1698,7 @@ function setupMemoryHandlers() {
 
   // Save memory file
   document.getElementById('btn-save-memory-file')?.addEventListener('click', async () => {
-    if (state.activeMemTab === 'vector') return;
+    if (state.activeMemTab === 'vector' || state.activeMemTab === 'vault') return;
     const content = document.getElementById('memfile-textarea').value;
     try {
       const res = await fetch(`/api/memory/${state.activeMemTab}`, {
@@ -1560,6 +1741,173 @@ function setupMemoryHandlers() {
       list.innerHTML = '<div class="empty-state-card text-center text-muted">Vector search error.</div>';
     }
   });
+
+  // Private Knowledge Vault ("Ask My Files")
+  document.getElementById('btn-vault-refresh')?.addEventListener('click', () => loadVaultDocuments());
+
+  document.getElementById('btn-vault-upload')?.addEventListener('click', async () => {
+    const input = document.getElementById('vault-file-input');
+    const files = Array.from(input?.files || []);
+    if (!files.length) {
+      showToast('Select one or more PDF/text files first.', 'warning');
+      return;
+    }
+    let uploaded = 0;
+    for (const file of files) {
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const res = await fetch('/api/vault/upload', { method: 'POST', body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          uploaded += 1;
+          const warns = data.document?.injection_warnings || [];
+          if (warns.length) {
+            showToast(`Indexed ${file.name} (${warns.length} suspicious instruction warning(s) flagged)`, 'warning');
+          }
+        } else {
+          showToast(`Failed to add ${file.name}: ${data.detail || res.status}`, 'error');
+        }
+      } catch (err) {
+        showToast(`Upload error for ${file.name}`, 'error');
+      }
+    }
+    if (input) input.value = '';
+    if (uploaded > 0) showToast(`Added ${uploaded} file(s) to Private Knowledge Vault!`, 'success');
+    await loadVaultDocuments();
+  });
+
+  document.getElementById('btn-vault-import-folder')?.addEventListener('click', async () => {
+    const folderInput = document.getElementById('vault-folder-input');
+    const folderPath = folderInput?.value?.trim() || '';
+    if (!folderPath) {
+      showToast('Enter a folder path to scan.', 'warning');
+      return;
+    }
+    try {
+      const res = await fetch('/api/vault/import-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder_path: folderPath }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        showToast(`Imported ${data.imported_count || 0} file(s) from folder!`, 'success');
+        await loadVaultDocuments();
+      } else {
+        showToast(`Folder scan failed: ${data.detail || res.status}`, 'error');
+      }
+    } catch (_) {
+      showToast('Folder scan request failed.', 'error');
+    }
+  });
+
+  const runVaultAsk = async () => {
+    const q = document.getElementById('vault-ask-input')?.value?.trim() || '';
+    if (!q) return;
+    const box = document.getElementById('vault-answer-box');
+    if (box) {
+      box.classList.remove('hidden');
+      box.innerHTML = '<div class="text-muted">Searching your private files...</div>';
+    }
+    try {
+      const res = await fetch('/api/vault/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q, limit: 5, use_ai: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (box) box.innerHTML = `<div class="text-muted">${escapeHtml(data.detail || 'Search failed')}</div>`;
+        return;
+      }
+      const cites = Array.isArray(data.citations) ? data.citations : [];
+      const citeHtml = cites.map((c, i) => {
+        const pg = c.page ? ` • Page ${escapeHtml(String(c.page))}` : '';
+        return `
+          <div style="margin-top:0.5rem; padding:0.55rem 0.7rem; border-radius:6px; background:rgba(15,23,42,0.55); border:1px solid rgba(255,255,255,0.08);">
+            <div style="font-size:0.78rem; color:#38bdf8; font-weight:600; margin-bottom:0.2rem;">
+              [${i + 1}] ${escapeHtml(c.filename || 'Document')}${pg} (Match ${(Number(c.score || 0) * 100).toFixed(0)}%)
+            </div>
+            <div style="font-size:0.82rem; color:rgba(255,255,255,0.82); white-space:pre-wrap;">${escapeHtml(c.snippet || '')}</div>
+          </div>
+        `;
+      }).join('');
+      const modeBadge = data.mode === 'ai' ? 'AI Synthesized Answer' : 'Direct File Excerpts';
+      if (box) {
+        box.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.45rem;">
+            <strong style="color:#e2e8f0;">Answer</strong>
+            <span class="badge ready">${escapeHtml(modeBadge)}</span>
+          </div>
+          <div style="white-space:pre-wrap; line-height:1.5; font-size:0.88rem; margin-bottom:0.7rem;">${escapeHtml(data.answer || '')}</div>
+          ${cites.length ? `<div style="font-size:0.8rem; color:rgba(255,255,255,0.7); font-weight:600;">Sources &amp; Citations:</div>${citeHtml}` : ''}
+        `;
+      }
+    } catch (_) {
+      if (box) box.innerHTML = '<div class="text-muted">Could not reach Private Knowledge Vault.</div>';
+    }
+  };
+
+  document.getElementById('btn-vault-ask')?.addEventListener('click', runVaultAsk);
+  document.getElementById('vault-ask-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runVaultAsk();
+    }
+  });
+}
+
+async function loadVaultDocuments() {
+  const list = document.getElementById('vault-docs-list');
+  const countEl = document.getElementById('vault-docs-count');
+  if (!list) return;
+  try {
+    const res = await fetch('/api/vault/documents');
+    if (!res.ok) return;
+    const data = await res.json();
+    const docs = Array.isArray(data.documents) ? data.documents : [];
+    if (countEl) countEl.textContent = String(docs.length);
+    if (!docs.length) {
+      list.innerHTML = '<div class="empty-state-card">No private files indexed yet. Upload a PDF or Markdown file above to start.</div>';
+      return;
+    }
+    list.innerHTML = docs.map(d => {
+      const kb = Math.max(1, Math.round((Number(d.size_bytes || 0)) / 1024));
+      const pages = Number(d.page_count || 0) > 0 ? `${d.page_count} page(s) • ` : '';
+      const warns = Array.isArray(d.injection_warnings) ? d.injection_warnings : [];
+      const safetyBadge = warns.length
+        ? `<span class="badge" style="border-color:#f59e0b; color:#fbbf24;">⚠️ ${warns.length} Prompt Warning(s)</span>`
+        : '<span class="badge ready">Clean ✓</span>';
+      return `
+        <div class="col-card" style="padding:0.75rem 0.9rem; display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+          <div>
+            <div style="font-weight:600; font-size:0.9rem;">📄 ${escapeHtml(d.filename)}</div>
+            <div style="font-size:0.78rem; color:rgba(255,255,255,0.68);">
+              ${escapeHtml(pages)}${Number(d.chunk_count || 0)} searchable chunks &bull; ${kb} KB
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:0.5rem;">
+            ${safetyBadge}
+            <button type="button" class="btn btn-sm btn-outline" data-vault-delete="${escapeHtml(d.doc_id)}">🗑 Delete</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+    list.querySelectorAll('[data-vault-delete]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const docId = btn.dataset.vaultDelete;
+        if (!docId) return;
+        const delRes = await fetch(`/api/vault/documents/${encodeURIComponent(docId)}`, { method: 'DELETE' });
+        if (delRes.ok) {
+          showToast('Removed document from Knowledge Vault.', 'success');
+          await loadVaultDocuments();
+        } else {
+          showToast('Failed to remove document.', 'error');
+        }
+      });
+    });
+  } catch (_) {}
 }
 
 async function loadMemoryFile(type) {
@@ -3385,7 +3733,7 @@ window.openArtifactPreview = function(filePath) {
 // ==========================================================================
 
 async function loadWorkflowsAndSwarm() {
-  await Promise.all([loadPlaybooksData(), loadWorktreesData()]);
+  await Promise.all([loadPlaybooksData(), loadWorktreesData(), loadSchedulesStudio()]);
 }
 
 async function loadPlaybooksData() {
@@ -3579,6 +3927,214 @@ function setupWorkflowsHandlers() {
       if (btn) btn.disabled = false;
     }
   });
+
+  // Automations & Schedule Studio Handlers
+  document.getElementById('btn-schedules-refresh')?.addEventListener('click', loadSchedulesStudio);
+
+  document.getElementById('btn-hb-save')?.addEventListener('click', async () => {
+    const payload = {
+      enabled: Boolean(document.getElementById('hb-enabled-checkbox')?.checked),
+      every: document.getElementById('hb-every-input')?.value?.trim() || '30m',
+      show_alerts: Boolean(document.getElementById('hb-show-alerts-checkbox')?.checked),
+      show_ok: Boolean(document.getElementById('hb-show-ok-checkbox')?.checked),
+    };
+    try {
+      const res = await fetch('/api/schedules/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        showToast('Automatic Check-In schedule updated!', 'success');
+        renderSchedulesOverview(data);
+      } else {
+        showToast(data.detail || 'Invalid check-in interval', 'error');
+      }
+    } catch (_) {
+      showToast('Failed to save heartbeat settings', 'error');
+    }
+  });
+
+  document.getElementById('sched-template-select')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    const tpl = (window._schedTemplates || []).find(t => t.id === val);
+    if (!tpl) return;
+    const idEl = document.getElementById('sched-job-id-input');
+    const cronEl = document.getElementById('sched-cron-expr-input');
+    const promptEl = document.getElementById('sched-job-prompt-input');
+    if (idEl) idEl.value = tpl.id;
+    if (cronEl) cronEl.value = tpl.cron;
+    if (promptEl) promptEl.value = tpl.prompt;
+    previewCronExpression();
+  });
+
+  document.getElementById('sched-cron-preset-select')?.addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    const cronEl = document.getElementById('sched-cron-expr-input');
+    if (cronEl) {
+      cronEl.value = e.target.value;
+      previewCronExpression();
+    }
+  });
+
+  document.getElementById('sched-cron-expr-input')?.addEventListener('input', previewCronExpression);
+
+  document.getElementById('form-schedule-job')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = document.getElementById('sched-job-id-input')?.value?.trim() || '';
+    const cron = document.getElementById('sched-cron-expr-input')?.value?.trim() || '';
+    const prompt = document.getElementById('sched-job-prompt-input')?.value?.trim() || '';
+    if (!cron || !prompt) {
+      showToast('Please provide both a schedule expression and an instruction.', 'warning');
+      return;
+    }
+    try {
+      const res = await fetch('/api/schedules/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: id || undefined, cron, prompt }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        showToast('Scheduled automation saved!', 'success');
+        renderSchedulesOverview(data);
+      } else {
+        showToast(data.detail || 'Could not save automation', 'error');
+      }
+    } catch (_) {
+      showToast('Network error saving schedule', 'error');
+    }
+  });
+}
+
+async function previewCronExpression() {
+  const cronEl = document.getElementById('sched-cron-expr-input');
+  const prevEl = document.getElementById('sched-cron-preview');
+  if (!cronEl || !prevEl) return;
+  const expr = cronEl.value.trim();
+  if (!expr) {
+    prevEl.textContent = 'Enter a 5-field cron schedule (minute hour day month weekday).';
+    return;
+  }
+  try {
+    const res = await fetch('/api/schedules/validate-cron', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cron: expr }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.valid) {
+      const nextStr = (data.next_runs && data.next_runs[0]) ? ` • Next: ${data.next_runs[0]}` : '';
+      prevEl.style.color = '#38bdf8';
+      prevEl.textContent = `✓ ${data.description}${nextStr}`;
+    } else {
+      prevEl.style.color = '#f87171';
+      prevEl.textContent = `✕ ${data.detail || 'Invalid cron expression'}`;
+    }
+  } catch (_) {}
+}
+
+async function loadSchedulesStudio() {
+  try {
+    const res = await fetch('/api/schedules');
+    if (!res.ok) return;
+    const data = await res.json();
+    renderSchedulesOverview(data);
+    previewCronExpression();
+  } catch (_) {}
+}
+
+function renderSchedulesOverview(data) {
+  const hb = data.heartbeat || {};
+  const hbEn = document.getElementById('hb-enabled-checkbox');
+  const hbEvery = document.getElementById('hb-every-input');
+  const hbAl = document.getElementById('hb-show-alerts-checkbox');
+  const hbOk = document.getElementById('hb-show-ok-checkbox');
+  if (hbEn) hbEn.checked = hb.enabled !== false;
+  if (hbEvery && hb.every) hbEvery.value = hb.every;
+  if (hbAl) hbAl.checked = hb.show_alerts !== false;
+  if (hbOk) hbOk.checked = Boolean(hb.show_ok);
+
+  const templates = Array.isArray(data.templates) ? data.templates : [];
+  window._schedTemplates = templates;
+  const tplSel = document.getElementById('sched-template-select');
+  if (tplSel && templates.length) {
+    const cur = tplSel.value;
+    tplSel.innerHTML = '<option value="">Load starter automation...</option>' + templates.map(
+      t => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.label)} (${escapeHtml(t.cron)})</option>`
+    ).join('');
+    if (cur) tplSel.value = cur;
+  }
+
+  const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+  window._schedJobs = jobs;
+  const jobsEl = document.getElementById('sched-jobs-list');
+  if (jobsEl) {
+    if (!jobs.length) {
+      jobsEl.innerHTML = '<div class="empty-state-card">No scheduled cron automations configured yet.</div>';
+    } else {
+      jobsEl.innerHTML = jobs.map(j => {
+        const nextTxt = (j.next_runs && j.next_runs[0]) ? `Next: ${j.next_runs[0]}` : 'Paused / Invalid';
+        return `
+          <div class="workflow-item-card">
+            <div>
+              <div><strong>${escapeHtml(j.id)}</strong> <code class="text-sm">${escapeHtml(j.cron)}</code></div>
+              <div class="text-dim text-sm">${escapeHtml(j.description || '')} &bull; ${escapeHtml(nextTxt)}</div>
+              <div style="font-size:0.8rem; margin-top:0.25rem; color:rgba(255,255,255,0.8);">${escapeHtml((j.prompt || '').slice(0, 140))}</div>
+            </div>
+            <div class="workflow-item-actions">
+              <button type="button" class="btn btn-xs btn-primary" data-action="run-cron-job" data-job-id="${escapeHtml(j.id)}">▶ Run Now</button>
+              <button type="button" class="btn btn-xs btn-outline" data-action="edit-cron-job" data-job-id="${escapeHtml(j.id)}">Edit</button>
+              <button type="button" class="btn btn-xs btn-danger-ghost" data-action="delete-cron-job" data-job-id="${escapeHtml(j.id)}">Delete</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  const timers = Array.isArray(data.quick_timers) ? data.quick_timers : [];
+  const timersEl = document.getElementById('sched-timers-list');
+  if (timersEl) {
+    const activeTimers = timers.filter(t => t.status === 'active' || t.status === 'paused');
+    if (!activeTimers.length) {
+      timersEl.innerHTML = '<div class="text-dim text-sm">No quick agent timers active.</div>';
+    } else {
+      timersEl.innerHTML = activeTimers.map(t => `
+        <div class="workflow-item-card">
+          <div>
+            <div><strong>${escapeHtml(t.name || t.id)}</strong> <span class="badge">${escapeHtml(t.status)}</span></div>
+            <div class="text-dim text-sm">${escapeHtml(t.schedule)} (${escapeHtml(t.task_type)}) &mdash; ${escapeHtml((t.prompt || '').slice(0, 90))}</div>
+          </div>
+          <div class="workflow-item-actions">
+            ${t.status === 'active'
+              ? `<button type="button" class="btn btn-xs btn-outline" data-action="timer-pause" data-task-id="${escapeHtml(t.id)}">Pause</button>`
+              : `<button type="button" class="btn btn-xs btn-outline" data-action="timer-resume" data-task-id="${escapeHtml(t.id)}">Resume</button>`}
+            <button type="button" class="btn btn-xs btn-danger-ghost" data-action="timer-cancel" data-task-id="${escapeHtml(t.id)}">Cancel</button>
+          </div>
+        </div>
+      `).join('');
+    }
+  }
+
+  const hist = Array.isArray(data.history) ? data.history : [];
+  const histEl = document.getElementById('sched-history-list');
+  if (histEl) {
+    if (!hist.length) {
+      histEl.innerHTML = '<div class="text-dim text-sm">No manual or scheduled runs recorded yet.</div>';
+    } else {
+      histEl.innerHTML = hist.slice(0, 5).map(h => `
+        <div class="col-card" style="padding:0.6rem 0.75rem;">
+          <div style="display:flex; justify-content:space-between; font-size:0.8rem;">
+            <strong>${escapeHtml(h.job_id || 'job')}</strong>
+            <span class="text-dim">${escapeHtml(String(h.elapsed_s ?? 0))}s</span>
+          </div>
+          <div style="font-size:0.8rem; color:rgba(255,255,255,0.78); margin-top:0.2rem;">${escapeHtml(h.preview || '')}</div>
+        </div>
+      `).join('');
+    }
+  }
 }
 
 window.runDashboardPlaybook = async function(name, dryRun, resumeRunId = null) {
@@ -3909,6 +4465,72 @@ function setupDelegatedDashboardEvents() {
       mergeDashboardWorktree(el.dataset.taskId);
     } else if (action === 'wt-discard') {
       discardDashboardWorktree(el.dataset.taskId);
+    } else if (action === 'run-cron-job') {
+      (async () => {
+        const jid = el.dataset.jobId;
+        if (!jid) return;
+        showToast(`Running '${jid}' now...`, 'info');
+        try {
+          const res = await fetch(`/api/schedules/jobs/${encodeURIComponent(jid)}/run`, { method: 'POST' });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.ok) {
+            showToast(`Automation '${jid}' completed in ${data.elapsed_s}s!`, 'success');
+            await loadSchedulesStudio();
+          } else {
+            showToast(data.detail || 'Could not run automation', 'error');
+          }
+        } catch (_) {
+          showToast('Network error running automation', 'error');
+        }
+      })();
+    } else if (action === 'edit-cron-job') {
+      const j = (window._schedJobs || []).find(x => x.id === el.dataset.jobId);
+      if (j) {
+        const idEl = document.getElementById('sched-job-id-input');
+        const cronEl = document.getElementById('sched-cron-expr-input');
+        const promptEl = document.getElementById('sched-job-prompt-input');
+        if (idEl) idEl.value = j.id;
+        if (cronEl) cronEl.value = j.cron;
+        if (promptEl) promptEl.value = j.prompt;
+        previewCronExpression();
+      }
+    } else if (action === 'delete-cron-job') {
+      (async () => {
+        const jid = el.dataset.jobId;
+        if (!jid) return;
+        const res = await fetch(`/api/schedules/jobs/${encodeURIComponent(jid)}`, { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          showToast(`Deleted scheduled automation '${jid}'`, 'success');
+          renderSchedulesOverview(data);
+        }
+      })();
+    } else if (action === 'timer-pause' || action === 'timer-resume' || action === 'timer-cancel') {
+      (async () => {
+        const tid = el.dataset.taskId;
+        const op = action.replace('timer-', '');
+        if (!tid) return;
+        const res = await fetch(`/api/schedules/timers/${encodeURIComponent(tid)}/${op}`, { method: 'POST' });
+        if (res.ok) {
+          showToast(`Timer ${op}d.`, 'success');
+          await loadSchedulesStudio();
+        }
+      })();
+    } else if (action === 'dryrun-approve') {
+      const idx = Number(el.dataset.dryrunIdx);
+      const pTxt = (window._dryRunPrompts || [])[idx];
+      if (pTxt && typeof window._dryRunSendFn === 'function') {
+        el.disabled = true;
+        window._dryRunSendFn(pTxt);
+      }
+    } else if (action === 'dryrun-edit') {
+      const idx = Number(el.dataset.dryrunIdx);
+      const pTxt = (window._dryRunPrompts || [])[idx];
+      const box = document.getElementById('chat-input-textarea');
+      if (box) {
+        if (pTxt) box.value = pTxt;
+        box.focus();
+      }
     }
   });
 

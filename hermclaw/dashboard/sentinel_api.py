@@ -128,6 +128,7 @@ class AlertSettingsRequest(BaseModel):
     notify_on_emergency: Optional[bool] = None
     notify_on_budget: Optional[bool] = None
     notify_on_approval: Optional[bool] = None
+    remote_control_enabled: Optional[bool] = None
     telegram_chat_id: Optional[str] = None
     min_risk_score: Optional[int] = None
     telegram_bot_token: Optional[str] = None
@@ -413,12 +414,15 @@ class SentinelHub:
 
 def get_or_create_sentinel(svc: Any, hub: Optional[SentinelHub] = None) -> SentinelGateway:
     """Return active runtime's SentinelGateway or a DB-backed instance matching current home."""
+    spend_getter = getattr(svc, "get_budget_status", None)
     hub = hub or getattr(svc, "_sentinel_hub", None)
     runtime = getattr(svc, "_runtime", None)
     if runtime is not None and getattr(runtime, "sentinel", None) is not None:
         sen = runtime.sentinel
         if hub is not None and getattr(sen, "event_listener", None) is None:
             sen.event_listener = hub.broadcast
+        if getattr(sen, "alert_notifier", None) is not None:
+            sen.alert_notifier.attach_gateway(sen, spend_getter=spend_getter)
         return sen
 
     home = resolve_dashboard_home(svc)
@@ -429,6 +433,8 @@ def get_or_create_sentinel(svc: Any, hub: Optional[SentinelHub] = None) -> Senti
             if cached.store.db_path.resolve() == expected_db:
                 if hub is not None and cached.event_listener is None:
                     cached.event_listener = hub.broadcast
+                if getattr(cached, "alert_notifier", None) is not None:
+                    cached.alert_notifier.attach_gateway(cached, spend_getter=spend_getter)
                 return cached
         except Exception:
             pass
@@ -473,6 +479,7 @@ def get_or_create_sentinel(svc: Any, hub: Optional[SentinelHub] = None) -> Senti
             notify_on_emergency=cfg.sentinel.alerts.notify_on_emergency,
             notify_on_budget=cfg.sentinel.alerts.notify_on_budget,
             notify_on_approval=cfg.sentinel.alerts.notify_on_approval,
+            remote_control_enabled=cfg.sentinel.alerts.remote_control_enabled,
             telegram_chat_id=cfg.sentinel.alerts.telegram_chat_id,
             telegram_bot_token_env=cfg.sentinel.alerts.telegram_bot_token_env,
             discord_webhook_url_env=cfg.sentinel.alerts.discord_webhook_url_env,
@@ -494,6 +501,8 @@ def get_or_create_sentinel(svc: Any, hub: Optional[SentinelHub] = None) -> Senti
     )
     if hub is not None:
         sen.event_listener = hub.broadcast
+    if getattr(sen, "alert_notifier", None) is not None:
+        sen.alert_notifier.attach_gateway(sen, spend_getter=spend_getter)
     setattr(svc, "_sentinel_fallback", sen)
     return sen
 
@@ -998,7 +1007,7 @@ def attach_sentinel_routes(
         return svc.get_alerts_settings()
 
     @app.post("/api/sentinel/alerts")
-    async def update_sentinel_alerts(req: AlertSettingsRequest) -> dict[str, Any]:
+    async def update_sentinel_alerts(req: AlertSettingsRequest, request: Request) -> dict[str, Any]:
         try:
             status = svc.update_alerts_settings(
                 req.model_dump(),
@@ -1006,8 +1015,18 @@ def attach_sentinel_routes(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        sentinel = get_or_create_sentinel(svc, hub)
+        lifespan_active = bool(getattr(request.app.state, "sentinel_lifespan_active", False))
+        if getattr(sentinel, "alert_notifier", None) is not None:
+            await sentinel.alert_notifier.sync_polling(active=lifespan_active)
+            status = sentinel.alert_notifier.get_status()
         hub.broadcast({"type": "alerts_updated", "alerts": status})
         return {"ok": True, **status}
+
+    @app.post("/api/sentinel/alerts/poll-once")
+    async def poll_sentinel_alerts_once() -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        return await sentinel.alert_notifier.poll_telegram_once(timeout=0)
 
     @app.post("/api/sentinel/alerts/test")
     async def test_sentinel_alerts() -> dict[str, Any]:

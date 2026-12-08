@@ -355,6 +355,7 @@ class SentinelAlertsConfig(BaseModel):
     notify_on_emergency: bool = True
     notify_on_budget: bool = True
     notify_on_approval: bool = False
+    remote_control_enabled: bool = False
     telegram_chat_id: Optional[str] = None
     telegram_bot_token_env: str = "TELEGRAM_BOT_TOKEN"
     discord_webhook_url_env: str = "SENTINEL_DISCORD_WEBHOOK_URL"

@@ -6,6 +6,7 @@ Exposes the REST API and serves the Single-Page Application (SPA) frontend.
 from __future__ import annotations
 
 import base64
+from contextlib import asynccontextmanager
 import mimetypes
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ from hermclaw.dashboard.sentinel_api import (
     authorize_http_request,
     authorize_websocket,
     ensure_dashboard_token,
+    get_or_create_sentinel,
     resolve_dashboard_home,
     verify_preview_dir,
 )
@@ -39,6 +41,20 @@ class ChatRequest(BaseModel):
     message: str
     model: Optional[str] = None
     provider: Optional[str] = None
+
+
+class PreviewRequest(BaseModel):
+    message: str
+    model: Optional[str] = None
+    provider: Optional[str] = None
+    use_ai: bool = True
+
+
+class CouncilRequest(BaseModel):
+    message: str
+    models: Optional[list[dict[str, Any]]] = None
+    session_id: Optional[str] = None
+    merge_instruction: Optional[str] = None
 
 
 class SwitchModelRequest(BaseModel):
@@ -162,10 +178,35 @@ def create_dashboard_app(
     service: Optional[DashboardService] = None,
 ) -> FastAPI:
     """Create and configure the FastAPI dashboard application."""
-    app = FastAPI(title="Hermclaw Web Dashboard", version="1.0.0")
     svc = service or DashboardService(config_path=config_path, profile=profile)
     hub = SentinelHub()
     svc._sentinel_hub = hub
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        application.state.sentinel_lifespan_active = True
+        try:
+            sen = get_or_create_sentinel(svc, hub)
+            if getattr(sen, "alert_notifier", None) is not None:
+                await sen.alert_notifier.sync_polling(active=True)
+        except Exception:
+            pass
+        try:
+            yield
+        finally:
+            application.state.sentinel_lifespan_active = False
+            for candidate in (
+                getattr(getattr(svc, "_runtime", None), "sentinel", None),
+                getattr(svc, "_sentinel_fallback", None),
+            ):
+                notifier = getattr(candidate, "alert_notifier", None) if candidate is not None else None
+                if notifier is not None:
+                    try:
+                        await notifier.stop_polling()
+                    except Exception:
+                        pass
+
+    app = FastAPI(title="Hermclaw Web Dashboard", version="1.0.0", lifespan=lifespan)
 
     def _expected_token() -> str:
         return ensure_dashboard_token(resolve_dashboard_home(svc))
@@ -384,6 +425,30 @@ def create_dashboard_app(
     async def delete_session(session_id: str) -> dict[str, bool]:
         ok = await svc.delete_session(session_id)
         return {"deleted": ok}
+
+    @app.post("/api/chat/preview")
+    async def post_chat_preview(req: PreviewRequest) -> dict[str, Any]:
+        try:
+            return await svc.preview_task_dry_run(
+                req.message,
+                model=req.model,
+                provider=req.provider,
+                use_ai=req.use_ai,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/chat/council")
+    async def post_chat_council(req: CouncilRequest) -> dict[str, Any]:
+        try:
+            return await svc.run_chat_council(
+                req.message,
+                models=req.models,
+                session_id=req.session_id,
+                merge_instruction=req.merge_instruction,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/chat")
     async def post_chat(req: ChatRequest) -> dict[str, Any]:
@@ -666,6 +731,60 @@ def create_dashboard_app(
         limit = int(payload.get("limit") or 5)
         results = await svc.query_rag(query=query, sources=sources, limit=limit)
         return {"query": query, "results": results, "count": len(results)}
+
+    @app.get("/api/vault/documents")
+    async def list_vault_documents() -> dict[str, Any]:
+        return svc.list_vault_documents()
+
+    @app.post("/api/vault/upload")
+    async def upload_vault_document(
+        file: UploadFile = File(...),
+        tags: str = Form(default=""),
+    ) -> dict[str, Any]:
+        from hermclaw.brain.knowledge_vault import MAX_VAULT_FILE_BYTES
+
+        raw_bytes = await file.read(MAX_VAULT_FILE_BYTES + 1)
+        if len(raw_bytes) > MAX_VAULT_FILE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds {MAX_VAULT_FILE_BYTES // (1024 * 1024)} MB safety limit.",
+            )
+        tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+        try:
+            doc = await svc.upload_vault_document(
+                filename=file.filename or "document.txt",
+                raw_bytes=raw_bytes,
+                tags=tag_list,
+            )
+            return {"ok": True, "document": doc}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/vault/import-folder")
+    async def import_vault_folder(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        folder_path = str(payload.get("folder_path", "")).strip()
+        try:
+            res = await svc.import_vault_folder(folder_path)
+            return {"ok": True, **res}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/vault/documents/{doc_id}")
+    async def delete_vault_document(doc_id: str) -> dict[str, Any]:
+        ok = svc.delete_vault_document(doc_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Vault document '{doc_id}' not found.")
+        return {"ok": True, "doc_id": doc_id}
+
+    @app.post("/api/vault/ask")
+    async def ask_vault(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        query = str(payload.get("query", "")).strip()
+        limit = int(payload.get("limit") or 5)
+        use_ai = bool(payload.get("use_ai", True))
+        try:
+            return await svc.ask_vault(query, limit=limit, use_ai=use_ai)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
     # Voice Pipeline (Status, STT, TTS, Streaming WebSocket)
@@ -1044,6 +1163,66 @@ def create_dashboard_app(
         if not res.ok:
             raise HTTPException(status_code=404, detail=res.error or f"Worktree {task_id!r} not found.")
         return {"ok": True, "output": res.output}
+
+    # ------------------------------------------------------------------
+    # Automations & Schedule Studio API
+    # ------------------------------------------------------------------
+
+    @app.get("/api/schedules")
+    async def get_schedules_api() -> dict[str, Any]:
+        return svc.get_schedules_overview()
+
+    @app.post("/api/schedules/validate-cron")
+    async def validate_cron_api(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        from hermclaw.dashboard.schedule_studio import validate_and_describe_cron
+
+        expr = str(payload.get("cron") or "")
+        try:
+            return validate_and_describe_cron(expr)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/schedules/heartbeat")
+    async def update_heartbeat_api(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        try:
+            overview = svc.update_heartbeat_settings(payload)
+            return {"ok": True, **overview}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/schedules/jobs")
+    async def save_schedule_job_api(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        try:
+            overview = svc.save_cron_job(payload)
+            return {"ok": True, **overview}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/schedules/jobs/{job_id}")
+    async def delete_schedule_job_api(job_id: str) -> dict[str, Any]:
+        try:
+            overview = svc.delete_cron_job(job_id)
+            return {"ok": True, **overview}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/schedules/jobs/{job_id}/run")
+    async def run_schedule_job_now_api(job_id: str) -> dict[str, Any]:
+        try:
+            return await svc.run_cron_job_now(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/schedules/timers/{task_id}/{action}")
+    async def manage_quick_timer_api(task_id: str, action: str) -> dict[str, Any]:
+        try:
+            return svc.manage_quick_timer(task_id, action)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
     # SENTINEL Auth & Security Control Plane API

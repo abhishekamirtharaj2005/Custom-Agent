@@ -79,6 +79,7 @@ class AgentRuntime:
     vector_memory: Optional[VectorMemory] = None
     context_manager: Optional[ContextManager] = None
     rag_engine: Optional[Any] = None
+    knowledge_vault: Optional[Any] = None
     crystallizer: Optional[Any] = None
     learning_graph: Optional[Any] = None
     web_policy: Optional[WebSearchPolicy] = None
@@ -110,6 +111,11 @@ class AgentRuntime:
             self.context_manager.close()
         if self.learning_graph is not None:
             self.learning_graph.close()
+        if self.sentinel is not None and getattr(self.sentinel, "alert_notifier", None) is not None:
+            try:
+                await self.sentinel.alert_notifier.stop_polling()
+            except Exception:
+                pass
         if self.sentinel is not None and getattr(self.sentinel, "store", None) is not None:
             self.sentinel.store.close()
         self.memory_store.close()
@@ -165,6 +171,7 @@ async def build_agent_runtime(
             notify_on_emergency=config.sentinel.alerts.notify_on_emergency,
             notify_on_budget=config.sentinel.alerts.notify_on_budget,
             notify_on_approval=config.sentinel.alerts.notify_on_approval,
+            remote_control_enabled=config.sentinel.alerts.remote_control_enabled,
             telegram_chat_id=config.sentinel.alerts.telegram_chat_id,
             telegram_bot_token_env=config.sentinel.alerts.telegram_bot_token_env,
             discord_webhook_url_env=config.sentinel.alerts.discord_webhook_url_env,
@@ -259,14 +266,16 @@ async def build_agent_runtime(
         vector_memory.memory_guard = sentinel.memory_guard
     dispatcher.register(MemoryManageTool(vector_memory))
 
-    # Hybrid RAG & Dynamic Skill Crystallization
+    # Hybrid RAG, Private Knowledge Vault & Dynamic Skill Crystallization
     from hermclaw.brain.rag_engine import HybridRAGEngine
+    from hermclaw.brain.knowledge_vault import KnowledgeVault
     from hermclaw.brain.crystallizer import SkillCrystallizer
     from hermclaw.tools.skill_crystallize import SkillCrystallizeTool
     from hermclaw.tools.rag_search import RAGSearchTool
 
     rag_db_path = paths.state_db.parent / "rag_index.db"
     rag_engine = HybridRAGEngine(rag_db_path, vector_memory=vector_memory)
+    knowledge_vault = KnowledgeVault(paths.state_db.parent / "knowledge_vault", rag_engine=rag_engine)
     crystallizer = SkillCrystallizer(paths.skills_dir, skill_registry=skill_registry, rag_engine=rag_engine)
     dispatcher.register(SkillCrystallizeTool(crystallizer))
     dispatcher.register(RAGSearchTool(rag_engine))
@@ -544,7 +553,7 @@ async def build_agent_runtime(
         skill_registry=skill_registry, skill_growth_engine=skill_growth_engine,
         tool_dispatcher=dispatcher, agent=agent, mcp_manager=mcp_manager,
         vector_memory=vector_memory, context_manager=context_manager,
-        rag_engine=rag_engine, crystallizer=crystallizer,
+        rag_engine=rag_engine, knowledge_vault=knowledge_vault, crystallizer=crystallizer,
         learning_graph=learning_graph, web_policy=web_policy, sentinel=sentinel,
     )
 

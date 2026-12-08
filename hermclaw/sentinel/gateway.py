@@ -155,6 +155,7 @@ class SentinelGateway:
             if home_provider is not None
             else AlertNotifier(settings=alert_settings)
         )
+        self.alert_notifier.attach_gateway(self)
 
     @property
     def policy_epoch(self) -> int:
@@ -376,14 +377,22 @@ class SentinelGateway:
         fut: asyncio.Future[bool] = loop.create_future()
         self._pending_futures[req.approval_id] = fut
         try:
-            # Fail closed immediately unless a live listener can actually prompt a human
-            if self.event_listener is None:
+            # Fail closed immediately unless a live listener or 2-way phone approver can prompt a human
+            can_remote = bool(
+                getattr(self, "alert_notifier", None) is not None
+                and self.alert_notifier.can_receive_remote_approvals()
+            )
+            if self.event_listener is None and not can_remote:
                 req.status = "denied"
                 req.decided_by = "system:no_approver"
                 req.decided_at = time.time()
                 self.store.save_approval_request(req)
                 return False, req.approval_id
             approved = bool(await asyncio.wait_for(fut, timeout=self.approval_timeout_seconds))
+            stored_reqs = self.store.list_approvals(status=None, limit=500)
+            stored = next((r for r in stored_reqs if r.approval_id == req.approval_id), None)
+            if stored is not None and stored.decided_by:
+                req.decided_by = stored.decided_by
             req.status = "approved" if approved else "denied"
             req.decided_at = time.time()
             self.store.save_approval_request(req)

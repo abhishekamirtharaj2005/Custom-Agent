@@ -32,9 +32,9 @@ class RAGSearchTool(ToolABC):
                         "type": "array",
                         "items": {
                             "type": "string",
-                            "enum": ["skills", "workspace", "solutions"],
+                            "enum": ["vault", "skills", "workspace", "solutions"],
                         },
-                        "description": "Knowledge sources to search. Defaults to all three.",
+                        "description": "Knowledge sources to search. Defaults to all four (including uploaded private files).",
                     },
                     "limit": {
                         "type": "integer",
@@ -50,7 +50,7 @@ class RAGSearchTool(ToolABC):
         if not query:
             return ToolResult(ok=False, output="", error="Parameter 'query' cannot be empty.")
 
-        sources = args.get("sources") or ["skills", "workspace", "solutions"]
+        sources = args.get("sources") or ["vault", "skills", "workspace", "solutions"]
         limit = int(args.get("limit") or 5)
 
         results = await self.rag_engine.query(query=query, sources=sources, limit=limit)

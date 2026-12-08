@@ -55,6 +55,20 @@ CREATE TRIGGER IF NOT EXISTS rag_docs_au AFTER UPDATE ON rag_documents BEGIN
     INSERT INTO rag_fts(rowid, id, source, title, content)
     VALUES (new.rowid, new.id, new.source, new.title, new.content);
 END;
+
+CREATE TABLE IF NOT EXISTS vault_files (
+    doc_id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    extension TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    page_count INTEGER DEFAULT 0,
+    chunk_count INTEGER DEFAULT 0,
+    tags TEXT DEFAULT '[]',
+    injection_warnings TEXT DEFAULT '[]',
+    stored_path TEXT DEFAULT '',
+    created_at REAL NOT NULL
+);
 """
 
 
@@ -229,7 +243,7 @@ class HybridRAGEngine:
         if not query_clean:
             return []
 
-        active_sources = sources or ["skills", "workspace", "solutions"]
+        active_sources = sources or ["vault", "skills", "workspace", "solutions"]
         query_embedding = await self._embed(query_clean)
 
         # 1. FTS5 sparse search
@@ -362,17 +376,104 @@ class HybridRAGEngine:
             lines.append("")
         return "\n".join(lines).strip()
 
+    def save_vault_file(self, record: dict[str, Any]) -> None:
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO vault_files (
+                    doc_id, filename, extension, size_bytes, sha256,
+                    page_count, chunk_count, tags, injection_warnings, stored_path, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(doc_id) DO UPDATE SET
+                    filename=excluded.filename,
+                    extension=excluded.extension,
+                    size_bytes=excluded.size_bytes,
+                    sha256=excluded.sha256,
+                    page_count=excluded.page_count,
+                    chunk_count=excluded.chunk_count,
+                    tags=excluded.tags,
+                    injection_warnings=excluded.injection_warnings,
+                    stored_path=excluded.stored_path,
+                    created_at=excluded.created_at
+                """,
+                (
+                    record["doc_id"],
+                    record["filename"],
+                    record["extension"],
+                    int(record.get("size_bytes", 0)),
+                    str(record.get("sha256", "")),
+                    int(record.get("page_count", 0)),
+                    int(record.get("chunk_count", 0)),
+                    json.dumps(record.get("tags") or []),
+                    json.dumps(record.get("injection_warnings") or []),
+                    str(record.get("stored_path", "")),
+                    float(record.get("created_at", time.time())),
+                ),
+            )
+
+    @staticmethod
+    def _row_to_vault_dict(row: sqlite3.Row) -> dict[str, Any]:
+        tags = []
+        warnings = []
+        try:
+            tags = json.loads(row["tags"] or "[]")
+        except Exception:
+            pass
+        try:
+            warnings = json.loads(row["injection_warnings"] or "[]")
+        except Exception:
+            pass
+        return {
+            "doc_id": row["doc_id"],
+            "filename": row["filename"],
+            "extension": row["extension"],
+            "size_bytes": int(row["size_bytes"] or 0),
+            "sha256": row["sha256"],
+            "page_count": int(row["page_count"] or 0),
+            "chunk_count": int(row["chunk_count"] or 0),
+            "tags": tags,
+            "injection_warnings": warnings,
+            "stored_path": row["stored_path"],
+            "created_at": float(row["created_at"] or 0.0),
+        }
+
+    def list_vault_files(self) -> list[dict[str, Any]]:
+        rows = self._db.execute("SELECT * FROM vault_files ORDER BY created_at DESC").fetchall()
+        return [self._row_to_vault_dict(r) for r in rows]
+
+    def get_vault_file(self, doc_id: str) -> Optional[dict[str, Any]]:
+        row = self._db.execute("SELECT * FROM vault_files WHERE doc_id = ?", (doc_id,)).fetchone()
+        return self._row_to_vault_dict(row) if row else None
+
+    def delete_vault_file(self, doc_id: str) -> bool:
+        with self._db:
+            self._db.execute("DELETE FROM rag_documents WHERE id LIKE ?", (f"vault:{doc_id}:%",))
+            cur = self._db.execute("DELETE FROM vault_files WHERE doc_id = ?", (doc_id,))
+        return cur.rowcount > 0
+
     def get_stats(self) -> dict[str, Any]:
         """Return counts of indexed items across sources."""
         try:
             rows = self._db.execute("SELECT source, count(*) as cnt FROM rag_documents GROUP BY source").fetchall()
             counts = {r["source"]: r["cnt"] for r in rows}
+            vault_files_row = self._db.execute("SELECT count(*) as cnt FROM vault_files").fetchone()
+            vault_files_cnt = int(vault_files_row["cnt"]) if vault_files_row else 0
             total = sum(counts.values())
             return {
                 "total_documents": total,
+                "vault_files_count": vault_files_cnt,
+                "vault_documents_indexed": counts.get("vault", 0),
                 "skills_indexed": counts.get("skills", 0),
                 "workspace_files_indexed": counts.get("workspace", 0),
                 "solutions_indexed": counts.get("solutions", 0),
             }
         except Exception:
-            return {"total_documents": 0, "skills_indexed": 0, "workspace_files_indexed": 0, "solutions_indexed": 0}
+            return {
+                "total_documents": 0,
+                "vault_files_count": 0,
+                "vault_documents_indexed": 0,
+                "skills_indexed": 0,
+                "workspace_files_indexed": 0,
+                "solutions_indexed": 0,
+            }

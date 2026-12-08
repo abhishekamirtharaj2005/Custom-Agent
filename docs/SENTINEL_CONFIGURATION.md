@@ -38,6 +38,7 @@ sentinel:
     notify_on_emergency: true
     notify_on_budget: true
     notify_on_approval: false
+    remote_control_enabled: false
     telegram_chat_id: null
     telegram_bot_token_env: "TELEGRAM_BOT_TOKEN"
     discord_webhook_url_env: "SENTINEL_DISCORD_WEBHOOK_URL"
@@ -76,6 +77,7 @@ sentinel:
 | `sentinel.alerts.notify_on_emergency` | `true` | Alerts on Containment / Kill Switch / Resume state transitions |
 | `sentinel.alerts.notify_on_budget` | `true` | Alerts on spending limit warnings, caps, or spikes |
 | `sentinel.alerts.notify_on_approval` | `false` | Alerts when human approval confirmation is requested |
+| `sentinel.alerts.remote_control_enabled` | `false` | Enables 2-way Telegram 1-tap approval buttons and phone commands (`/status`, `/pending`, `/kill`, `/contain`, `/resume`, `/budget`) |
 | `sentinel.alerts.telegram_chat_id` | `null` | Target Telegram chat ID (credentials stored privately in `.env`) |
 | `sentinel.alerts.min_risk_score` | `60` | Minimum risk score (`0–100`) for blocked-action notifications |
 

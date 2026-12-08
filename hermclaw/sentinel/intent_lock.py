@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from hermclaw.sentinel.models import ExecutionContext, IntentLock, TRUST_RANK, TrustLevel
 from hermclaw.sentinel.store import SentinelStore
@@ -155,17 +155,14 @@ class IntentLockEngine:
     def verify_lock(self, lock: IntentLock) -> bool:
         return self._store.verify_payload(self._lock_sign_body(lock), lock.signature)
 
-    def create_lock(
-        self,
+    @staticmethod
+    def derive_scope(
         user_prompt: str,
         context: ExecutionContext,
         *,
-        workspace: str,
         all_registered_tools: Iterable[str] = (),
-        allowed_domains: Iterable[str] = (),
-        ttl_seconds: Optional[float] = None,
-    ) -> IntentLock:
-        """Deterministically derive and persist a least-privilege task IntentLock."""
+    ) -> dict[str, Any]:
+        """Deterministically compute expected tools, operations, and intent flags without DB writes."""
         prompt = (user_prompt or "").strip()
         is_trusted_origin = TRUST_RANK.get(context.source_trust, 0) >= TRUST_RANK[TrustLevel.USER_AUTHORIZED]
 
@@ -173,14 +170,25 @@ class IntentLockEngine:
         permitted_ops: set[str] = {"read", "memory_read"}
         prohibited_ops: set[str] = set(DEFAULT_PROHIBITED_OPERATIONS)
 
+        flags = {
+            "trusted_origin": is_trusted_origin,
+            "is_research": False,
+            "is_coding": False,
+            "has_shell": False,
+            "has_desktop": False,
+            "has_media": False,
+            "has_smart_home": False,
+            "has_write": False,
+        }
+
         if not is_trusted_origin:
-            # External channel or untrusted tasks never auto-unlock dangerous capabilities
             permitted_tools.update({"file_read", "list_dir", "grep_search", "pdf_read"})
         else:
             is_research = bool(_RESEARCH_KW.search(prompt))
             is_coding = bool(_CODING_KW.search(prompt))
+            flags["is_research"] = is_research
+            flags["is_coding"] = is_coding
 
-            # Always allow safe local read introspection for user tasks
             permitted_tools.update({"file_read", "list_dir", "grep_search", "pdf_read"})
 
             if is_research:
@@ -194,20 +202,24 @@ class IntentLockEngine:
             if _SHELL_KW.search(prompt):
                 permitted_tools.update({"shell", "code_exec"})
                 permitted_ops.add("execute")
+                flags["has_shell"] = True
 
             if _DESKTOP_KW.search(prompt):
                 permitted_tools.update({"app_launcher", "clipboard", "notify", "screen_vision", "computer"})
                 permitted_ops.add("desktop")
+                flags["has_desktop"] = True
 
             if _MEDIA_KW.search(prompt):
                 permitted_tools.update({
                     "image_generate", "vision", "video_generate", "elevenlabs_tts",
                     "music_generate", "tts", "transcribe",
                 })
+                flags["has_media"] = True
 
             if _SMART_HOME_KW.search(prompt):
                 permitted_tools.update({"home_assistant", "openhue", "sonos", "blucli", "spotify"})
                 permitted_ops.add("smart_home")
+                flags["has_smart_home"] = True
 
             if _EMAIL_KW.search(prompt):
                 prohibited_ops.discard("send_email")
@@ -215,13 +227,11 @@ class IntentLockEngine:
             if _INSTALL_KW.search(prompt):
                 prohibited_ops.discard("install_software")
 
-            # Direct workspace write/create phrasing even without coding keywords
             if re.search(r"\b(write|create|save|prepare|draft|edit|update|file|report|document)\b", prompt, re.IGNORECASE):
                 permitted_tools.update({"file_write", "file_edit"})
                 permitted_ops.add("write")
+                flags["has_write"] = True
 
-            # For conversational/short prompts without explicit narrow domain keywords, allow
-            # baseline workspace read/write and websearch (gated downstream by PermissionEngine/ApprovalGate)
             if not (is_research or is_coding):
                 permitted_tools.update({
                     "web_search", "exa_search", "tavily_search",
@@ -229,14 +239,36 @@ class IntentLockEngine:
                 })
                 permitted_ops.update({"network", "write"})
 
-            # Allow memory writes only for explicit user-authorized turns
             permitted_ops.add("memory_write")
 
-        # Keep MCP/plugin tools requiring explicit approval unless coding/user mentioned them;
-        # we don't blindly add mcp__* tools into permitted_tools unless user explicitly mentions MCP or plugin
         registered_set = set(all_registered_tools)
         if is_trusted_origin and re.search(r"\bmcp\b|\bplugin\b", prompt, re.IGNORECASE):
             permitted_tools.update(t for t in registered_set if t.startswith("mcp__"))
+
+        return {
+            "permitted_tools": sorted(permitted_tools),
+            "permitted_operations": sorted(permitted_ops),
+            "prohibited_operations": sorted(prohibited_ops),
+            "flags": flags,
+        }
+
+    def create_lock(
+        self,
+        user_prompt: str,
+        context: ExecutionContext,
+        *,
+        workspace: str,
+        all_registered_tools: Iterable[str] = (),
+        allowed_domains: Iterable[str] = (),
+        ttl_seconds: Optional[float] = None,
+    ) -> IntentLock:
+        """Deterministically derive and persist a least-privilege task IntentLock."""
+        prompt = (user_prompt or "").strip()
+        scope = self.derive_scope(
+            prompt,
+            context,
+            all_registered_tools=all_registered_tools,
+        )
 
         allowed_paths = [str(Path(workspace).expanduser().resolve())] if workspace else []
         if context.workspace_scope:
@@ -253,9 +285,9 @@ class IntentLockEngine:
             agent_id=context.agent_id,
             principal_id=context.principal_id,
             objective=prompt[:500] or "interactive task",
-            permitted_tools=sorted(permitted_tools),
-            permitted_operations=sorted(permitted_ops),
-            prohibited_operations=sorted(prohibited_ops),
+            permitted_tools=scope["permitted_tools"],
+            permitted_operations=scope["permitted_operations"],
+            prohibited_operations=scope["prohibited_operations"],
             allowed_paths=allowed_paths,
             allowed_domains=list(allowed_domains),
             source_trust=context.source_trust,

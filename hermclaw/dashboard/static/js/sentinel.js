@@ -950,6 +950,7 @@
       setChecked('alerts-on-emergency-checkbox', a.notify_on_emergency !== false);
       setChecked('alerts-on-budget-checkbox', a.notify_on_budget !== false);
       setChecked('alerts-on-approval-checkbox', a.notify_on_approval);
+      setChecked('alerts-remote-control-checkbox', a.remote_control_enabled);
 
       const chatEl = document.getElementById('alerts-tg-chat-input');
       if (chatEl) chatEl.value = a.telegram_chat_id || '';
@@ -970,6 +971,13 @@
           el.classList.toggle('ready', Boolean(ready));
         }
       });
+      const remoteBadge = document.getElementById('alerts-badge-remote');
+      if (remoteBadge) {
+        const remoteReady = Boolean(a.remote_control_ready);
+        const pollNote = a.polling_active ? 'Listening' : (remoteReady ? 'Ready' : 'Off');
+        remoteBadge.textContent = `2-Way Control: ${pollNote}`;
+        remoteBadge.classList.toggle('ready', remoteReady);
+      }
     } catch (_) {}
   }
 
@@ -1434,6 +1442,7 @@
         notify_on_emergency: Boolean(document.getElementById('alerts-on-emergency-checkbox')?.checked),
         notify_on_budget: Boolean(document.getElementById('alerts-on-budget-checkbox')?.checked),
         notify_on_approval: Boolean(document.getElementById('alerts-on-approval-checkbox')?.checked),
+        remote_control_enabled: Boolean(document.getElementById('alerts-remote-control-checkbox')?.checked),
         telegram_chat_id: document.getElementById('alerts-tg-chat-input')?.value?.trim() || null,
         min_risk_score: Number(document.getElementById('alerts-min-risk-input')?.value || 60),
       };
@@ -1474,6 +1483,19 @@
         toast(`Could not send test alert: ${errTxt}`, 'error');
       }
       await loadAlertsUI();
+    });
+
+    document.getElementById('btn-alerts-poll-once')?.addEventListener('click', async () => {
+      const res = await fetch('/api/sentinel/alerts/poll-once', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        const cnt = Number(data.processed || 0);
+        toast(cnt > 0 ? `📱 Processed ${cnt} phone command(s)/tap(s)!` : '📱 Phone link checked — no new Telegram commands.', 'success');
+      } else {
+        toast(`Phone sync: ${data.error || data.reason || res.status}`, 'warning');
+      }
+      await loadAlertsUI();
+      refreshSentinelStatus();
     });
 
     document.getElementById('budget-quick-presets')?.addEventListener('click', (e) => {
