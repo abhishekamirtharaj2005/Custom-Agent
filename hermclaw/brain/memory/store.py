@@ -240,6 +240,161 @@ class MemoryStore:
         ]
 
     # ------------------------------------------------------------------
+    # Turn Telemetry & Cost Analytics
+    # ------------------------------------------------------------------
+
+    def record_turn_telemetry(
+        self,
+        *,
+        session_id: str,
+        model: str,
+        provider: str,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        cost_usd: float = 0.0,
+        latency_ms: float = 0.0,
+        tool_calls_count: int = 0,
+        tool_cache_hits: int = 0,
+        stop_reason: str = "end_turn",
+    ) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO turn_telemetry (
+                    session_id, model, provider, input_tokens, output_tokens,
+                    cache_read_tokens, cost_usd, latency_ms, tool_calls_count,
+                    tool_cache_hits, stop_reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    model,
+                    provider,
+                    int(input_tokens),
+                    int(output_tokens),
+                    int(cache_read_tokens),
+                    float(cost_usd),
+                    float(latency_ms),
+                    int(tool_calls_count),
+                    int(tool_cache_hits),
+                    stop_reason,
+                    _now_iso(),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def get_telemetry_summary(self, days: int = 30) -> dict[str, Any]:
+        days_clamped = max(1, min(int(days), 365))
+        cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_clamped)).isoformat()
+
+        with self._lock:
+            totals_row = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_turns,
+                    COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
+                    COALESCE(SUM(output_tokens), 0) AS total_output_tokens,
+                    COALESCE(SUM(cache_read_tokens), 0) AS total_cache_read_tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,
+                    COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms,
+                    COALESCE(SUM(tool_calls_count), 0) AS total_tool_calls,
+                    COALESCE(SUM(tool_cache_hits), 0) AS total_tool_cache_hits
+                FROM turn_telemetry
+                WHERE created_at >= ?
+                """,
+                (cutoff,),
+            ).fetchone()
+
+            sess_count = int(self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])
+
+            by_model_rows = self._conn.execute(
+                """
+                SELECT
+                    COALESCE(model, 'unknown') AS model,
+                    COALESCE(provider, 'unknown') AS provider,
+                    COUNT(*) AS turns,
+                    COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                    COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms
+                FROM turn_telemetry
+                WHERE created_at >= ?
+                GROUP BY model, provider
+                ORDER BY cost_usd DESC, tokens DESC
+                """,
+                (cutoff,),
+            ).fetchall()
+
+            daily_rows = self._conn.execute(
+                """
+                SELECT
+                    SUBSTR(created_at, 1, 10) AS day,
+                    COUNT(*) AS turns,
+                    COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd
+                FROM turn_telemetry
+                WHERE created_at >= ?
+                GROUP BY SUBSTR(created_at, 1, 10)
+                ORDER BY day DESC
+                """,
+                (cutoff,),
+            ).fetchall()
+
+            recent_rows = self._conn.execute(
+                """
+                SELECT session_id, model, provider, input_tokens, output_tokens,
+                       cost_usd, latency_ms, tool_calls_count, tool_cache_hits,
+                       stop_reason, created_at
+                FROM turn_telemetry
+                ORDER BY id DESC
+                LIMIT 15
+                """
+            ).fetchall()
+
+        total_in = int(totals_row["total_input_tokens"])
+        total_out = int(totals_row["total_output_tokens"])
+        total_tool_calls = int(totals_row["total_tool_calls"])
+        total_cache_hits = int(totals_row["total_tool_cache_hits"])
+        hit_rate = round((total_cache_hits / total_tool_calls) * 100.0, 1) if total_tool_calls > 0 else 0.0
+
+        return {
+            "days": days_clamped,
+            "total_turns": int(totals_row["total_turns"]),
+            "total_sessions": sess_count,
+            "total_input_tokens": total_in,
+            "total_output_tokens": total_out,
+            "total_tokens": total_in + total_out,
+            "total_cache_read_tokens": int(totals_row["total_cache_read_tokens"]),
+            "total_cost_usd": round(float(totals_row["total_cost_usd"]), 6),
+            "avg_latency_ms": round(float(totals_row["avg_latency_ms"]), 1),
+            "total_tool_calls": total_tool_calls,
+            "total_tool_cache_hits": total_cache_hits,
+            "tool_cache_hit_rate": hit_rate,
+            "by_model": [
+                {
+                    "model": r["model"],
+                    "provider": r["provider"],
+                    "turns": int(r["turns"]),
+                    "tokens": int(r["tokens"]),
+                    "cost_usd": round(float(r["cost_usd"]), 6),
+                    "avg_latency_ms": round(float(r["avg_latency_ms"]), 1),
+                }
+                for r in by_model_rows
+            ],
+            "daily": [
+                {
+                    "date": r["day"],
+                    "turns": int(r["turns"]),
+                    "tokens": int(r["tokens"]),
+                    "cost_usd": round(float(r["cost_usd"]), 6),
+                }
+                for r in daily_rows
+            ],
+            "recent_turns": [dict(r) for r in recent_rows],
+        }
+
+    # ------------------------------------------------------------------
     # Async wrappers (agent_loop.py and friends run inside an event loop;
     # sqlite3 is sync, so these hop to a worker thread rather than block it)
     # ------------------------------------------------------------------
@@ -270,3 +425,9 @@ class MemoryStore:
 
     async def a_get_session(self, session_id: str) -> Optional[SessionRow]:
         return await asyncio.to_thread(self.get_session, session_id)
+
+    async def a_record_turn_telemetry(self, **kwargs: Any) -> int:
+        return await asyncio.to_thread(self.record_turn_telemetry, **kwargs)
+
+    async def a_get_telemetry_summary(self, days: int = 30) -> dict[str, Any]:
+        return await asyncio.to_thread(self.get_telemetry_summary, days)

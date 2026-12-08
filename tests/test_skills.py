@@ -144,3 +144,100 @@ def test_duplicate_skill_name_keeps_first(tmp_path: Path) -> None:
     registry.load()
     assert registry.names() == ["dup-skill"]
     assert registry.get("dup-skill").description == "from primary"
+
+
+def test_file_write_auto_injects_skill_frontmatter(tmp_path: Path) -> None:
+    import asyncio
+    from hermclaw.tools.file_tools import FileWriteTool
+
+    tool = FileWriteTool(filesystem_scope=str(tmp_path), working_dir=str(tmp_path))
+
+    # Missing frontmatter inside skills/<name>/SKILL.md gets auto-wrapped cleanly.
+    res = asyncio.run(
+        tool.execute(
+            {
+                "path": "skills/my-tool-skill/SKILL.md",
+                "content": "# My Tool Skill\n\nRuns <checks> cleanly and prints status.\n\n## Steps\n1. Check\n",
+            }
+        )
+    )
+    assert res.ok is True
+    parsed = parse_skill_md(tmp_path / "skills" / "my-tool-skill")
+    assert parsed.passed, parsed.errors
+    assert parsed.metadata is not None
+    assert parsed.metadata.name == "my-tool-skill"
+    assert "Runs checks cleanly and prints status." in parsed.metadata.description
+
+    # Existing valid frontmatter is preserved untouched.
+    explicit = "---\nname: already-valid\ndescription: Custom explicit description.\n---\n\n# Body\n"
+    res_valid = asyncio.run(
+        tool.execute(
+            {
+                "path": "skills/already-valid/SKILL.md",
+                "content": explicit,
+            }
+        )
+    )
+    assert res_valid.ok is True
+    assert (tmp_path / "skills" / "already-valid" / "SKILL.md").read_text(encoding="utf-8") == explicit
+
+    # Non-skills SKILL.md is written verbatim without frontmatter injection.
+    doc_res = asyncio.run(
+        tool.execute(
+            {
+                "path": "docs/SKILL.md",
+                "content": "# Documentation Note\n\nJust docs.\n",
+            }
+        )
+    )
+    assert doc_res.ok is True
+    assert not (tmp_path / "docs" / "SKILL.md").read_text(encoding="utf-8").startswith("---")
+
+
+def test_skill_growth_generates_valid_yaml_with_special_chars(profile_manager) -> None:
+    from hermclaw.brain.skill_growth import SkillGrowthEngine
+
+    profile_manager.ensure_profile("default")
+    engine = SkillGrowthEngine(profile_manager)
+    skill_path = engine.generate_draft_skill(
+        {
+            "description": 'Step 1: deploy "app" <prod> & verify',
+            "occurrences": 4,
+            "steps": ['Check `env:prod` <tag>', 'Run "deploy"'],
+        },
+        "default",
+    )
+    assert skill_path is not None
+    parsed = parse_skill_md(skill_path.parent)
+    assert parsed.passed, parsed.errors
+    assert parsed.metadata is not None
+    assert parsed.metadata.metadata.get("auto_generated") is True
+
+
+def test_screen_vision_export_macro_skill_slugifies_and_validates(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import json
+    from hermclaw.tools.screen_vision import ScreenVisionTool
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    macros_dir = tmp_path / ".hermclaw" / "macros"
+    macros_dir.mkdir(parents=True, exist_ok=True)
+    (macros_dir / "My_Macro 1.json").write_text(
+        json.dumps({"events": [{"type": "click", "x": 10, "y": 20}]}),
+        encoding="utf-8",
+    )
+
+    tool = ScreenVisionTool()
+    res = tool._export_macro_skill("My_Macro 1")
+    assert res.ok is True
+    skill_file = Path(res.metadata["skill_path"])
+    assert skill_file.parent.name == "my-macro-1"
+
+    parsed = parse_skill_md(skill_file.parent)
+    assert parsed.passed, parsed.errors
+    assert parsed.metadata is not None
+    assert parsed.metadata.name == "my-macro-1"
+    assert 'macro_name="My_Macro 1"' in skill_file.read_text(encoding="utf-8")

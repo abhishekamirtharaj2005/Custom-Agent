@@ -36,16 +36,20 @@ document.addEventListener('DOMContentLoaded', () => {
   setupArtifactsHandlers();
   setupMemoryHandlers();
   setupKanbanHandlers();
+  setupWorkflowsHandlers();
   setupToolsHandlers();
   setupPetHandlers();
   setupDiagnosticsHandlers();
   setupGraphCanvas();
+  setupSidebarRailToggle();
+  setupCommandPalette();
 
   // Load initial Command Center overview & background scans
   loadOverview();
   loadArtifactsList();
 
   // Background Telemetry Polling (every 6 seconds)
+  pollSystemMetrics();
   setInterval(pollSystemMetrics, 6000);
 });
 
@@ -58,6 +62,7 @@ function setupNavigation() {
     graph: { title: 'Concept Learning Graph', subtitle: 'Interactive semantic concept relationships & confidence map' },
     memory: { title: 'Memory & Identity Vault', subtitle: 'Long-term curated memory, user models & personality directives' },
     tasks: { title: 'Tasks & Goals (OKRs)', subtitle: 'Multi-step project boards, quick todos & autonomous milestones' },
+    workflows: { title: 'Playbooks, Swarm & Worktrees', subtitle: 'Reusable multi-step pipelines, parallel/debate swarms & git worktree isolation' },
     tools: { title: 'Tools Playground', subtitle: 'Catalog of 40+ agent tools and execution sandbox' },
     artifacts: { title: 'Live Web & Apps Previewer', subtitle: 'Sandboxed browser runtime & interactive code inspector for agent-generated artifacts' },
     pet: { title: 'Clawbert & Awards', subtitle: 'Gamified virtual companion & milestone trophy case' },
@@ -86,21 +91,24 @@ function switchTab(tabId) {
 
   // Update View Header
   const titles = {
-    overview: ['Command Center', 'Autonomous operations overview & agent health'],
-    chat: ['Agent Interactive Console', 'Live conversation & transparent tool execution'],
-    skills: ['Skills & Reflection', 'Hand-authored & self-learning auto-skills registry'],
-    graph: ['Concept Learning Graph', 'Interactive semantic concept relationships & confidence map'],
-    memory: ['Memory & Identity Vault', 'Long-term curated memory, user models & personality directives'],
-    tasks: ['Tasks & Goals (OKRs)', 'Multi-step project boards, quick todos & autonomous milestones'],
-    tools: ['Tools Playground', 'Catalog of 40+ agent tools and execution sandbox'],
-    artifacts: ['Live Web & Apps Previewer', 'Sandboxed browser runtime & interactive code inspector for agent-generated artifacts'],
-    pet: ['Clawbert & Awards', 'Gamified virtual companion & milestone trophy case'],
-    diagnostics: ['Doctor & Settings', 'Health checks, telemetry and configuration management'],
+    overview: ['Command Center', 'Autonomous operations overview & agent health', 'SEC-01 // CORE'],
+    chat: ['Agent Interactive Console', 'Live conversation & transparent tool execution', 'SEC-02 // CONSOLE'],
+    skills: ['Skills & Reflection', 'Hand-authored & self-learning auto-skills registry', 'SEC-03 // MATRIX'],
+    graph: ['Concept Learning Graph', 'Interactive semantic concept relationships & confidence map', 'SEC-04 // NEURAL'],
+    memory: ['Memory & Identity Vault', 'Long-term curated memory, user models & personality directives', 'SEC-05 // VAULT'],
+    tasks: ['Tasks & Goals (OKRs)', 'Multi-step project boards, quick todos & autonomous milestones', 'SEC-06 // OPS'],
+    workflows: ['Playbooks, Swarm & Worktrees', 'Reusable multi-step pipelines, parallel/debate swarms & git worktree isolation', 'SEC-07 // SWARM'],
+    tools: ['Tools Playground', 'Catalog of 40+ agent tools and execution sandbox', 'SEC-08 // ARSENAL'],
+    artifacts: ['Live Web & Apps Previewer', 'Sandboxed browser runtime & interactive code inspector for agent-generated artifacts', 'SEC-09 // SANDBOX'],
+    pet: ['Clawbert & Awards', 'Gamified virtual companion & milestone trophy case', 'SEC-10 // BIO-LINK'],
+    diagnostics: ['Doctor & Settings', 'Health checks, telemetry and configuration management', 'SEC-11 // SYSSEC'],
   };
 
-  const [t, sub] = titles[tabId] || ['Hermclaw Dashboard', ''];
+  const [t, sub, secCode] = titles[tabId] || ['Hermclaw Dashboard', '', 'SEC-00 // HUD'];
   document.getElementById('current-view-title').textContent = t;
   document.getElementById('current-view-subtitle').textContent = sub;
+  const secEl = document.getElementById('hud-sector-code');
+  if (secEl) secEl.textContent = secCode;
 
   // Update Panes
   document.querySelectorAll('.tab-pane').forEach(p => {
@@ -120,10 +128,11 @@ function switchTab(tabId) {
   else if (tabId === 'graph') loadLearningGraph();
   else if (tabId === 'memory') loadMemoryFile(state.activeMemTab);
   else if (tabId === 'tasks') { loadKanban(); loadTodos(); loadGoals(); }
+  else if (tabId === 'workflows') { loadWorkflowsAndSwarm(); }
   else if (tabId === 'tools') loadToolsCatalog();
   else if (tabId === 'artifacts') loadArtifactsList();
   else if (tabId === 'pet') { loadPet(); loadAchievements(); }
-  else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); }
+  else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); loadWebsearchSettings(); }
 }
 
 // Toast Notifications
@@ -225,6 +234,43 @@ function updateTelemetryUI(sys) {
 
   document.getElementById('quick-ram-text').textContent = `${sys.ram_percent}%`;
   document.getElementById('quick-ram-bar').style.width = `${Math.min(100, sys.ram_percent)}%`;
+
+  const gpuTextEl = document.getElementById('quick-gpu-text');
+  const gpuBarEl = document.getElementById('quick-gpu-bar');
+  const gpuSubEl = document.getElementById('quick-gpu-sub');
+  const gpuMeterEl = document.getElementById('quick-gpu-meter');
+  const overviewGpuEl = document.getElementById('overview-gpu-summary');
+
+  if (sys.gpu_available && sys.gpu_percent !== null && sys.gpu_percent !== undefined) {
+    const pct = Math.min(100, Math.max(0, Number(sys.gpu_percent) || 0));
+    const vramStr = (sys.gpu_mem_used_mb !== null && sys.gpu_mem_total_mb)
+      ? `${Math.round(sys.gpu_mem_used_mb)}/${Math.round(sys.gpu_mem_total_mb)} MB`
+      : '';
+    const tempStr = sys.gpu_temp_c !== null && sys.gpu_temp_c !== undefined ? `${Math.round(sys.gpu_temp_c)}°C` : '';
+    const detailParts = [vramStr, tempStr].filter(Boolean);
+
+    if (gpuTextEl) gpuTextEl.textContent = `${pct}%`;
+    if (gpuBarEl) gpuBarEl.style.width = `${pct}%`;
+    if (gpuSubEl) gpuSubEl.textContent = detailParts.join(' • ') || (sys.gpu_name || 'Active');
+    if (gpuMeterEl) {
+      gpuMeterEl.title = `${sys.gpu_name || 'GPU'}: ${pct}%${detailParts.length ? ' (' + detailParts.join(' • ') + ')' : ''}`;
+    }
+    if (overviewGpuEl) {
+      overviewGpuEl.textContent = `${sys.gpu_name || 'GPU'} • ${pct}%${vramStr ? ` (${vramStr})` : ''}`;
+    }
+  } else if (sys.gpu_available === undefined) {
+    if (gpuTextEl) gpuTextEl.textContent = '--';
+    if (gpuBarEl) gpuBarEl.style.width = '0%';
+    if (gpuSubEl) gpuSubEl.textContent = 'Restart hermclaw dashboard for GPU';
+    if (gpuMeterEl) gpuMeterEl.title = 'Running server process predates GPU telemetry; restart hermclaw dashboard';
+    if (overviewGpuEl) overviewGpuEl.textContent = 'Restart dashboard server';
+  } else {
+    if (gpuTextEl) gpuTextEl.textContent = 'N/A';
+    if (gpuBarEl) gpuBarEl.style.width = '0%';
+    if (gpuSubEl) gpuSubEl.textContent = 'No NVIDIA GPU detected';
+    if (gpuMeterEl) gpuMeterEl.title = 'GPU Telemetry unavailable (nvidia-smi not detected)';
+    if (overviewGpuEl) overviewGpuEl.textContent = 'Not detected';
+  }
 }
 
 async function loadOverviewSessions() {
@@ -419,9 +465,101 @@ function setupChatHandlers() {
     renderSessionsSidebar(e.target.value);
   });
 
-  // Send message
+  // Send message & voice controls
   const input = document.getElementById('chat-input-textarea');
   const btnSend = document.getElementById('btn-send-message');
+  const btnMicPtt = document.getElementById('btn-mic-ptt');
+  const btnMicLabel = document.getElementById('btn-mic-label');
+  const btnAutoSpeak = document.getElementById('btn-voice-autospeak');
+  const btnVoiceStop = document.getElementById('btn-voice-stop');
+
+  let voiceAutoSpeak = false;
+  let currentVoiceAudio = null;
+  let currentVoiceAudioUrl = null;
+  let serverVoiceCaps = { has_stt: false, has_tts: false };
+
+  fetch('/api/voice/status')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((caps) => {
+      if (caps) serverVoiceCaps = caps;
+    })
+    .catch(() => {});
+
+  const stopVoicePlayback = () => {
+    if (currentVoiceAudio) {
+      try {
+        currentVoiceAudio.pause();
+        currentVoiceAudio.currentTime = 0;
+      } catch (_) {}
+      currentVoiceAudio = null;
+    }
+    if (currentVoiceAudioUrl) {
+      URL.revokeObjectURL(currentVoiceAudioUrl);
+      currentVoiceAudioUrl = null;
+    }
+    if (window.speechSynthesis && typeof window.speechSynthesis.cancel === 'function') {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+    btnVoiceStop?.classList.add('hidden');
+  };
+
+  const speakAssistantText = async (rawText) => {
+    const cleanText = String(rawText || '')
+      .replace(/```[\s\S]*?```/g, ' code block omitted ')
+      .replace(/[#*_`>[\]()]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanText) return;
+
+    stopVoicePlayback();
+    btnVoiceStop?.classList.remove('hidden');
+
+    if (serverVoiceCaps.has_tts) {
+      try {
+        const res = await fetch('/api/voice/synthesize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: cleanText.slice(0, 1500) }),
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          currentVoiceAudioUrl = url;
+          const audio = new Audio(url);
+          currentVoiceAudio = audio;
+          const cleanup = () => {
+            if (currentVoiceAudio === audio) {
+              stopVoicePlayback();
+            }
+          };
+          audio.addEventListener('ended', cleanup);
+          audio.addEventListener('error', cleanup);
+          await audio.play();
+          return;
+        }
+      } catch (_) {}
+    }
+
+    if ('speechSynthesis' in window) {
+      const utter = new SpeechSynthesisUtterance(cleanText.slice(0, 1500));
+      utter.onend = () => btnVoiceStop?.classList.add('hidden');
+      utter.onerror = () => btnVoiceStop?.classList.add('hidden');
+      window.speechSynthesis.speak(utter);
+    } else {
+      btnVoiceStop?.classList.add('hidden');
+    }
+  };
+
+  btnAutoSpeak?.addEventListener('click', () => {
+    voiceAutoSpeak = !voiceAutoSpeak;
+    btnAutoSpeak.textContent = voiceAutoSpeak ? '🔊 Auto-Speak: On' : '🔊 Auto-Speak: Off';
+    btnAutoSpeak.classList.toggle('voice-active-badge', voiceAutoSpeak);
+    if (!voiceAutoSpeak) stopVoicePlayback();
+  });
+
+  btnVoiceStop?.addEventListener('click', stopVoicePlayback);
 
   const sendMessage = async () => {
     const text = input.value.trim();
@@ -491,7 +629,9 @@ function setupChatHandlers() {
       agentRow.className = 'chat-msg-row assistant';
       const liveBubble = document.createElement('div');
       liveBubble.className = 'msg-bubble';
-      liveBubble.textContent = '';
+      liveBubble.innerHTML = `<div class="live-tools-container"></div><div class="live-text-container"></div>`;
+      const liveToolsEl = liveBubble.querySelector('.live-tools-container');
+      const liveTextEl = liveBubble.querySelector('.live-text-container');
       agentRow.innerHTML = `<div class="msg-avatar assistant">🦞</div>`;
       agentRow.appendChild(liveBubble);
       stream.appendChild(agentRow);
@@ -501,6 +641,7 @@ function setupChatHandlers() {
       let sseBuffer = '';
       let streamedText = '';
       let data = null;
+      const liveToolItems = [];
 
       while (true) {
         const { value, done } = await reader.read();
@@ -515,9 +656,45 @@ function setupChatHandlers() {
             if (!raw) continue;
             try {
               const msg = JSON.parse(raw);
-              if (msg.type === 'chunk' && msg.content) {
+              if (msg.type === 'tool_start' && liveToolsEl) {
+                const card = document.createElement('div');
+                card.className = 'tool-step-card';
+                const modeBadge = msg.mode === 'read_parallel' ? '<span class="tool-parallel-badge">parallel</span>' : '';
+                card.innerHTML = `
+                  <div class="tool-step-header" onclick="this.nextElementSibling.classList.toggle('hidden')">
+                    <span>🛠️ <strong>${escapeHtml(msg.tool || 'tool')}</strong> <span class="tool-running-badge">Running...</span>${modeBadge}</span>
+                    <span>▼</span>
+                  </div>
+                  <div class="tool-step-output hidden">${escapeHtml(JSON.stringify(msg.arguments || {}, null, 2))}</div>
+                `;
+                liveToolsEl.appendChild(card);
+                liveToolItems.push({ id: msg.tool_call_id || '', tool: msg.tool || '', card, done: false });
+                stream.scrollTop = stream.scrollHeight;
+              } else if (msg.type === 'tool_end') {
+                const match = liveToolItems.find(
+                  (it) => !it.done && ((msg.tool_call_id && it.id === msg.tool_call_id) || it.tool === msg.tool)
+                );
+                if (match) {
+                  match.done = true;
+                  const statusText = msg.ok ? 'Done' : 'Error';
+                  const cacheBadge = msg.cached ? '<span class="tool-cache-badge">⚡ Cached</span>' : '';
+                  const modeBadge = msg.mode === 'read_parallel' ? '<span class="tool-parallel-badge">parallel</span>' : '';
+                  const msText = msg.elapsed_ms != null ? ` • ${msg.elapsed_ms}ms` : '';
+                  const hdr = match.card.querySelector('.tool-step-header');
+                  const out = match.card.querySelector('.tool-step-output');
+                  if (hdr) {
+                    hdr.innerHTML = `
+                      <span>🛠️ <strong>${escapeHtml(msg.tool || 'tool')}</strong> (${statusText}${msText})${cacheBadge}${modeBadge}</span>
+                      <span>▼</span>
+                    `;
+                  }
+                  if (out && msg.preview) {
+                    out.textContent = msg.preview;
+                  }
+                }
+              } else if (msg.type === 'chunk' && msg.content && liveTextEl) {
                 streamedText += msg.content;
-                liveBubble.innerHTML = formatMarkdown(streamedText);
+                liveTextEl.innerHTML = formatMarkdown(streamedText);
                 stream.scrollTop = stream.scrollHeight;
               } else if (msg.type === 'done' && msg.data) {
                 data = msg.data;
@@ -539,12 +716,13 @@ function setupChatHandlers() {
         toolsHtml = data.tools_executed.map(te => {
           const isHealed = (te.output && te.output.includes('[Self-Healed')) || te.self_healed;
           const isDiagnosed = (te.output && te.output.includes('[AUTONOMOUS SELF-HEALING DIAGNOSIS]')) || te.diagnosed;
+          const cacheBadge = te.cached ? '<span class="tool-cache-badge">⚡ Cached</span>' : '';
           const healBadge = isHealed ? '<span class="tool-heal-badge">✨ Auto-Healed</span>' : (isDiagnosed ? '<span class="tool-diagnosed-badge">🩹 Auto-Diagnosed</span>' : '');
           const cardClass = isHealed ? 'tool-step-card self-healed' : 'tool-step-card';
           return `
             <div class="${cardClass}">
               <div class="tool-step-header" onclick="this.nextElementSibling.classList.toggle('hidden')">
-                <span>🛠️ Tool: <strong>${escapeHtml(te.name)}</strong> (${te.output ? 'Done' : 'Executed'})${healBadge}</span>
+                <span>🛠️ Tool: <strong>${escapeHtml(te.name)}</strong> (${te.output ? 'Done' : 'Executed'})${cacheBadge}${healBadge}</span>
                 <span>▼</span>
               </div>
               <div class="tool-step-output hidden">${escapeHtml(te.output || JSON.stringify(te.arguments, null, 2))}</div>
@@ -570,15 +748,20 @@ function setupChatHandlers() {
         setTimeout(loadArtifactsList, 500);
       }
 
+      const costPart = data.cost_usd > 0 ? ` • 💵 $${Number(data.cost_usd).toFixed(4)}` : '';
+      const tierPart = data.routed_tier ? ` • 🧭 ${escapeHtml(data.routed_tier)}` : '';
       liveBubble.innerHTML = `
         ${toolsHtml}
         <div>${formatMarkdown(data.text || '(empty response)')}</div>
         ${previewBtnHtml}
         <div class="text-dim text-sm" style="margin-top: 0.4rem; font-family: var(--font-mono);">
-          ⏱️ ${data.elapsed_seconds || 0}s • 🔢 ${data.output_tokens || 0} tokens
+          ⏱️ ${data.elapsed_seconds || 0}s • 🔢 ${data.output_tokens || 0} tokens${costPart}${tierPart}
         </div>
       `;
       stream.scrollTop = stream.scrollHeight;
+      if (voiceAutoSpeak && data.text) {
+        speakAssistantText(data.text);
+      }
     } catch (err) {
       showToast('Error communicating with agent', 'error');
     } finally {
@@ -586,10 +769,215 @@ function setupChatHandlers() {
     }
   };
 
-  btnSend.addEventListener('click', sendMessage);
+  const encodeWavPcm16FromFloat32 = (chunks, sourceRate, targetRate = 16000) => {
+    let totalLen = 0;
+    for (const c of chunks) totalLen += c.length;
+    const merged = new Float32Array(totalLen);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.length;
+    }
+
+    let resampled;
+    if (sourceRate === targetRate) {
+      resampled = merged;
+    } else {
+      const ratio = sourceRate / targetRate;
+      const newLen = Math.max(1, Math.round(merged.length / ratio));
+      resampled = new Float32Array(newLen);
+      for (let i = 0; i < newLen; i++) {
+        const start = Math.floor(i * ratio);
+        const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+        let sum = 0;
+        let count = 0;
+        for (let j = start; j < end; j++) {
+          sum += merged[j];
+          count += 1;
+        }
+        resampled[i] = count > 0 ? sum / count : merged[Math.min(start, merged.length - 1)] || 0;
+      }
+    }
+
+    const pcmBytes = resampled.length * 2;
+    const buffer = new ArrayBuffer(44 + pcmBytes);
+    const view = new DataView(buffer);
+    const writeStr = (pos, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + pcmBytes, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, pcmBytes, true);
+
+    for (let i = 0; i < resampled.length; i++) {
+      const s = Math.max(-1, Math.min(1, resampled[i]));
+      view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
+  };
+
+  let recordingState = null;
+
+  const setMicUi = (recording, label = 'Talk') => {
+    if (!btnMicPtt) return;
+    btnMicPtt.classList.toggle('recording', recording);
+    if (btnMicLabel) btnMicLabel.textContent = label;
+  };
+
+  const stopPttRecording = async () => {
+    const rec = recordingState;
+    if (!rec) return;
+    recordingState = null;
+
+    if (rec.mode === 'speech') {
+      try {
+        rec.recognition.stop();
+      } catch (_) {}
+      setMicUi(false, 'Talk');
+      return;
+    }
+
+    try {
+      rec.processor.disconnect();
+      rec.source.disconnect();
+      rec.silentGain.disconnect();
+      rec.stream.getTracks().forEach((t) => t.stop());
+      await rec.audioCtx.close();
+    } catch (_) {}
+
+    if (!rec.chunks.length) {
+      setMicUi(false, 'Talk');
+      return;
+    }
+
+    setMicUi(false, 'Working...');
+    try {
+      const wavBlob = encodeWavPcm16FromFloat32(rec.chunks, rec.sampleRate, 16000);
+      const fd = new FormData();
+      fd.append('file', wavBlob, 'ptt.wav');
+      const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || 'Speech transcription failed', 'error');
+        return;
+      }
+      const text = (data.text || '').trim();
+      if (!text) {
+        showToast('No speech detected', 'info');
+        return;
+      }
+      input.value = text;
+      sendMessage();
+    } catch (_) {
+      showToast('Failed to transcribe audio', 'error');
+    } finally {
+      setMicUi(false, 'Talk');
+    }
+  };
+
+  const startPttRecording = async () => {
+    stopVoicePlayback();
+    if (!serverVoiceCaps.has_stt) {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SpeechRec) {
+        const recognition = new SpeechRec();
+        recognition.lang = 'en-US';
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+        recognition.onresult = (event) => {
+          const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+          if (transcript) {
+            input.value = transcript;
+            sendMessage();
+          }
+        };
+        recognition.onerror = (event) => {
+          showToast(`Speech recognition error: ${event.error}`, 'error');
+          recordingState = null;
+          setMicUi(false, 'Talk');
+        };
+        recognition.onend = () => {
+          if (recordingState?.mode === 'speech') {
+            recordingState = null;
+            setMicUi(false, 'Talk');
+          }
+        };
+        recordingState = { mode: 'speech', recognition };
+        setMicUi(true, 'Listening');
+        recognition.start();
+        return;
+      }
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('Microphone capture unavailable in this browser context', 'error');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      });
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      const source = audioCtx.createMediaStreamSource(stream);
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+
+      const chunks = [];
+      processor.onaudioprocess = (e) => {
+        const ch = e.inputBuffer.getChannelData(0);
+        chunks.push(new Float32Array(ch));
+      };
+
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+
+      recordingState = {
+        mode: 'pcm',
+        stream,
+        audioCtx,
+        source,
+        processor,
+        silentGain,
+        chunks,
+        sampleRate: audioCtx.sampleRate || 16000,
+      };
+      setMicUi(true, 'Stop');
+    } catch (err) {
+      showToast('Microphone permission denied or unavailable', 'error');
+      setMicUi(false, 'Talk');
+    }
+  };
+
+  btnMicPtt?.addEventListener('click', () => {
+    if (recordingState) {
+      stopPttRecording();
+    } else {
+      startPttRecording();
+    }
+  });
+
+  btnSend.addEventListener('click', () => {
+    stopVoicePlayback();
+    sendMessage();
+  });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      stopVoicePlayback();
       sendMessage();
     }
   });
@@ -1064,34 +1452,34 @@ function renderGraphCanvas() {
 
   // Draw Nodes
   const colors = {
-    programming: '#00f2fe',
-    tools: '#9d4edd',
-    devops: '#10b981',
-    general: '#f59e0b',
+    programming: '#00f0ff',
+    tools: '#ff2a6d',
+    devops: '#05ffa1',
+    general: '#fcee0a',
   };
 
   graphNodes.forEach(n => {
     const col = colors[n.category] || colors.general;
     const isSelected = state.selectedNode && state.selectedNode.name === n.name;
 
-    // Node Glow
+    // Node Halo
     graphCtx.beginPath();
-    graphCtx.arc(n.x, n.y, n.radius + (isSelected ? 6 : 2), 0, 2 * Math.PI);
-    graphCtx.fillStyle = isSelected ? 'rgba(0, 242, 254, 0.3)' : 'rgba(255, 255, 255, 0.05)';
+    graphCtx.arc(n.x, n.y, n.radius + (isSelected ? 7 : 3), 0, 2 * Math.PI);
+    graphCtx.fillStyle = isSelected ? 'rgba(252, 238, 10, 0.28)' : 'rgba(0, 240, 255, 0.06)';
     graphCtx.fill();
 
-    // Main Circle
+    // Main Node Surface
     graphCtx.beginPath();
     graphCtx.arc(n.x, n.y, n.radius, 0, 2 * Math.PI);
-    graphCtx.fillStyle = '#0f172a';
+    graphCtx.fillStyle = '#060912';
     graphCtx.fill();
-    graphCtx.strokeStyle = col;
+    graphCtx.strokeStyle = isSelected ? '#fcee0a' : col;
     graphCtx.lineWidth = isSelected ? 3 : 2;
     graphCtx.stroke();
 
     // Node Name
-    graphCtx.fillStyle = '#fff';
-    graphCtx.font = 'bold 11px Outfit, sans-serif';
+    graphCtx.fillStyle = '#ffffff';
+    graphCtx.font = 'bold 11px Rajdhani, Space Grotesk, sans-serif';
     graphCtx.textAlign = 'center';
     graphCtx.textBaseline = 'middle';
     graphCtx.fillText(n.name, n.x, n.y);
@@ -1413,7 +1801,7 @@ async function loadToolsCatalog() {
     const res = await fetch('/api/tools');
     state.tools = await res.json();
     renderToolsGrid(state.tools);
-    if (state.tools.length > 0) {
+    if (state.tools.length > 0 && !state.selectedTool) {
       selectToolPlayground(state.tools[0]);
     }
   } catch (err) {
@@ -1600,6 +1988,60 @@ async function loadDiagnostics() {
         if (healedEl) healedEl.textContent = sh.auto_healed ?? 0;
         if (diagEl) diagEl.textContent = sh.diagnoses_injected ?? 0;
         if (rateEl) rateEl.textContent = `${sh.recovery_rate_pct ?? 100}%`;
+      }
+    } catch (_) {}
+
+    // Fetch and render token/cost/latency analytics
+    try {
+      const telRes = await fetch('/api/telemetry?days=30');
+      if (telRes.ok) {
+        const tel = await telRes.json();
+        const turnsBadge = document.getElementById('tel-total-turns-badge');
+        const costEl = document.getElementById('tel-total-cost');
+        const tokEl = document.getElementById('tel-total-tokens');
+        const latEl = document.getElementById('tel-avg-latency');
+        const hitEl = document.getElementById('tel-cache-hit-rate');
+        const modelsEl = document.getElementById('telemetry-models-list');
+
+        if (turnsBadge) turnsBadge.textContent = `${tel.total_turns ?? 0} turns`;
+        if (costEl) costEl.textContent = `$${Number(tel.total_cost_usd || 0).toFixed(4)}`;
+        if (tokEl) tokEl.textContent = Number(tel.total_tokens || 0).toLocaleString();
+        if (latEl) latEl.textContent = `${Math.round(tel.avg_latency_ms || 0)}ms`;
+        if (hitEl) hitEl.textContent = `${tel.tool_cache_hit_rate ?? 0}%`;
+
+        if (modelsEl) {
+          const byModel = tel.by_model || [];
+          if (byModel.length === 0) {
+            modelsEl.innerHTML = `<div class="text-dim text-sm">No turn telemetry recorded yet.</div>`;
+          } else {
+            modelsEl.innerHTML = byModel.map((m) => `
+              <div class="workflow-item-card">
+                <div>
+                  <strong class="font-mono">${escapeHtml(m.model)}</strong>
+                  <span class="text-dim text-sm">(${escapeHtml(m.provider)}) • ${m.turns} turns</span>
+                </div>
+                <div class="text-dim text-sm font-mono">
+                  ${Number(m.tokens || 0).toLocaleString()} tok • $${Number(m.cost_usd || 0).toFixed(4)} • ${Math.round(m.avg_latency_ms || 0)}ms
+                </div>
+              </div>
+            `).join('');
+          }
+        }
+      }
+    } catch (_) {}
+
+    // Fetch and render Semantic Auto-Router status
+    try {
+      const rtRes = await fetch('/api/routing');
+      if (rtRes.ok) {
+        const rt = await rtRes.json();
+        const sel = document.getElementById('routing-mode-select');
+        const sumEl = document.getElementById('routing-stats-summary');
+        if (sel && rt.mode) sel.value = rt.mode;
+        if (sumEl) {
+          const c = rt.route_counts || {};
+          sumEl.textContent = `Fast: ${c.fast || 0} • Balanced: ${c.balanced || 0} • Frontier: ${c.frontier || 0} • Escalations: ${rt.escalations || 0}`;
+        }
       }
     } catch (_) {}
   } catch (err) {}
@@ -2120,6 +2562,25 @@ function setupDiagnosticsHandlers() {
     loadDiagnostics();
   });
 
+  document.getElementById('routing-mode-select')?.addEventListener('change', async (e) => {
+    const mode = e.target.value;
+    try {
+      const res = await fetch('/api/routing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      });
+      if (res.ok) {
+        showToast(`Auto-Router set to '${mode}'`, 'success');
+        loadDiagnostics();
+      } else {
+        showToast('Failed to update routing mode', 'error');
+      }
+    } catch (_) {
+      showToast('Failed to update routing mode', 'error');
+    }
+  });
+
   document.getElementById('btn-save-yaml-config')?.addEventListener('click', async () => {
     const yaml_content = document.getElementById('config-yaml-textarea').value;
     try {
@@ -2131,6 +2592,8 @@ function setupDiagnosticsHandlers() {
       const data = await res.json();
       if (data.accepted) {
         showToast('Configuration updated and reloaded!', 'success');
+        loadWebsearchSettings();
+        loadDiagnostics();
       } else {
         showToast(`Config error: ${data.errors.join('; ')}`, 'error');
       }
@@ -2172,9 +2635,360 @@ function setupDiagnosticsHandlers() {
     });
   });
 
-  // Initial load of AI engine config and saved models
+  // Initial load of AI engine config, websearch safety, and saved models
   loadEngineConfig();
   loadSavedModels();
+  setupWebsearchHandlers();
+  loadWebsearchSettings();
+}
+
+
+// ==========================================================================
+// 9b. Websearch Safety & Access Control Settings
+// ==========================================================================
+
+const websearchState = {
+  mode: 'on',
+  allowedDomains: [],
+  blockedDomains: [],
+  enforceOnFetch: true,
+  safeDomains: [],
+  safeCategories: {},
+  selectedPresets: [],
+  stats: { searches_blocked: 0, urls_blocked: 0, results_filtered: 0 },
+};
+
+function _normalizeDomainTokenClient(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.includes('://')) {
+    try {
+      s = new URL(s).hostname || s;
+    } catch (_) {
+      s = s.replace(/^https?:\/\//i, '');
+    }
+  }
+  s = s.split('/')[0].split('?')[0].split('#')[0].split(':')[0].trim().toLowerCase().replace(/\.+$/, '');
+  if (s.startsWith('www.') && s.length > 4) s = s.slice(4);
+  return s;
+}
+
+function renderWebsearchSettingsUI() {
+  const mode = websearchState.mode || 'on';
+  const selectEl = document.getElementById('websearch-mode-select');
+  if (selectEl) selectEl.value = mode;
+
+  document.querySelectorAll('#websearch-mode-grid .websearch-mode-card').forEach(card => {
+    card.classList.toggle('active', card.dataset.mode === mode);
+  });
+
+  const badge = document.getElementById('websearch-status-badge');
+  if (badge) {
+    const labels = {
+      off: ['badge-not-set', 'OFF — Search Disabled'],
+      on: ['badge-configured', 'ON — All Websites'],
+      safe: ['badge-ready', `SAFE — ${websearchState.safeDomains.length} Trusted Sites`],
+      selected: ['badge-configured', `SELECTED — ${websearchState.allowedDomains.length} Allowed`],
+    };
+    const [cls, txt] = labels[mode] || labels.on;
+    badge.className = `badge ${cls}`;
+    badge.textContent = txt;
+  }
+
+  document.getElementById('websearch-safe-panel')?.classList.toggle('hidden', mode !== 'safe');
+  document.getElementById('websearch-selected-panel')?.classList.toggle('hidden', mode !== 'selected');
+
+  const safeCountBadge = document.getElementById('websearch-safe-count-badge');
+  if (safeCountBadge) safeCountBadge.textContent = `${websearchState.safeDomains.length} sites`;
+
+  const catList = document.getElementById('websearch-safe-categories-list');
+  if (catList) {
+    const entries = Object.entries(websearchState.safeCategories || {});
+    catList.innerHTML = entries.map(([cat, domains]) => `
+      <div class="ws-safe-cat-card">
+        <div class="ws-safe-cat-title">${escapeHtml(cat)} (${domains.length})</div>
+        <div class="ws-safe-cat-domains">${domains.map(d => escapeHtml(d)).join(', ')}</div>
+      </div>
+    `).join('');
+  }
+
+  const emptyWarn = document.getElementById('websearch-selected-empty-warn');
+  if (emptyWarn) emptyWarn.classList.toggle('hidden', !(mode === 'selected' && websearchState.allowedDomains.length === 0));
+
+  const allowedWrap = document.getElementById('websearch-allowed-chips');
+  if (allowedWrap) {
+    if (websearchState.allowedDomains.length === 0) {
+      allowedWrap.innerHTML = '<span class="text-dim text-sm">No websites added yet.</span>';
+    } else {
+      allowedWrap.innerHTML = websearchState.allowedDomains.map((dom, idx) => `
+        <span class="websearch-domain-pill">
+          <span>${escapeHtml(dom)}</span>
+          <button type="button" class="ws-pill-remove" data-ws-remove-allowed="${idx}" title="Remove ${escapeHtml(dom)}">&times;</button>
+        </span>
+      `).join('');
+    }
+  }
+
+  const presetWrap = document.getElementById('websearch-preset-chips');
+  if (presetWrap) {
+    presetWrap.innerHTML = (websearchState.selectedPresets || []).map(p => {
+      const active = websearchState.allowedDomains.includes(p.domain);
+      return `<button type="button" class="engine-chip" data-ws-preset="${escapeHtml(p.domain)}" ${active ? 'disabled style="opacity:0.45;"' : ''}>+ ${escapeHtml(p.label)} (${escapeHtml(p.domain)})</button>`;
+    }).join('');
+  }
+
+  const blockedCount = document.getElementById('websearch-blocked-count');
+  if (blockedCount) blockedCount.textContent = String(websearchState.blockedDomains.length);
+
+  const blockedWrap = document.getElementById('websearch-blocked-chips');
+  if (blockedWrap) {
+    if (websearchState.blockedDomains.length === 0) {
+      blockedWrap.innerHTML = '<span class="text-dim text-sm">No blocked domains configured.</span>';
+    } else {
+      blockedWrap.innerHTML = websearchState.blockedDomains.map((dom, idx) => `
+        <span class="websearch-domain-pill blocked">
+          <span>${escapeHtml(dom)}</span>
+          <button type="button" class="ws-pill-remove" data-ws-remove-blocked="${idx}" title="Unblock ${escapeHtml(dom)}">&times;</button>
+        </span>
+      `).join('');
+    }
+  }
+
+  const enforceCheck = document.getElementById('websearch-enforce-fetch-check');
+  if (enforceCheck) enforceCheck.checked = Boolean(websearchState.enforceOnFetch);
+
+  const statsEl = document.getElementById('websearch-stats-summary');
+  if (statsEl) {
+    const st = websearchState.stats || {};
+    statsEl.textContent = `Blocked searches: ${st.searches_blocked || 0} • Blocked URLs: ${st.urls_blocked || 0} • Filtered results: ${st.results_filtered || 0}`;
+  }
+
+  // Sync topbar live Websearch Safety pill
+  const topbarText = document.getElementById('topbar-ws-text');
+  const topbarDot = document.getElementById('topbar-ws-dot');
+  if (topbarText) {
+    const pillLabels = {
+      off: 'WEB: OFF',
+      on: 'WEB: ALL',
+      safe: 'WEB: SAFE',
+      selected: `WEB: CUSTOM (${websearchState.allowedDomains.length})`,
+    };
+    topbarText.textContent = pillLabels[mode] || 'WEB: ON';
+  }
+  if (topbarDot) {
+    topbarDot.className = `pulse-indicator ${mode === 'off' ? 'offline' : mode === 'selected' ? 'warn' : 'online'}`;
+  }
+}
+
+async function loadWebsearchSettings() {
+  try {
+    const res = await fetch('/api/settings/websearch');
+    if (!res.ok) return;
+    const data = await res.json();
+    websearchState.mode = data.mode || 'on';
+    websearchState.allowedDomains = Array.isArray(data.allowed_domains) ? [...data.allowed_domains] : [];
+    websearchState.blockedDomains = Array.isArray(data.blocked_domains) ? [...data.blocked_domains] : [];
+    websearchState.enforceOnFetch = data.enforce_on_fetch !== false;
+    websearchState.safeDomains = Array.isArray(data.safe_domains) ? data.safe_domains : [];
+    websearchState.safeCategories = data.safe_categories || {};
+    websearchState.selectedPresets = Array.isArray(data.selected_presets) ? data.selected_presets : [];
+    websearchState.stats = data.stats || {};
+    renderWebsearchSettingsUI();
+  } catch (err) {
+    console.error('Failed to load websearch settings:', err);
+  }
+}
+
+function addWebsearchEntries(targetKey, rawText) {
+  const parts = String(rawText || '').split(/[\s,;]+/).map(_normalizeDomainTokenClient).filter(Boolean);
+  if (parts.length === 0) return;
+  const list = websearchState[targetKey];
+  parts.forEach(d => {
+    if (!list.includes(d)) list.push(d);
+  });
+  renderWebsearchSettingsUI();
+}
+
+async function saveWebsearchSettings() {
+  const btn = document.getElementById('btn-save-websearch-config');
+  const toast = document.getElementById('websearch-toast');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Saving...';
+  }
+  try {
+    const res = await fetch('/api/settings/websearch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: websearchState.mode,
+        allowed_domains: websearchState.allowedDomains,
+        blocked_domains: websearchState.blockedDomains,
+        enforce_on_fetch: websearchState.enforceOnFetch,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const msg = data.detail || 'Failed to save websearch settings';
+      showToast(msg, 'error');
+      if (toast) {
+        toast.className = 'alert-banner danger';
+        toast.textContent = `✕ ${msg}`;
+        toast.classList.remove('hidden');
+      }
+      return;
+    }
+
+    websearchState.mode = data.mode;
+    websearchState.allowedDomains = data.allowed_domains || [];
+    websearchState.blockedDomains = data.blocked_domains || [];
+    websearchState.enforceOnFetch = data.enforce_on_fetch !== false;
+    websearchState.stats = data.stats || {};
+    renderWebsearchSettingsUI();
+    showToast(`Websearch Mode set to '${data.mode}' and applied live!`, 'success');
+    if (toast) {
+      toast.className = 'alert-banner success';
+      toast.textContent = `✓ Saved Websearch Mode: ${data.mode}`;
+      toast.classList.remove('hidden');
+      setTimeout(() => toast.classList.add('hidden'), 4500);
+    }
+    loadRawConfig();
+    loadDiagnostics();
+  } catch (err) {
+    showToast('Failed to save websearch settings', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Save Websearch Settings</span>';
+    }
+  }
+}
+
+async function runWebsearchUrlTest() {
+  const input = document.getElementById('websearch-test-url-input');
+  const out = document.getElementById('websearch-test-result');
+  const url = input?.value?.trim() || '';
+  if (!url || !out) return;
+  try {
+    const res = await fetch('/api/settings/websearch/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url,
+        mode: websearchState.mode,
+        allowed_domains: websearchState.allowedDomains,
+        blocked_domains: websearchState.blockedDomains,
+        enforce_on_fetch: websearchState.enforceOnFetch,
+        for_fetch: true,
+      }),
+    });
+    const data = await res.json();
+    out.classList.remove('hidden', 'allowed', 'blocked');
+    if (!res.ok) {
+      out.classList.add('blocked');
+      out.textContent = `INVALID: ${data.detail || 'Error testing URL'}`;
+      return;
+    }
+    out.classList.add(data.allowed ? 'allowed' : 'blocked');
+    out.textContent = data.allowed
+      ? `ALLOWED (${data.host}) • Rule: ${data.matched_rule || data.mode}`
+      : `BLOCKED (${data.host || url}) • ${data.reason}`;
+  } catch (_) {
+    out.classList.remove('hidden', 'allowed');
+    out.classList.add('blocked');
+    out.textContent = 'Test failed.';
+  }
+}
+
+function setupWebsearchHandlers() {
+  document.getElementById('websearch-mode-select')?.addEventListener('change', (e) => {
+    websearchState.mode = e.target.value;
+    renderWebsearchSettingsUI();
+  });
+
+  document.getElementById('websearch-mode-grid')?.addEventListener('click', (e) => {
+    const card = e.target.closest('.websearch-mode-card');
+    if (!card) return;
+    websearchState.mode = card.dataset.mode;
+    renderWebsearchSettingsUI();
+  });
+
+  document.getElementById('btn-websearch-add-domain')?.addEventListener('click', () => {
+    const input = document.getElementById('websearch-add-domain-input');
+    if (!input) return;
+    addWebsearchEntries('allowedDomains', input.value);
+    input.value = '';
+    input.focus();
+  });
+
+  document.getElementById('websearch-add-domain-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      document.getElementById('btn-websearch-add-domain')?.click();
+    }
+  });
+
+  document.getElementById('websearch-allowed-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-ws-remove-allowed]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.wsRemoveAllowed);
+    websearchState.allowedDomains.splice(idx, 1);
+    renderWebsearchSettingsUI();
+  });
+
+  document.getElementById('websearch-preset-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-ws-preset]');
+    if (!btn) return;
+    addWebsearchEntries('allowedDomains', btn.dataset.wsPreset);
+  });
+
+  document.getElementById('btn-websearch-import-safe')?.addEventListener('click', () => {
+    ['wikipedia.org', 'docs.python.org', 'developer.mozilla.org', 'github.com', 'stackoverflow.com', 'arxiv.org'].forEach(d => {
+      if (!websearchState.allowedDomains.includes(d)) websearchState.allowedDomains.push(d);
+    });
+    renderWebsearchSettingsUI();
+  });
+
+  document.getElementById('btn-websearch-clear-allowed')?.addEventListener('click', () => {
+    websearchState.allowedDomains = [];
+    renderWebsearchSettingsUI();
+  });
+
+  document.getElementById('websearch-enforce-fetch-check')?.addEventListener('change', (e) => {
+    websearchState.enforceOnFetch = Boolean(e.target.checked);
+  });
+
+  document.getElementById('btn-websearch-add-blocked')?.addEventListener('click', () => {
+    const input = document.getElementById('websearch-blocked-input');
+    if (!input) return;
+    addWebsearchEntries('blockedDomains', input.value);
+    input.value = '';
+  });
+
+  document.getElementById('websearch-blocked-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      document.getElementById('btn-websearch-add-blocked')?.click();
+    }
+  });
+
+  document.getElementById('websearch-blocked-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-ws-remove-blocked]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.wsRemoveBlocked);
+    websearchState.blockedDomains.splice(idx, 1);
+    renderWebsearchSettingsUI();
+  });
+
+  document.getElementById('btn-websearch-test-url')?.addEventListener('click', runWebsearchUrlTest);
+  document.getElementById('websearch-test-url-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runWebsearchUrlTest();
+    }
+  });
+
+  document.getElementById('btn-save-websearch-config')?.addEventListener('click', saveWebsearchSettings);
 }
 
 
@@ -2549,3 +3363,474 @@ window.openArtifactPreview = function(filePath) {
   switchTab('artifacts');
   resolveAndLoadArtifact(filePath);
 };
+
+// ==========================================================================
+// 11. Playbooks, Multi-Agent Swarm & Isolated Worktrees
+// ==========================================================================
+
+async function loadWorkflowsAndSwarm() {
+  await Promise.all([loadPlaybooksData(), loadWorktreesData()]);
+}
+
+async function loadPlaybooksData() {
+  const listEl = document.getElementById('playbooks-list-container');
+  const runsEl = document.getElementById('playbook-runs-container');
+  const tplSel = document.getElementById('playbook-template-select');
+  const badgeEl = document.getElementById('badge-playbooks-count');
+  if (!listEl) return;
+
+  try {
+    const res = await fetch('/api/playbooks');
+    const data = await res.json();
+    const playbooks = data.playbooks || [];
+    const templates = data.templates || [];
+    const runs = data.recent_runs || [];
+
+    if (badgeEl) badgeEl.textContent = String(playbooks.length);
+
+    if (tplSel && templates.length > 0) {
+      const currentVal = tplSel.value;
+      tplSel.innerHTML = `<option value="">Select starter template...</option>` + templates.map(
+        (t) => `<option value="${escapeHtml(t.name)}">${escapeHtml(t.name)} — ${escapeHtml((t.description || '').slice(0, 50))}</option>`
+      ).join('');
+      if (currentVal) tplSel.value = currentVal;
+    }
+
+    if (playbooks.length === 0) {
+      listEl.innerHTML = `<div class="empty-state-card">No saved playbooks yet. Instantiate a starter template above!</div>`;
+    } else {
+      listEl.innerHTML = playbooks.map((pb) => `
+        <div class="workflow-item-card">
+          <div>
+            <div><strong>${escapeHtml(pb.name)}</strong> <span class="text-dim text-sm">(${(pb.steps || []).length} steps)</span></div>
+            <div class="text-dim text-sm">${escapeHtml(pb.description || '(no description)')}</div>
+          </div>
+          <div class="workflow-item-actions">
+            <button class="btn btn-xs btn-outline" onclick="runDashboardPlaybook('${escapeHtml(pb.name)}', true)">Dry-Run</button>
+            <button class="btn btn-xs btn-primary" onclick="runDashboardPlaybook('${escapeHtml(pb.name)}', false)">Run</button>
+            <button class="btn btn-xs btn-danger-ghost" onclick="deleteDashboardPlaybook('${escapeHtml(pb.name)}')">Delete</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    if (runsEl) {
+      if (runs.length === 0) {
+        runsEl.innerHTML = `<div class="text-dim text-sm">No playbook runs recorded yet.</div>`;
+      } else {
+        runsEl.innerHTML = runs.slice(0, 8).map((r) => {
+          const isOk = r.status === 'completed';
+          const resumeBtn = !isOk
+            ? `<button class="btn btn-xs btn-outline" onclick="runDashboardPlaybook('${escapeHtml(r.playbook)}', false, '${escapeHtml(r.run_id)}')">Resume</button>`
+            : '';
+          return `
+            <div class="workflow-item-card">
+              <div>
+                <span class="font-mono">${escapeHtml(r.run_id)}</span> • <strong>${escapeHtml(r.playbook)}</strong>
+                <span class="${isOk ? 'tool-heal-badge' : 'tool-diagnosed-badge'}">${escapeHtml(r.status)}</span>
+                <span class="text-dim text-sm">(${r.elapsed_s || 0}s)</span>
+              </div>
+              <div class="workflow-item-actions">${resumeBtn}</div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+  } catch (err) {
+    listEl.innerHTML = `<div class="text-dim text-sm">Failed to load playbooks.</div>`;
+  }
+}
+
+async function loadWorktreesData() {
+  const container = document.getElementById('worktrees-list-container');
+  if (!container) return;
+
+  try {
+    const res = await fetch('/api/worktrees');
+    const data = await res.json();
+    const worktrees = data.worktrees || [];
+    const tasks = data.tasks || [];
+
+    if (worktrees.length === 0 && tasks.length === 0) {
+      container.innerHTML = `<div class="text-dim text-sm">No active isolated worktrees or delegated tasks yet.</div>`;
+      return;
+    }
+
+    const wtHtml = worktrees.map((w) => `
+      <div class="workflow-item-card">
+        <div>
+          <div>🌿 <strong class="font-mono">${escapeHtml(w.task_id)}</strong> • <code>${escapeHtml(w.branch_name)}</code></div>
+          <div class="text-dim text-sm">Changed (${(w.changed_files || []).length}): ${escapeHtml((w.changed_files || []).join(', ') || 'clean')}</div>
+        </div>
+        <div class="workflow-item-actions">
+          <button class="btn btn-xs btn-outline" onclick="inspectWorktreeDiff('${escapeHtml(w.task_id)}')">Diff</button>
+          <button class="btn btn-xs btn-primary" onclick="mergeDashboardWorktree('${escapeHtml(w.task_id)}')">Merge</button>
+          <button class="btn btn-xs btn-danger-ghost" onclick="discardDashboardWorktree('${escapeHtml(w.task_id)}')">Discard</button>
+        </div>
+      </div>
+    `).join('');
+
+    const wtIds = new Set(worktrees.map((w) => w.task_id));
+    const extraTasksHtml = tasks.filter((t) => !wtIds.has(t.id)).slice(0, 6).map((t) => `
+      <div class="workflow-item-card">
+        <div>
+          <div>🤖 <strong class="font-mono">${escapeHtml(t.id)}</strong> • <span class="text-sm">${escapeHtml(t.status)}</span></div>
+          <div class="text-dim text-sm">${escapeHtml((t.prompt || '').slice(0, 90))}</div>
+        </div>
+      </div>
+    `).join('');
+
+    container.innerHTML = wtHtml + extraTasksHtml;
+  } catch (_) {
+    container.innerHTML = `<div class="text-dim text-sm">Unable to load worktree status.</div>`;
+  }
+}
+
+function setupWorkflowsHandlers() {
+  document.getElementById('btn-workflows-refresh')?.addEventListener('click', loadWorkflowsAndSwarm);
+
+  document.getElementById('btn-playbook-add-template')?.addEventListener('click', async () => {
+    const tplSel = document.getElementById('playbook-template-select');
+    const tpl = tplSel?.value;
+    if (!tpl) {
+      showToast('Select a starter template first', 'info');
+      return;
+    }
+    try {
+      const res = await fetch('/api/playbooks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template: tpl }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.detail || 'Failed to instantiate template', 'error');
+        return;
+      }
+      showToast(`Created playbook '${tpl}'`, 'success');
+      await loadPlaybooksData();
+    } catch (_) {
+      showToast('Failed to instantiate template', 'error');
+    }
+  });
+
+  document.getElementById('btn-swarm-run')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-swarm-run');
+    const outPanel = document.getElementById('swarm-output-panel');
+    const mode = document.getElementById('swarm-mode-select')?.value || 'pipeline';
+    const roles = document.getElementById('swarm-roles-input')?.value || '';
+    const prompt = document.getElementById('swarm-prompt-input')?.value.trim() || '';
+    const subtasksRaw = document.getElementById('swarm-subtasks-input')?.value || '';
+    const subtasks = subtasksRaw.split('\n').map((s) => s.trim()).filter(Boolean);
+    const isolate = Boolean(document.getElementById('swarm-isolate-worktree')?.checked);
+
+    if (!prompt && subtasks.length === 0) {
+      showToast('Enter an objective or subtasks to run Swarm', 'info');
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    if (outPanel) {
+      outPanel.classList.remove('hidden');
+      outPanel.textContent = 'Running multi-agent swarm...';
+    }
+    try {
+      const res = await fetch('/api/swarm/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          roles,
+          prompt,
+          subtasks: subtasks.length > 0 ? subtasks : undefined,
+          isolate_worktree: isolate,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data.detail || 'Swarm execution failed';
+        if (outPanel) outPanel.textContent = `Error: ${msg}`;
+        showToast(msg, 'error');
+        return;
+      }
+      if (outPanel) outPanel.textContent = data.output || JSON.stringify(data.metadata, null, 2);
+      showToast('Swarm execution finished', 'success');
+      await loadWorktreesData();
+    } catch (_) {
+      if (outPanel) outPanel.textContent = 'Network error running swarm.';
+      showToast('Network error running swarm', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+window.runDashboardPlaybook = async function(name, dryRun, resumeRunId = null) {
+  const outPanel = document.getElementById('swarm-output-panel');
+  if (outPanel) {
+    outPanel.classList.remove('hidden');
+    outPanel.textContent = dryRun ? `Validating '${name}'...` : `Running playbook '${name}'...`;
+  }
+  try {
+    const res = await fetch(`/api/playbooks/${encodeURIComponent(name)}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dry_run: dryRun, resume_run_id: resumeRunId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || 'Playbook run failed', 'error');
+      if (outPanel) outPanel.textContent = `Error: ${data.detail || 'Playbook run failed'}`;
+      return;
+    }
+    if (outPanel) outPanel.textContent = JSON.stringify(data, null, 2);
+    showToast(dryRun ? `Validated '${name}'` : `Playbook '${name}' ${data.status}`, data.status === 'failed' ? 'error' : 'success');
+    await loadPlaybooksData();
+  } catch (_) {
+    showToast('Playbook request error', 'error');
+  }
+};
+
+window.deleteDashboardPlaybook = async function(name) {
+  try {
+    const res = await fetch(`/api/playbooks/${encodeURIComponent(name)}`, { method: 'DELETE' });
+    if (res.ok) {
+      showToast(`Deleted '${name}'`, 'info');
+      await loadPlaybooksData();
+    }
+  } catch (_) {}
+};
+
+window.inspectWorktreeDiff = async function(taskId) {
+  const panel = document.getElementById('worktree-diff-panel');
+  try {
+    const res = await fetch(`/api/worktrees/${encodeURIComponent(taskId)}/diff`);
+    const data = await res.json().catch(() => ({}));
+    if (panel) {
+      panel.classList.remove('hidden');
+      panel.textContent = data.output || data.detail || '(no diff)';
+    }
+  } catch (_) {}
+};
+
+window.mergeDashboardWorktree = async function(taskId) {
+  try {
+    const res = await fetch(`/api/worktrees/${encodeURIComponent(taskId)}/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || 'Merge failed', 'error');
+      return;
+    }
+    showToast(`Merged worktree ${taskId}`, 'success');
+    await loadWorktreesData();
+  } catch (_) {
+    showToast('Worktree merge error', 'error');
+  }
+};
+
+window.discardDashboardWorktree = async function(taskId) {
+  try {
+    const res = await fetch(`/api/worktrees/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+    if (res.ok) {
+      showToast(`Discarded worktree ${taskId}`, 'info');
+      await loadWorktreesData();
+    }
+  } catch (_) {}
+};
+
+// ==========================================================================
+// 11. Precision Rail Toggle & Global Ctrl+K Command Palette
+// ==========================================================================
+
+function setupSidebarRailToggle() {
+  try {
+    if (localStorage.getItem('hermclaw.sidebar.collapsed') === '1') {
+      document.body.classList.add('sidebar-collapsed');
+    }
+  } catch (_) {}
+
+  document.getElementById('btn-toggle-sidebar')?.addEventListener('click', () => {
+    const collapsed = document.body.classList.toggle('sidebar-collapsed');
+    try {
+      localStorage.setItem('hermclaw.sidebar.collapsed', collapsed ? '1' : '0');
+    } catch (_) {}
+  });
+
+  document.getElementById('topbar-websearch-pill')?.addEventListener('click', () => {
+    switchTab('diagnostics');
+    setTimeout(() => {
+      document.getElementById('card-websearch-settings')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  });
+}
+
+function setupCommandPalette() {
+  const overlay = document.getElementById('cmd-palette-overlay');
+  const input = document.getElementById('cmd-palette-input');
+  const listEl = document.getElementById('cmd-palette-list');
+  if (!overlay || !input || !listEl) return;
+
+  let activeIdx = 0;
+  let currentItems = [];
+
+  function buildItems(query) {
+    const q = String(query || '').trim().toLowerCase();
+    const entries = [
+      { cat: 'TAB', title: 'Command Center', sub: 'Overview metrics & session history', run: () => switchTab('overview') },
+      { cat: 'TAB', title: 'Agent Chat', sub: 'Interactive console & streaming tool calls', run: () => switchTab('chat') },
+      { cat: 'TAB', title: 'Skills & Reflection', sub: 'Skills catalog & self-distillation', run: () => switchTab('skills') },
+      { cat: 'TAB', title: 'Learning Graph', sub: 'Semantic concept graph canvas', run: () => switchTab('graph') },
+      { cat: 'TAB', title: 'Memory & Identity', sub: 'MEMORY.md, USER.md, SOUL.md & vector search', run: () => switchTab('memory') },
+      { cat: 'TAB', title: 'Tasks & Goals', sub: 'Kanban board, checklist & OKRs', run: () => switchTab('tasks') },
+      { cat: 'TAB', title: 'Playbooks & Swarm', sub: 'Workflows, multi-agent swarm & worktrees', run: () => switchTab('workflows') },
+      { cat: 'TAB', title: 'Tools Playground', sub: 'Inspect & execute 40+ tools', run: () => switchTab('tools') },
+      { cat: 'TAB', title: 'Live Web & Apps', sub: 'HTML/JS/CSS sandbox previewer', run: () => switchTab('artifacts') },
+      { cat: 'TAB', title: 'Clawbert & Awards', sub: 'Companion CRT & achievements', run: () => switchTab('pet') },
+      { cat: 'TAB', title: 'Doctor & Settings', sub: 'Diagnostics, AI engine & YAML config', run: () => switchTab('diagnostics') },
+      {
+        cat: 'ACTION',
+        title: 'Websearch Safety & Access Control',
+        sub: `Current mode: ${websearchState.mode || 'on'}`,
+        run: () => {
+          switchTab('diagnostics');
+          setTimeout(() => document.getElementById('card-websearch-settings')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+        },
+      },
+      { cat: 'ACTION', title: 'New Chat Session', sub: 'Start fresh conversation', run: () => document.getElementById('btn-quick-new-chat')?.click() },
+      { cat: 'ACTION', title: 'Toggle Navigation Rail', sub: 'Collapse or expand studio sidebar', run: () => document.getElementById('btn-toggle-sidebar')?.click() },
+      { cat: 'ACTION', title: 'Run Agent Reflection', sub: 'Distill durable facts & draft skills', run: () => document.getElementById('btn-global-reflect')?.click() },
+      { cat: 'ACTION', title: 'Re-run Doctor Health Checks', sub: 'Run full subsystem diagnostics', run: () => { switchTab('diagnostics'); loadDiagnostics(); } },
+    ];
+
+    (state.tools || []).forEach(t => {
+      entries.push({
+        cat: 'TOOL',
+        title: t.name,
+        sub: (t.description || '').slice(0, 72),
+        run: async () => {
+          state.selectedTool = t;
+          switchTab('tools');
+          selectToolByName(t.name);
+        },
+      });
+    });
+
+    (state.sessions || []).slice(0, 12).forEach(s => {
+      entries.push({
+        cat: 'SESSION',
+        title: s.title || s.id.slice(0, 8),
+        sub: `Session ${s.id.slice(0, 8)} • ${s.channel || 'web'}`,
+        run: async () => {
+          switchTab('chat');
+          await openSession(s.id);
+        },
+      });
+    });
+
+    if (!q) return entries.slice(0, 14);
+    return entries.filter(item =>
+      item.title.toLowerCase().includes(q) ||
+      item.sub.toLowerCase().includes(q) ||
+      item.cat.toLowerCase().includes(q)
+    ).slice(0, 16);
+  }
+
+  function renderPalette() {
+    currentItems = buildItems(input.value);
+    if (activeIdx >= currentItems.length) activeIdx = 0;
+    if (currentItems.length === 0) {
+      listEl.innerHTML = '<div class="empty-state-card">No matching commands, tabs, sessions, or tools.</div>';
+      return;
+    }
+    listEl.innerHTML = currentItems.map((item, idx) => `
+      <button type="button" class="cmd-item-row ${idx === activeIdx ? 'active' : ''}" data-cmd-idx="${idx}">
+        <div class="cmd-item-main">
+          <span class="cmd-item-cat">${escapeHtml(item.cat)}</span>
+          <span class="cmd-item-title">${escapeHtml(item.title)}</span>
+        </div>
+        <span class="cmd-item-sub">${escapeHtml(item.sub)}</span>
+      </button>
+    `).join('');
+  }
+
+  function openPalette() {
+    overlay.classList.remove('hidden');
+    input.value = '';
+    activeIdx = 0;
+    renderPalette();
+    setTimeout(() => input.focus(), 20);
+    if (!state.tools || state.tools.length === 0) {
+      fetch('/api/tools')
+        .then(r => r.ok ? r.json() : [])
+        .then(tools => {
+          if (Array.isArray(tools) && tools.length > 0) {
+            state.tools = tools;
+            if (!overlay.classList.contains('hidden')) renderPalette();
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  function closePalette() {
+    overlay.classList.add('hidden');
+  }
+
+  function executeItem(idx) {
+    const item = currentItems[idx];
+    if (!item) return;
+    closePalette();
+    Promise.resolve(item.run()).catch(() => {});
+  }
+
+  document.getElementById('btn-open-cmd-palette')?.addEventListener('click', openPalette);
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closePalette();
+  });
+
+  listEl.addEventListener('click', (e) => {
+    const row = e.target.closest('.cmd-item-row');
+    if (!row) return;
+    executeItem(Number(row.dataset.cmdIdx));
+  });
+
+  input.addEventListener('input', () => {
+    activeIdx = 0;
+    renderPalette();
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closePalette();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (currentItems.length > 0) {
+        activeIdx = (activeIdx + 1) % currentItems.length;
+        renderPalette();
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (currentItems.length > 0) {
+        activeIdx = (activeIdx - 1 + currentItems.length) % currentItems.length;
+        renderPalette();
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      executeItem(activeIdx);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (overlay.classList.contains('hidden')) openPalette();
+      else closePalette();
+    }
+  });
+}

@@ -15,17 +15,23 @@ from typing import Any, Optional
 
 import structlog
 
+from hermclaw.skills.frontmatter import ensure_skill_frontmatter, is_skill_md_path
 from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 
 logger = structlog.get_logger(__name__)
 
 
-def _resolve_safe(path_str: str, scope: Optional[str] = None) -> Path:
-    """Resolve a path and optionally verify it's within scope."""
-    p = Path(os.path.expanduser(path_str)).resolve()
+def _resolve_safe(path_str: str, scope: Optional[str] = None, working_dir: Optional[str] = None) -> Path:
+    """Resolve a path against optional working_dir and optionally verify scope."""
+    expanded = os.path.expanduser(path_str)
+    candidate = Path(expanded)
+    if working_dir and not candidate.is_absolute():
+        p = (Path(os.path.expanduser(working_dir)) / candidate).resolve()
+    else:
+        p = candidate.resolve()
     if scope:
         scope_p = Path(os.path.expanduser(scope)).resolve()
-        if not str(p).startswith(str(scope_p)):
+        if not p.is_relative_to(scope_p):
             raise PermissionError(f"Path {p} is outside allowed scope {scope_p}")
     return p
 
@@ -38,8 +44,9 @@ def _resolve_safe(path_str: str, scope: Optional[str] = None) -> Path:
 class FileReadTool(ToolABC):
     """Read file contents with optional line range."""
 
-    def __init__(self, filesystem_scope: Optional[str] = None) -> None:
+    def __init__(self, filesystem_scope: Optional[str] = None, working_dir: Optional[str] = None) -> None:
         self._scope = filesystem_scope
+        self._working_dir = working_dir
 
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -62,7 +69,7 @@ class FileReadTool(ToolABC):
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         try:
-            p = _resolve_safe(args["path"], self._scope)
+            p = _resolve_safe(args["path"], self._scope, self._working_dir)
             if not p.exists():
                 return ToolResult(ok=False, output="", error=f"File not found: {p}")
             if not p.is_file():
@@ -98,8 +105,9 @@ class FileReadTool(ToolABC):
 class FileWriteTool(ToolABC):
     """Create or overwrite a file."""
 
-    def __init__(self, filesystem_scope: Optional[str] = None) -> None:
+    def __init__(self, filesystem_scope: Optional[str] = None, working_dir: Optional[str] = None) -> None:
         self._scope = filesystem_scope
+        self._working_dir = working_dir
 
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -121,10 +129,13 @@ class FileWriteTool(ToolABC):
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         try:
-            p = _resolve_safe(args["path"], self._scope)
+            p = _resolve_safe(args["path"], self._scope, self._working_dir)
+            content = args["content"]
+            if is_skill_md_path(p):
+                content = ensure_skill_frontmatter(content, skill_dir_name=p.parent.name)
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(args["content"], encoding="utf-8")
-            lines = args["content"].count("\n") + 1
+            p.write_text(content, encoding="utf-8")
+            lines = content.count("\n") + 1
             return ToolResult(ok=True, output=f"Wrote {lines} lines to {p}")
         except PermissionError as exc:
             return ToolResult(ok=False, output="", error=str(exc))
@@ -140,8 +151,9 @@ class FileWriteTool(ToolABC):
 class FileEditTool(ToolABC):
     """Targeted search-and-replace editing within a file."""
 
-    def __init__(self, filesystem_scope: Optional[str] = None) -> None:
+    def __init__(self, filesystem_scope: Optional[str] = None, working_dir: Optional[str] = None) -> None:
         self._scope = filesystem_scope
+        self._working_dir = working_dir
 
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -165,7 +177,7 @@ class FileEditTool(ToolABC):
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         try:
-            p = _resolve_safe(args["path"], self._scope)
+            p = _resolve_safe(args["path"], self._scope, self._working_dir)
             if not p.exists():
                 return ToolResult(ok=False, output="", error=f"File not found: {p}")
 
@@ -196,8 +208,9 @@ class FileEditTool(ToolABC):
 class ListDirTool(ToolABC):
     """List contents of a directory."""
 
-    def __init__(self, filesystem_scope: Optional[str] = None) -> None:
+    def __init__(self, filesystem_scope: Optional[str] = None, working_dir: Optional[str] = None) -> None:
         self._scope = filesystem_scope
+        self._working_dir = working_dir
 
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -220,7 +233,7 @@ class ListDirTool(ToolABC):
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         try:
-            p = _resolve_safe(args["path"], self._scope)
+            p = _resolve_safe(args["path"], self._scope, self._working_dir)
             if not p.exists():
                 return ToolResult(ok=False, output="", error=f"Directory not found: {p}")
             if not p.is_dir():
@@ -266,8 +279,9 @@ class ListDirTool(ToolABC):
 class GrepSearchTool(ToolABC):
     """Search files for text patterns (regex or literal)."""
 
-    def __init__(self, filesystem_scope: Optional[str] = None) -> None:
+    def __init__(self, filesystem_scope: Optional[str] = None, working_dir: Optional[str] = None) -> None:
         self._scope = filesystem_scope
+        self._working_dir = working_dir
 
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -292,7 +306,7 @@ class GrepSearchTool(ToolABC):
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         try:
-            p = _resolve_safe(args["path"], self._scope)
+            p = _resolve_safe(args["path"], self._scope, self._working_dir)
             if not p.exists():
                 return ToolResult(ok=False, output="", error=f"Path not found: {p}")
 

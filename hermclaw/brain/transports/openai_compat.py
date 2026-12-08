@@ -115,6 +115,12 @@ class ChatCompletionsTransport(ProviderTransport):
         choice = data["choices"][0]
         message = choice["message"]
         text = message.get("content") or ""
+        reasoning = (
+            message.get("reasoning")
+            or message.get("reasoning_content")
+            or message.get("thinking")
+            or ""
+        )
         tool_calls = []
         for tc in message.get("tool_calls") or []:
             fn = tc["function"]
@@ -146,7 +152,11 @@ class ChatCompletionsTransport(ProviderTransport):
             input_tokens=usage_raw.get("prompt_tokens", 0),
             output_tokens=usage_raw.get("completion_tokens", 0),
         )
-        return AgentResponse(text=text, tool_calls=tool_calls, stop_reason=stop_reason, usage=usage, raw=data)
+        raw_diag = dict(data)
+        if reasoning:
+            raw_diag["reasoning"] = reasoning
+        raw_diag["finish_reason"] = finish_reason
+        return AgentResponse(text=text, tool_calls=tool_calls, stop_reason=stop_reason, usage=usage, raw=raw_diag)
 
     # -----------------------------------------------------------------------
     # Streaming: parse SSE lines into an AgentResponse
@@ -156,8 +166,11 @@ class ChatCompletionsTransport(ProviderTransport):
         """Parse a streaming SSE response into a complete AgentResponse,
         calling on_stream_chunk for each text delta."""
         full_text = ""
+        reasoning_text = ""
         tool_calls_map: dict[int, dict[str, Any]] = {}  # index -> {id, name, arguments_str}
         finish_reason = "stop"
+        stream_error: Any = None
+        usage = Usage()
 
         async for line in resp.aiter_lines():
             line = line.strip()
@@ -171,6 +184,16 @@ class ChatCompletionsTransport(ProviderTransport):
             except json.JSONDecodeError:
                 continue
 
+            if isinstance(chunk, dict) and "error" in chunk:
+                stream_error = chunk["error"]
+
+            chunk_usage = chunk.get("usage") if isinstance(chunk, dict) else None
+            if isinstance(chunk_usage, dict):
+                usage = Usage(
+                    input_tokens=chunk_usage.get("prompt_tokens", usage.input_tokens) or 0,
+                    output_tokens=chunk_usage.get("completion_tokens", usage.output_tokens) or 0,
+                )
+
             choices = chunk.get("choices", [])
             if not choices:
                 continue
@@ -179,12 +202,20 @@ class ChatCompletionsTransport(ProviderTransport):
             if fr:
                 finish_reason = fr
 
-            # Text content
+            # Text content vs reasoning/thinking tokens
             content = delta.get("content")
             if content:
                 full_text += content
                 if self.on_stream_chunk:
                     self.on_stream_chunk(content)
+
+            r_chunk = (
+                delta.get("reasoning")
+                or delta.get("reasoning_content")
+                or delta.get("thinking")
+            )
+            if r_chunk:
+                reasoning_text += str(r_chunk)
 
             # Tool calls (streamed as deltas)
             for tc_delta in delta.get("tool_calls") or []:
@@ -217,6 +248,8 @@ class ChatCompletionsTransport(ProviderTransport):
         stop_reason = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}.get(
             finish_reason, finish_reason
         )
+        if stream_error and not full_text and not tool_calls:
+            stop_reason = "error"
 
         if not tool_calls and full_text.strip().startswith("{"):
             try:
@@ -230,10 +263,13 @@ class ChatCompletionsTransport(ProviderTransport):
             except Exception:
                 pass
 
-        # Usage is usually in the final chunk or not available during streaming
-        usage = Usage()
+        raw_diag: dict[str, Any] = {"finish_reason": finish_reason, "streamed": True}
+        if reasoning_text:
+            raw_diag["reasoning"] = reasoning_text
+        if stream_error:
+            raw_diag["error"] = stream_error
 
-        return AgentResponse(text=full_text, tool_calls=tool_calls, stop_reason=stop_reason, usage=usage, raw=None)
+        return AgentResponse(text=full_text, tool_calls=tool_calls, stop_reason=stop_reason, usage=usage, raw=raw_diag)
 
     # -----------------------------------------------------------------------
     # Main send (streaming + non-streaming)
@@ -255,12 +291,13 @@ class ChatCompletionsTransport(ProviderTransport):
         # response before completing multi-step tool chains.
         is_ollama = "localhost" in self.api_base or "127.0.0.1" in self.api_base
         if is_ollama:
-            # Ollama pre-allocates the FULL num_ctx window regardless of input size.
-            # 32768 (32K) causes extreme slowness/timeouts and CPU offloading on consumer GPUs.
-            # 8192 is optimal for agent workloads and stays fast in VRAM.
-            # num_predict=-1 means unlimited output tokens.
-            payload["max_tokens"] = 8192
-            payload["options"] = {"num_ctx": 8192, "num_predict": -1}
+            # Ollama pre-allocates num_ctx in VRAM. Keep 8192 for snappy normal turns,
+            # and expand to 16384 when prompt input approaches 8K so reasoning models
+            # retain room to finish thinking and output a reply.
+            est_prompt_tokens = len(json.dumps(payload["messages"])) // 4
+            target_ctx = 16384 if est_prompt_tokens > 6000 else 8192
+            payload["max_tokens"] = target_ctx
+            payload["options"] = {"num_ctx": target_ctx, "num_predict": -1}
         elif self.max_tokens:
             payload["max_tokens"] = self.max_tokens
         if tools:

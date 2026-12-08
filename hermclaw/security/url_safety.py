@@ -33,20 +33,36 @@ class UnsafeURLError(Exception):
     pass
 
 
+_NAT64_NETWORK = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if *ip* is private, loopback, link-local, or reserved (unwrapping IPv4-mapped / NAT64)."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_disallowed_ip(ip.ipv4_mapped)
+        if ip in _NAT64_NETWORK:
+            embedded_v4 = ipaddress.IPv4Address(ip.packed[-4:])
+            return _is_disallowed_ip(embedded_v4)
+    return ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local
+
+
 def _is_private_ip(hostname: str) -> bool:
     """Check if a hostname resolves to a private/reserved IP."""
     try:
         ip = ipaddress.ip_address(hostname)
-        return ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local
+        return _is_disallowed_ip(ip)
     except ValueError:
         pass
     try:
         infos = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
         for _, _, _, _, addr in infos:
-            ip = ipaddress.ip_address(addr[0])
-            if ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local:
+            # Strip IPv6 zone index if present (e.g. 'fe80::1%eth0')
+            ip_str = str(addr[0]).split("%", 1)[0]
+            ip = ipaddress.ip_address(ip_str)
+            if _is_disallowed_ip(ip):
                 return True
-    except (socket.gaierror, OSError):
+    except (socket.gaierror, OSError, ValueError):
         pass
     return False
 

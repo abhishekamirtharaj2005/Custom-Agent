@@ -162,9 +162,15 @@ class GeminiTransport(ProviderTransport):
                                  usage=Usage(), raw=data)
 
         candidates = data.get("candidates", [])
+        prompt_fb = data.get("promptFeedback") or {}
+        block_reason = prompt_fb.get("blockReason", "")
         if not candidates:
-            return AgentResponse(text="", tool_calls=[], stop_reason="error",
-                                 usage=Usage(), raw=data)
+            stop_reason = "safety" if block_reason else "error"
+            raw_diag = dict(data)
+            if block_reason:
+                raw_diag["block_reason"] = block_reason
+            return AgentResponse(text="", tool_calls=[], stop_reason=stop_reason,
+                                 usage=Usage(), raw=raw_diag)
 
         candidate = candidates[0]
         content = candidate.get("content", {})

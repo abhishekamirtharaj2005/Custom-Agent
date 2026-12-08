@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -476,9 +477,9 @@ class PhilipsHueTool(ToolABC):
         return ToolSpec(
             name="openhue",
             description=(
-                "Control Philips Hue lights, rooms, and scenes. "
-                "Actions: list_lights, get_light, set_power, set_brightness, set_color, list_scenes, activate_scene. "
-                "Supports HUE_BRIDGE_IP and HUE_API_KEY environment variables."
+                "Control Philips Hue lights, rooms, and scenes, or discover/pair local bridges. "
+                "Actions: discover_bridge, pair, list_lights, get_light, set_power, set_brightness, set_color, "
+                "list_scenes, activate_scene. Supports HUE_BRIDGE_IP and HUE_API_KEY environment variables."
             ),
             parameters={
                 "type": "object",
@@ -486,6 +487,8 @@ class PhilipsHueTool(ToolABC):
                     "action": {
                         "type": "string",
                         "enum": [
+                            "discover_bridge",
+                            "pair",
                             "list_lights",
                             "get_light",
                             "set_power",
@@ -495,7 +498,8 @@ class PhilipsHueTool(ToolABC):
                             "activate_scene",
                         ],
                     },
-                    "light_id": {"type": "string", "description": "Light ID or name (e.g., '1', 'Living Room')."},
+                    "bridge_ip": {"type": "string", "description": "Optional Hue Bridge IP override."},
+                    "light_id": {"type": "string", "description": "Light ID or friendly name (e.g., '1', 'Living Room')."},
                     "on": {"type": "boolean", "description": "Power state (true=on, false=off)."},
                     "brightness": {"type": "integer", "description": "Brightness percentage (1-100) or value (1-254)."},
                     "color": {"type": "string", "description": "Color name (red, blue, warm_white) or hex code (#FF5500)."},
@@ -506,20 +510,73 @@ class PhilipsHueTool(ToolABC):
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
-        action = args.get("action", "list_lights")
-        bridge_ip = os.environ.get("HUE_BRIDGE_IP", "")
-        api_key = os.environ.get("HUE_API_KEY", "")
+        from hermclaw.tools.smart_home_bridges import discover_hue_bridges, pair_hue_bridge
 
-        # If live Hue bridge is configured, execute real REST calls
+        action = args.get("action", "list_lights")
+        bridge_ip = str(args.get("bridge_ip") or os.environ.get("HUE_BRIDGE_IP", "")).strip()
+        api_key = os.environ.get("HUE_API_KEY", "").strip()
+
+        if action == "discover_bridge":
+            bridges = await discover_hue_bridges(timeout=2.0)
+            if not bridges:
+                return ToolResult(
+                    ok=True,
+                    output="[SIMULATED — No Philips Hue Bridge detected on LAN via N-UPnP or SSDP. Set HUE_BRIDGE_IP manually or check network.]",
+                    metadata={"simulated": True, "bridges": []},
+                )
+            lines = ["💡 Discovered Philips Hue Bridge(s):"] + [
+                f"- IP: {b['ip']} (ID: {b.get('id') or 'unknown'}, via {b.get('source', 'lan')})"
+                for b in bridges
+            ]
+            return ToolResult(ok=True, output="\n".join(lines), metadata={"simulated": False, "bridges": bridges})
+
+        if action == "pair":
+            if not bridge_ip:
+                found = await discover_hue_bridges(timeout=2.0)
+                if found:
+                    bridge_ip = found[0]["ip"]
+            if not bridge_ip:
+                return ToolResult(ok=False, output="", error="Provide 'bridge_ip' or set HUE_BRIDGE_IP before pairing.")
+            pair_res = await pair_hue_bridge(bridge_ip)
+            if not pair_res.get("ok"):
+                return ToolResult(ok=False, output="", error=pair_res.get("error", "Hue pairing failed."))
+            username = pair_res["username"]
+            os.environ["HUE_BRIDGE_IP"] = bridge_ip
+            os.environ["HUE_API_KEY"] = username
+            return ToolResult(
+                ok=True,
+                output=(
+                    f"💡 Paired with Hue Bridge at {bridge_ip}!\n"
+                    f"Set HUE_BRIDGE_IP={bridge_ip} and HUE_API_KEY={username} to persist across restarts."
+                ),
+                metadata={"bridge_ip": bridge_ip, "api_key": username},
+            )
+
         if bridge_ip and api_key:
             return await self._execute_live(action, args, bridge_ip, api_key)
 
-        # Fallback / Simulated mode (when no hardware bridge is on local LAN)
         return self._execute_simulated(action, args)
 
+    @staticmethod
+    async def _resolve_light_id(client: httpx.AsyncClient, base_url: str, raw_light_id: Any) -> str:
+        text = str(raw_light_id or "1").strip()
+        if text.isdigit():
+            return text
+        resp = await client.get(f"{base_url}/lights")
+        resp.raise_for_status()
+        lights = resp.json()
+        low = text.lower()
+        for lid, data in lights.items():
+            name = str(data.get("name") or "").lower()
+            if name == low or low in name:
+                return str(lid)
+        return text
+
     async def _execute_live(self, action: str, args: dict[str, Any], bridge_ip: str, api_key: str) -> ToolResult:
+        from hermclaw.tools.smart_home_bridges import hex_to_hue_sat
+
         base_url = f"http://{bridge_ip}/api/{api_key}"
-        light_id = args.get("light_id", "1")
+        raw_light_id = args.get("light_id", "1")
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 if action == "list_lights":
@@ -530,6 +587,7 @@ class PhilipsHueTool(ToolABC):
                     return ToolResult(ok=True, output="\n".join(lines) or "No Hue lights found.")
 
                 elif action == "get_light":
+                    light_id = await self._resolve_light_id(client, base_url, raw_light_id)
                     resp = await client.get(f"{base_url}/lights/{light_id}")
                     resp.raise_for_status()
                     data = resp.json()
@@ -537,12 +595,14 @@ class PhilipsHueTool(ToolABC):
                     return ToolResult(ok=True, output=f"💡 Light {light_id} ({data.get('name')}): {'ON' if st.get('on') else 'OFF'}, Bri: {st.get('bri')}, Reachable: {st.get('reachable')}")
 
                 elif action == "set_power":
+                    light_id = await self._resolve_light_id(client, base_url, raw_light_id)
                     on_val = args.get("on", True)
                     resp = await client.put(f"{base_url}/lights/{light_id}/state", json={"on": on_val})
                     resp.raise_for_status()
                     return ToolResult(ok=True, output=f"💡 Light {light_id} turned {'ON' if on_val else 'OFF'}.")
 
                 elif action == "set_brightness":
+                    light_id = await self._resolve_light_id(client, base_url, raw_light_id)
                     bri = int(args.get("brightness", 254))
                     if bri <= 100:
                         bri = int(bri * 2.54)
@@ -552,16 +612,23 @@ class PhilipsHueTool(ToolABC):
                     return ToolResult(ok=True, output=f"💡 Light {light_id} brightness set to {bri}/254.")
 
                 elif action == "set_color":
-                    color = args.get("color", "warm_white").lower()
+                    light_id = await self._resolve_light_id(client, base_url, raw_light_id)
+                    color = str(args.get("color", "warm_white")).strip()
                     color_map = {
                         "red": {"hue": 0, "sat": 254},
+                        "orange": {"hue": 5460, "sat": 254},
+                        "yellow": {"hue": 10920, "sat": 254},
                         "green": {"hue": 25500, "sat": 254},
+                        "cyan": {"hue": 36000, "sat": 254},
                         "blue": {"hue": 46920, "sat": 254},
                         "purple": {"hue": 50000, "sat": 200},
+                        "pink": {"hue": 56100, "sat": 220},
                         "warm_white": {"ct": 370},
                         "cool_white": {"ct": 200},
                     }
-                    body = color_map.get(color, {"hue": 10000, "sat": 200})
+                    body = hex_to_hue_sat(color) if (color.startswith("#") or re.fullmatch(r"[0-9a-fA-F]{6}", color)) else None
+                    if body is None:
+                        body = dict(color_map.get(color.lower(), {"hue": 10000, "sat": 200}))
                     body["on"] = True
                     resp = await client.put(f"{base_url}/lights/{light_id}/state", json=body)
                     resp.raise_for_status()
@@ -635,13 +702,13 @@ class PhilipsHueTool(ToolABC):
 
 
 class SonosTool(ToolABC):
-    """Control Sonos speakers, playback, volume, and grouping."""
+    """Control Sonos speakers via LAN SSDP + UPnP SOAP with graceful simulated fallback."""
 
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="sonos",
             description=(
-                "Control Sonos smart speakers. "
+                "Control Sonos smart speakers over LAN UPnP/SOAP (or simulated fallback if unreachable). "
                 "Actions: discover, get_state, play, pause, next, previous, volume, group, get_queue. "
                 "Optional environment variable: SONOS_HOST."
             ),
@@ -652,7 +719,7 @@ class SonosTool(ToolABC):
                         "type": "string",
                         "enum": ["discover", "get_state", "play", "pause", "next", "previous", "volume", "group", "get_queue"],
                     },
-                    "speaker": {"type": "string", "description": "Speaker name or IP address."},
+                    "speaker": {"type": "string", "description": "Speaker room name or IP address."},
                     "volume": {"type": "integer", "description": "Volume level (0-100)."},
                     "group_with": {"type": "string", "description": "Speaker to group with."},
                 },
@@ -660,9 +727,125 @@ class SonosTool(ToolABC):
             },
         )
 
+    @staticmethod
+    def _is_ipv4(val: str) -> bool:
+        parts = val.strip().split(".")
+        return len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
+
     async def execute(self, args: dict[str, Any]) -> ToolResult:
+        from hermclaw.tools.smart_home_bridges import (
+            discover_sonos_speakers,
+            parse_sonos_didl_titles,
+            send_sonos_soap,
+        )
+
         action = args.get("action", "discover")
-        speaker = args.get("speaker", os.environ.get("SONOS_HOST", "Living Room"))
+        speaker_arg = str(args.get("speaker") or "").strip()
+        env_host = os.environ.get("SONOS_HOST", "").strip()
+
+        if action == "discover":
+            live_speakers = await discover_sonos_speakers(timeout=1.5)
+            if live_speakers:
+                lines = ["🔊 Discovered Sonos Speakers (LAN UPnP):"] + [
+                    f"{i}. {s['room']} ({s['model']}) — IP: {s['ip']}"
+                    for i, s in enumerate(live_speakers, 1)
+                ]
+                return ToolResult(ok=True, output="\n".join(lines), metadata={"simulated": False, "speakers": live_speakers})
+
+        # Resolve target host for control/status actions
+        target_host = ""
+        discovered_cache: list[dict[str, str]] = []
+        if speaker_arg and self._is_ipv4(speaker_arg):
+            target_host = speaker_arg
+        elif env_host:
+            target_host = env_host
+        elif action != "discover":
+            discovered_cache = await discover_sonos_speakers(timeout=1.2)
+            if discovered_cache:
+                if speaker_arg:
+                    low = speaker_arg.lower()
+                    matched = next((s for s in discovered_cache if low in s["room"].lower()), None)
+                    target_host = matched["ip"] if matched else discovered_cache[0]["ip"]
+                else:
+                    target_host = discovered_cache[0]["ip"]
+
+        if target_host and action != "discover":
+            try:
+                av_ctrl = "/MediaRenderer/AVTransport/Control"
+                av_svc = "urn:schemas-upnp-org:service:AVTransport:1"
+                rc_ctrl = "/MediaRenderer/RenderingControl/Control"
+                rc_svc = "urn:schemas-upnp-org:service:RenderingControl:1"
+                cd_ctrl = "/MediaServer/ContentDirectory/Control"
+                cd_svc = "urn:schemas-upnp-org:service:ContentDirectory:1"
+
+                if action == "play":
+                    await send_sonos_soap(target_host, av_ctrl, av_svc, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+                    return ToolResult(ok=True, output=f"🔊 Sonos [{target_host}]: Playback started.", metadata={"simulated": False, "host": target_host})
+                elif action == "pause":
+                    await send_sonos_soap(target_host, av_ctrl, av_svc, "Pause", "<InstanceID>0</InstanceID>")
+                    return ToolResult(ok=True, output=f"🔊 Sonos [{target_host}]: Playback paused.", metadata={"simulated": False, "host": target_host})
+                elif action == "next":
+                    await send_sonos_soap(target_host, av_ctrl, av_svc, "Next", "<InstanceID>0</InstanceID>")
+                    return ToolResult(ok=True, output=f"🔊 Sonos [{target_host}]: Skipped to next track.", metadata={"simulated": False, "host": target_host})
+                elif action == "previous":
+                    await send_sonos_soap(target_host, av_ctrl, av_svc, "Previous", "<InstanceID>0</InstanceID>")
+                    return ToolResult(ok=True, output=f"🔊 Sonos [{target_host}]: Returned to previous track.", metadata={"simulated": False, "host": target_host})
+                elif action == "volume":
+                    vol = max(0, min(100, int(args.get("volume", 30))))
+                    await send_sonos_soap(
+                        target_host,
+                        rc_ctrl,
+                        rc_svc,
+                        "SetVolume",
+                        f"<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>{vol}</DesiredVolume>",
+                    )
+                    return ToolResult(ok=True, output=f"🔊 Sonos [{target_host}]: Volume set to {vol}%.", metadata={"simulated": False, "host": target_host, "volume": vol})
+                elif action == "get_state":
+                    t_info = await send_sonos_soap(target_host, av_ctrl, av_svc, "GetTransportInfo", "<InstanceID>0</InstanceID>")
+                    v_info = await send_sonos_soap(target_host, rc_ctrl, rc_svc, "GetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel>")
+                    state = t_info.get("CurrentTransportState", "UNKNOWN")
+                    vol = v_info.get("CurrentVolume", "?")
+                    return ToolResult(
+                        ok=True,
+                        output=f"🔊 Sonos [{target_host}]: State={state}, Volume={vol}%",
+                        metadata={"simulated": False, "host": target_host, "state": state, "volume": vol},
+                    )
+                elif action == "get_queue":
+                    q_res = await send_sonos_soap(
+                        target_host,
+                        cd_ctrl,
+                        cd_svc,
+                        "Browse",
+                        "<ObjectID>Q:0</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag>"
+                        "<Filter>*</Filter><StartingIndex>0</StartingIndex><RequestedCount>20</RequestedCount><SortCriteria></SortCriteria>",
+                    )
+                    titles = parse_sonos_didl_titles(q_res.get("Result", ""))
+                    if not titles:
+                        return ToolResult(ok=True, output=f"🔊 Sonos [{target_host}] Queue is empty.", metadata={"simulated": False, "queue": []})
+                    lines = [f"🔊 Sonos [{target_host}] Queue:"] + [f"{i}. {t}" for i, t in enumerate(titles, 1)]
+                    return ToolResult(ok=True, output="\n".join(lines), metadata={"simulated": False, "queue": titles})
+                elif action == "group":
+                    coordinator_name = str(args.get("group_with") or "").strip()
+                    speakers_all = discovered_cache or await discover_sonos_speakers(timeout=1.2)
+                    coord = next((s for s in speakers_all if coordinator_name.lower() in s["room"].lower() and s.get("udn")), None)
+                    if coord is None:
+                        return ToolResult(ok=False, output="", error=f"Coordinator speaker '{coordinator_name}' not found on LAN for grouping.")
+                    await send_sonos_soap(
+                        target_host,
+                        av_ctrl,
+                        av_svc,
+                        "SetAVTransportURI",
+                        f"<InstanceID>0</InstanceID><CurrentURI>x-rincon:{coord['udn']}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>",
+                    )
+                    return ToolResult(
+                        ok=True,
+                        output=f"🔊 Sonos [{target_host}] grouped with {coord['room']} ({coord['ip']}).",
+                        metadata={"simulated": False, "host": target_host, "coordinator": coord},
+                    )
+            except Exception as exc:
+                return ToolResult(ok=False, output="", error=f"Sonos UPnP error ({target_host}): {exc}")
+
+        speaker = speaker_arg or env_host or "Living Room"
         sim_meta = {"simulated": True}
         notice = "[SIMULATED — No Sonos hardware bridge configured; real speaker state was not changed]"
 
@@ -713,13 +896,14 @@ class SonosTool(ToolABC):
 
 
 class BluetoothTool(ToolABC):
-    """Scan, pair, connect, and inspect Bluetooth devices."""
+    """Scan, pair, connect, and inspect Bluetooth devices across Linux, macOS, and Windows."""
 
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="blucli",
             description=(
-                "Bluetooth management and discovery CLI (blucli). "
+                "Bluetooth management and discovery CLI (blucli): uses bluetoothctl (Linux), "
+                "blueutil/system_profiler (macOS), or Get-PnpDevice (Windows) with simulated fallback. "
                 "Actions: scan, list_devices, connect, disconnect, pair, device_info."
             ),
             parameters={
@@ -739,18 +923,37 @@ class BluetoothTool(ToolABC):
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
-        import subprocess
+        import asyncio
+        from hermclaw.tools.smart_home_bridges import run_bluetooth_cli
+
         action = args.get("action", "list_devices")
         device_id = args.get("device_id", "")
 
-        # Try PowerShell Get-PnpDevice on Windows
+        # Cross-platform native Bluetooth CLI (Linux bluetoothctl / macOS blueutil & system_profiler)
+        cli_res = await run_bluetooth_cli(action, device_id)
+        if cli_res is not None:
+            if cli_res.get("ok"):
+                return ToolResult(
+                    ok=True,
+                    output=f"📡 Bluetooth ({cli_res['backend']}):\n{cli_res['output']}",
+                    metadata={"simulated": False, "backend": cli_res["backend"]},
+                )
+            return ToolResult(ok=False, output="", error=cli_res.get("error", "Bluetooth CLI error."))
+
+        # Windows PowerShell Get-PnpDevice inspection (async so event loop stays responsive)
         if os.name == "nt":
             try:
                 ps_cmd = 'Get-PnpDevice -Class Bluetooth | Select-Object -Property FriendlyName, Status, InstanceId | Format-Table -AutoSize'
-                res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True, text=True, timeout=8)
-                if res.returncode == 0 and res.stdout.strip():
+                proc = await asyncio.create_subprocess_exec(
+                    "powershell", "-NoProfile", "-Command", ps_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
+                out = (stdout_b or b"").decode(errors="replace").strip()
+                if proc.returncode == 0 and out:
                     if action in ("scan", "list_devices"):
-                        return ToolResult(ok=True, output=f"📡 Bluetooth Devices (Windows PnP):\n{res.stdout.strip()}")
+                        return ToolResult(ok=True, output=f"📡 Bluetooth Devices (Windows PnP):\n{out}")
                     elif action in ("connect", "disconnect", "pair"):
                         return ToolResult(
                             ok=True,
@@ -758,7 +961,7 @@ class BluetoothTool(ToolABC):
                             metadata={"simulated": True},
                         )
                     elif action == "device_info":
-                        matching = [line for line in res.stdout.splitlines() if device_id.lower() in line.lower()]
+                        matching = [line for line in out.splitlines() if device_id.lower() in line.lower()]
                         if matching:
                             return ToolResult(ok=True, output="\n".join(matching))
                         return ToolResult(ok=True, output=f"Device '{device_id}' found in system registry.")

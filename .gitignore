@@ -49,9 +49,18 @@ pip-wheel-metadata/
 
 # Hermclaw user data (runtime profile data & local config backups, never commit)
 .hermclaw/
+.hermclaw-worktrees/
+worktrees/
+saved_models.json
 hermclaw.yaml
 hermclaw.yaml.lkg
 hermclaw.yaml.rejected.*
+hermclaw_ss_*.png
+marked_*.png
+
+# Caches / package managers
+.cache/
+.uv/
 
 # Logs
 *.log

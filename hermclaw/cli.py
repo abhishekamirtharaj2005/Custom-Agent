@@ -295,17 +295,33 @@ async def _run_impl(config_path: Path, profile: str, prompt: str) -> None:
 def voice(
     ctx: typer.Context,
     preset: str = typer.Option("en-female", "--preset", "-p", help="Voice preset name (e.g. en-female, en-male, en-in-male)"),
+    no_mic: bool = typer.Option(False, "--no-mic", help="Disable live microphone capture and use text fallback"),
+    barge_in: bool = typer.Option(True, "--barge-in/--no-barge-in", help="Interrupt TTS playback when user starts speaking"),
+    vad_threshold: float = typer.Option(450.0, "--vad-threshold", help="RMS energy threshold for voice activity detection"),
 ) -> None:
-    """Hands-free voice assistant ('Jarvis' mode) with speech activation, STT, and spoken replies."""
-    _run(_voice_impl(ctx.obj["config_path"], ctx.obj["profile"], preset))
+    """Hands-free voice assistant ('Jarvis' mode) with live VAD, STT, barge-in, and spoken replies."""
+    _run(_voice_impl(ctx.obj["config_path"], ctx.obj["profile"], preset, not no_mic, barge_in, vad_threshold))
 
 
-async def _voice_impl(config_path: Path, profile: str, preset: str) -> None:
+async def _voice_impl(
+    config_path: Path,
+    profile: str,
+    preset: str,
+    use_mic: bool = True,
+    barge_in: bool = True,
+    vad_threshold: float = 450.0,
+) -> None:
     from hermclaw.body.voice_assistant import start_voice_assistant
     result = _load_or_die(config_path)
     runtime = await build_agent_runtime(profile, result.config)
     try:
-        await start_voice_assistant(runtime, voice_preset=preset)
+        await start_voice_assistant(
+            runtime,
+            voice_preset=preset,
+            use_mic=use_mic,
+            barge_in=barge_in,
+            vad_threshold=vad_threshold,
+        )
     finally:
         await runtime.aclose()
 
@@ -492,6 +508,11 @@ async def _doctor_impl(config_path: Path, json_output: bool, init: bool, fix: bo
         raise CleanExit("Fix the config errors above, or run `hermclaw doctor --init` to start fresh.")
 
     config = result.config
+    ws = config.tools.websearch
+    if ws.mode == "selected" and not ws.allowed_domains:
+        checks.append(("websearch policy", False, "mode 'selected' has 0 allowed websites configured"))
+    else:
+        checks.append(("websearch policy", True, f"mode={ws.mode} (allowed={len(ws.allowed_domains)}, blocked={len(ws.blocked_domains)})"))
     checks.extend(_check_channel_credentials(config))
 
     pm = ProfileManager()
@@ -796,6 +817,171 @@ async def _sessions_export_impl(config_path: Path, profile: str, session_id: str
 plugins_app = typer.Typer(help="Plugin management: list, install, uninstall, create plugins.")
 app.add_typer(plugins_app, name="plugins")
 
+playbook_app = typer.Typer(help="Workflow playbooks: create, list, inspect, validate, run, and inspect history.")
+app.add_typer(playbook_app, name="playbook")
+
+
+@playbook_app.command("list")
+def playbook_list(ctx: typer.Context) -> None:
+    """List saved playbooks and built-in starter templates."""
+    from hermclaw.brain.playbooks import BUILTIN_TEMPLATES, PlaybookStore
+    from hermclaw.brain.profiles import ProfileManager
+
+    paths = ProfileManager().ensure_profile(ctx.obj["profile"])
+    store = PlaybookStore(paths.root / "playbooks")
+    saved = store.list_playbooks()
+
+    if ctx.obj["json"]:
+        console.print_json(data={
+            "saved": [p.to_dict() for p in saved],
+            "templates": sorted(BUILTIN_TEMPLATES.keys()),
+        })
+        return
+
+    table = Table(title=f"Playbooks for profile '{ctx.obj['profile']}'")
+    table.add_column("Name", style="cyan")
+    table.add_column("Steps", justify="right")
+    table.add_column("Description")
+    for p in saved:
+        table.add_row(p.name, str(len(p.steps)), p.description or "—")
+    if saved:
+        console.print(table)
+    else:
+        console.print("No saved playbooks yet.")
+    console.print("[dim]Starter templates:[/dim] " + ", ".join(sorted(BUILTIN_TEMPLATES.keys())))
+
+
+@playbook_app.command("create-template")
+def playbook_create_template(
+    ctx: typer.Context,
+    template: str = typer.Argument(..., help="Template name (e.g. repo-health-check)"),
+    name: Optional[str] = typer.Option(None, "--name", help="Custom playbook name"),
+) -> None:
+    """Instantiate a saved playbook from a built-in starter template."""
+    from hermclaw.brain.playbooks import BUILTIN_TEMPLATES, PlaybookDefinition, PlaybookStore
+    from hermclaw.brain.profiles import ProfileManager
+
+    if template not in BUILTIN_TEMPLATES:
+        raise CleanExit(f"Unknown template '{template}'. Available: {', '.join(sorted(BUILTIN_TEMPLATES))}")
+    import copy
+    raw = copy.deepcopy(BUILTIN_TEMPLATES[template])
+    if name:
+        raw["name"] = name
+    pb = PlaybookDefinition.from_dict(raw)
+    paths = ProfileManager().ensure_profile(ctx.obj["profile"])
+    saved = PlaybookStore(paths.root / "playbooks").save(pb)
+    console.print(f"[green]Created playbook '{pb.name}' at {saved}[/green]")
+
+
+@playbook_app.command("show")
+def playbook_show(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Playbook name"),
+) -> None:
+    """Print the full JSON definition of a saved playbook."""
+    from hermclaw.brain.playbooks import PlaybookStore
+    from hermclaw.brain.profiles import ProfileManager
+
+    paths = ProfileManager().ensure_profile(ctx.obj["profile"])
+    try:
+        pb = PlaybookStore(paths.root / "playbooks").load(name)
+    except Exception as exc:
+        raise CleanExit(str(exc))
+    console.print_json(data=pb.to_dict())
+
+
+@playbook_app.command("history")
+def playbook_history(
+    ctx: typer.Context,
+    name: Optional[str] = typer.Option(None, "--name", help="Filter by playbook name"),
+    limit: int = typer.Option(15, "--limit", help="Maximum runs to display"),
+) -> None:
+    """Show persisted execution history for playbooks."""
+    from hermclaw.brain.playbooks import PlaybookStore
+    from hermclaw.brain.profiles import ProfileManager
+
+    paths = ProfileManager().ensure_profile(ctx.obj["profile"])
+    runs = PlaybookStore(paths.root / "playbooks").list_runs(playbook_name=name, limit=limit)
+    if ctx.obj["json"]:
+        console.print_json(data=runs)
+        return
+    if not runs:
+        console.print("No playbook runs recorded.")
+        return
+    table = Table(title="Playbook Run History")
+    table.add_column("Run ID", style="cyan")
+    table.add_column("Playbook")
+    table.add_column("Status")
+    table.add_column("Elapsed (s)", justify="right")
+    table.add_column("Started")
+    for r in runs:
+        st = "[green]completed[/green]" if r.get("status") == "completed" else "[red]failed[/red]"
+        table.add_row(r["run_id"], r["playbook"], st, str(r.get("elapsed_s", 0)), str(r.get("started_at", ""))[:19])
+    console.print(table)
+
+
+@playbook_app.command("run")
+def playbook_run(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Playbook name"),
+    var: list[str] = typer.Option([], "--var", help="Override variable as key=value (repeatable)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Validate and preview without executing"),
+    resume: Optional[str] = typer.Option(None, "--resume", help="Resume from failed run_id"),
+) -> None:
+    """Execute (or dry-run / resume) a saved workflow playbook."""
+    parsed_vars: dict[str, str] = {}
+    for item in var:
+        if "=" in item:
+            k, _, v = item.partition("=")
+            parsed_vars[k.strip()] = v
+
+    async def _impl() -> None:
+        from hermclaw.brain.playbooks import PlaybookRunner, PlaybookStore
+
+        result = _load_or_die(ctx.obj["config_path"])
+        runtime = await build_agent_runtime(ctx.obj["profile"], result.config)
+        try:
+            store = PlaybookStore(runtime.paths.root / "playbooks")
+            pb = store.load(name)
+            pb_tool = runtime.tool_dispatcher._tools.get("playbook")
+            agent_exec = getattr(pb_tool, "_agent_executor", None) if pb_tool else None
+            runner = PlaybookRunner(runtime.tool_dispatcher, agent_executor=agent_exec, store=store)
+            out = await runner.run(pb, variables=parsed_vars, dry_run=dry_run, resume_run_id=resume)
+            if ctx.obj["json"]:
+                console.print_json(data=out)
+            else:
+                if dry_run:
+                    console.print_json(data=out)
+                else:
+                    status_str = "[green]COMPLETED[/green]" if out["status"] == "completed" else "[red]FAILED[/red]"
+                    console.print(f"Playbook [bold]{name}[/bold] run `{out['run_id']}`: {status_str} ({out['elapsed_s']}s)")
+                    for st in out["steps"]:
+                        console.print(f"  - {st['step_id']} [{st['status']}] ({st['elapsed_ms']}ms)")
+                    if out.get("final_output"):
+                        console.print(f"\n{out['final_output']}")
+            if not dry_run and out.get("status") != "completed":
+                raise CleanExit(f"Playbook failed at step '{out.get('failed_step_id')}'.")
+        finally:
+            await runtime.aclose()
+
+    _run(_impl())
+
+
+@playbook_app.command("delete")
+def playbook_delete(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Playbook name"),
+) -> None:
+    """Delete a saved playbook."""
+    from hermclaw.brain.playbooks import PlaybookStore
+    from hermclaw.brain.profiles import ProfileManager
+
+    paths = ProfileManager().ensure_profile(ctx.obj["profile"])
+    if PlaybookStore(paths.root / "playbooks").delete(name):
+        console.print(f"[green]Deleted playbook '{name}'[/green]")
+    else:
+        raise CleanExit(f"Playbook '{name}' not found.")
+
 
 @plugins_app.command("list")
 def plugins_list(ctx: typer.Context) -> None:
@@ -983,6 +1169,56 @@ def dashboard_command(
         threading.Thread(target=_open, daemon=True).start()
 
     uvicorn.run(app_instance, host=host, port=port, log_level="warning")
+
+
+@app.command("telemetry")
+def telemetry_command(
+    ctx: typer.Context,
+    days: int = typer.Option(30, "--days", help="Lookback window in days"),
+) -> None:
+    """Show token usage, estimated USD cost, latency, and tool cache analytics."""
+    from hermclaw.brain.memory.store import MemoryStore
+    from hermclaw.brain.profiles import ProfileManager
+
+    paths = ProfileManager().ensure_profile(ctx.obj["profile"])
+    store = MemoryStore(paths.state_db)
+    try:
+        summary = store.get_telemetry_summary(days=days)
+    finally:
+        store.close()
+
+    if ctx.obj["json"]:
+        console.print_json(data=summary)
+        return
+
+    console.print(
+        f"\n[bold cyan]📊 Telemetry Analytics ({ctx.obj['profile']}, last {summary['days']}d)[/bold cyan]\n"
+        f"  Turns: [bold]{summary['total_turns']}[/bold] | Sessions: [bold]{summary['total_sessions']}[/bold]\n"
+        f"  Tokens: [bold]{summary['total_tokens']:,}[/bold] "
+        f"(in: {summary['total_input_tokens']:,}, out: {summary['total_output_tokens']:,})\n"
+        f"  Est. Cost: [green]${summary['total_cost_usd']:.4f}[/green] | Avg Latency: {summary['avg_latency_ms']:.1f}ms\n"
+        f"  Tool Calls: {summary['total_tool_calls']} (Cache Hits: {summary['total_tool_cache_hits']}, "
+        f"{summary['tool_cache_hit_rate']}%)"
+    )
+
+    if summary["by_model"]:
+        table = Table(title="Usage by Model")
+        table.add_column("Model", style="cyan")
+        table.add_column("Provider")
+        table.add_column("Turns", justify="right")
+        table.add_column("Tokens", justify="right")
+        table.add_column("Est. USD", justify="right")
+        table.add_column("Avg Latency", justify="right")
+        for row in summary["by_model"]:
+            table.add_row(
+                row["model"],
+                row["provider"],
+                str(row["turns"]),
+                f"{row['tokens']:,}",
+                f"${row['cost_usd']:.4f}",
+                f"{row['avg_latency_ms']:.1f}ms",
+            )
+        console.print(table)
 
 
 def main_entrypoint() -> None:

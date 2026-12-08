@@ -497,6 +497,16 @@ class ModelCatalog:
     def list_by_provider(self, provider: str) -> list[ModelInfo]:
         return [m for m in self._models.values() if m.provider == provider]
 
+    def estimate_cost_usd(self, model_name: str, input_tokens: int, output_tokens: int) -> float:
+        """Estimate USD cost for token usage using registered ModelInfo pricing."""
+        info = self.resolve(model_name)
+        if info and (info.input_cost_per_1m > 0 or info.output_cost_per_1m > 0):
+            return (
+                max(0, int(input_tokens)) * info.input_cost_per_1m
+                + max(0, int(output_tokens)) * info.output_cost_per_1m
+            ) / 1_000_000
+        return 0.0
+
     def format_table(self) -> str:
         """Format a human-readable table of all models."""
         lines = ["Available Models:", ""]
@@ -530,11 +540,7 @@ class CostTracker:
         self._entries: list[CostEntry] = []
 
     def record(self, model_name: str, input_tokens: int, output_tokens: int, catalog: ModelCatalog) -> CostEntry:
-        info = catalog.resolve(model_name)
-        if info and info.input_cost_per_1m > 0:
-            cost = (input_tokens * info.input_cost_per_1m + output_tokens * info.output_cost_per_1m) / 1_000_000
-        else:
-            cost = 0.0
+        cost = catalog.estimate_cost_usd(model_name, input_tokens, output_tokens)
         entry = CostEntry(model=model_name, input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost)
         self._entries.append(entry)
         return entry

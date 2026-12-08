@@ -105,6 +105,9 @@ class DashboardService:
                 if not config_result.valid or config_result.config is None:
                     raise RuntimeError(f"Config is invalid: {config_result.errors}")
                 self._runtime = await build_agent_runtime(self.profile, config_result.config, self.pm)
+                saved_mode = getattr(self, "_routing_mode", None)
+                if saved_mode and getattr(self._runtime.agent, "model_router", None) is not None:
+                    self._runtime.agent.model_router.set_mode(saved_mode)
             return self._runtime
 
     async def reload_runtime(self) -> None:
@@ -831,6 +834,13 @@ class DashboardService:
         # Learning graph count
         graph_stats = self.get_learning_graph_stats()
 
+        # Token & Cost Telemetry
+        telemetry_summary: dict[str, Any] = {}
+        try:
+            telemetry_summary = await self.get_telemetry_summary(days=30)
+        except Exception:
+            pass
+
         # Tasks & Goals
         kanban_data = self.get_kanban_summary()
         goals_data = self.get_goals_summary()
@@ -864,6 +874,10 @@ class DashboardService:
                 "pet_level": pet_data.get("level", 1),
                 "pet_mood": pet_data.get("mood", "happy"),
                 "pet_stage": pet_data.get("stage", "egg"),
+                "total_tokens": telemetry_summary.get("total_tokens", 0),
+                "total_cost_usd": telemetry_summary.get("total_cost_usd", 0.0),
+                "avg_latency_ms": telemetry_summary.get("avg_latency_ms", 0.0),
+                "tool_cache_hit_rate": telemetry_summary.get("tool_cache_hit_rate", 0.0),
             },
             "system": system_stats,
             "uptime_seconds": round(time.time() - self._started_at, 1),
@@ -882,11 +896,182 @@ class DashboardService:
             pass
         return False, []
 
+    async def get_telemetry_summary(self, days: int = 30) -> dict[str, Any]:
+        """Aggregate token, cost, latency, and tool-cache telemetry from state.db."""
+        from hermclaw.brain.memory.store import MemoryStore
+
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "memory_store", None) is not None:
+            return await rt.memory_store.a_get_telemetry_summary(days=days)
+
+        paths = self.pm.ensure_profile(self.profile)
+        store = MemoryStore(paths.state_db)
+        try:
+            return await store.a_get_telemetry_summary(days=days)
+        finally:
+            store.close()
+
+    def get_routing_status(self) -> dict[str, Any]:
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt.agent, "model_router", None) is not None:
+            return rt.agent.model_router.summary()
+        from hermclaw.brain.model_router import SmartModelRouter
+
+        mode = getattr(self, "_routing_mode", None)
+        return SmartModelRouter(mode=mode).summary()
+
+    def set_routing_mode(self, mode: str) -> dict[str, Any]:
+        from hermclaw.brain.model_router import SmartModelRouter
+
+        # Validate eagerly before updating service/runtime state
+        probe = SmartModelRouter(mode=mode)
+        if mode.strip().lower() != probe.mode:
+            probe.set_mode(mode)
+        self._routing_mode = probe.mode
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt.agent, "model_router", None) is not None:
+            rt.agent.model_router.set_mode(probe.mode)
+            return rt.agent.model_router.summary()
+        return probe.summary()
+
+    def get_websearch_settings(self) -> dict[str, Any]:
+        """Return active Websearch Safety settings, fixed safe domains, and stats."""
+        from hermclaw.security.web_policy import WebSearchPolicy
+
+        res = load_config(self.config_path)
+        if res.valid and res.config is not None:
+            policy = WebSearchPolicy.from_config(res.config.tools)
+        else:
+            policy = WebSearchPolicy()
+
+        rt = getattr(self, "_runtime", None)
+        rt_policy = getattr(rt, "web_policy", None) if rt is not None else None
+        if rt_policy is not None:
+            policy.stats = dict(rt_policy.stats)
+        return policy.to_dict()
+
+    def save_websearch_settings(
+        self,
+        *,
+        mode: str,
+        allowed_domains: list[str] | str | None = None,
+        blocked_domains: list[str] | str | None = None,
+        enforce_on_fetch: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """Validate, persist `tools.websearch` to hermclaw.yaml, and hot-update runtime."""
+        import io
+        from hermclaw.config import _yaml
+        from hermclaw.security.web_policy import WEBSEARCH_MODES, normalize_domain_list
+
+        clean_mode = str(mode or "").strip().lower()
+        if clean_mode not in WEBSEARCH_MODES:
+            raise ValueError(
+                f"Invalid websearch mode '{mode}'. Choose one of: {', '.join(WEBSEARCH_MODES)}."
+            )
+
+        res = load_config(self.config_path)
+        if not res.valid or res.config is None:
+            raise ValueError(f"Current configuration is invalid: {'; '.join(res.errors)}")
+
+        current_ws = res.config.tools.websearch
+        new_allowed = (
+            normalize_domain_list(allowed_domains)
+            if allowed_domains is not None
+            else list(current_ws.allowed_domains)
+        )
+        new_blocked = (
+            normalize_domain_list(blocked_domains)
+            if blocked_domains is not None
+            else list(current_ws.blocked_domains)
+        )
+        new_enforce = (
+            bool(enforce_on_fetch)
+            if enforce_on_fetch is not None
+            else bool(current_ws.enforce_on_fetch)
+        )
+
+        raw = _yaml.load(self.config_path.read_text(encoding="utf-8"))
+        if raw is None:
+            raw = {}
+        tools_section = raw.get("tools")
+        if tools_section is None:
+            tools_section = {}
+            raw["tools"] = tools_section
+        tools_section["websearch"] = {
+            "mode": clean_mode,
+            "allowed_domains": new_allowed,
+            "blocked_domains": new_blocked,
+            "enforce_on_fetch": new_enforce,
+        }
+
+        buf = io.StringIO()
+        _yaml.dump(raw, buf)
+        yaml_text = buf.getvalue()
+        HermclawConfig.model_validate(dict(raw))
+        save_config_text(yaml_text, self.config_path)
+
+        rt = getattr(self, "_runtime", None)
+        rt_policy = getattr(rt, "web_policy", None) if rt is not None else None
+        if rt_policy is not None:
+            rt_policy.update(
+                mode=clean_mode,
+                allowed_domains=new_allowed,
+                blocked_domains=new_blocked,
+                enforce_on_fetch=new_enforce,
+                network_enabled=res.config.tools.network_enabled,
+            )
+
+        return self.get_websearch_settings()
+
+    def test_websearch_url(
+        self,
+        url_or_domain: str,
+        *,
+        mode: Optional[str] = None,
+        allowed_domains: list[str] | str | None = None,
+        blocked_domains: list[str] | str | None = None,
+        enforce_on_fetch: Optional[bool] = None,
+        for_fetch: bool = False,
+    ) -> dict[str, Any]:
+        """Simulate whether a URL or domain is permitted under a websearch policy."""
+        from hermclaw.security.web_policy import WebSearchPolicy
+
+        res = load_config(self.config_path)
+        policy = (
+            WebSearchPolicy.from_config(res.config.tools)
+            if res.valid and res.config is not None
+            else WebSearchPolicy()
+        )
+        if mode is not None or allowed_domains is not None or blocked_domains is not None or enforce_on_fetch is not None:
+            policy.update(
+                mode=mode,
+                allowed_domains=allowed_domains,
+                blocked_domains=blocked_domains,
+                enforce_on_fetch=enforce_on_fetch,
+            )
+
+        raw = (url_or_domain or "").strip()
+        target = raw if "://" in raw else f"https://{raw}"
+        decision = policy.is_url_allowed(
+            target, for_fetch=for_fetch, allow_local_preview=False, check_ssrf=False, record_stats=False
+        )
+        return {
+            "url": target,
+            "host": decision.host,
+            "allowed": decision.allowed,
+            "mode": decision.mode,
+            "matched_rule": decision.matched_rule,
+            "reason": decision.reason,
+        }
+
     def get_system_metrics(self) -> dict[str, Any]:
-        """Live CPU, RAM, Disk, and host details."""
+        """Live CPU, RAM, GPU, Disk, and host details."""
+        from hermclaw.tools.system_info import query_gpu_metrics
+
         cpu_percent = psutil.cpu_percent(interval=None)
         mem = psutil.virtual_memory()
         disk = psutil.disk_usage(str(Path.home()))
+        gpu = query_gpu_metrics()
 
         return {
             "cpu_percent": cpu_percent,
@@ -897,6 +1082,7 @@ class DashboardService:
             "platform": platform.platform(),
             "python_version": platform.python_version(),
             "cpu_count": psutil.cpu_count(logical=True),
+            **gpu,
         }
 
     # ------------------------------------------------------------------
@@ -962,13 +1148,16 @@ class DashboardService:
         for tc_rec in getattr(turn_result, "tool_calls_made", []):
             res = getattr(tc_rec, "result", None)
             out_text = ""
+            res_meta = {}
             if res is not None:
                 out_text = res.output if getattr(res, "ok", True) else (res.error or res.output or "")
+                res_meta = getattr(res, "metadata", None) or {}
             tools_executed.append({
                 "name": getattr(tc_rec, "name", "tool"),
                 "arguments": getattr(tc_rec, "arguments", {}) or {},
                 "output": str(out_text)[:1000],
                 "ok": bool(getattr(res, "ok", True)) if res is not None else True,
+                "cached": bool(res_meta.get("cache_hit", False)),
             })
 
         return {
@@ -977,6 +1166,9 @@ class DashboardService:
             "elapsed_seconds": elapsed,
             "input_tokens": turn_result.usage.input_tokens if turn_result.usage else 0,
             "output_tokens": turn_result.usage.output_tokens if turn_result.usage else 0,
+            "cost_usd": round(float(getattr(turn_result, "cost_usd", 0.0) or 0.0), 6),
+            "latency_ms": round(float(getattr(turn_result, "latency_ms", 0.0) or 0.0), 1),
+            "routed_tier": getattr(turn_result, "routed_tier", None),
             "tools_executed": tools_executed,
         }
 
@@ -1046,23 +1238,42 @@ class DashboardService:
         transport = runtime.agent.transport
         has_hook = hasattr(transport, "on_stream_chunk")
         prev_cb = getattr(transport, "on_stream_chunk", None) if has_hook else None
+        has_tool_hook = hasattr(runtime.agent, "on_tool_event")
+        prev_tool_cb = getattr(runtime.agent, "on_tool_event", None) if has_tool_hook else None
         loop = asyncio.get_running_loop()
+
+        def _enqueue_sse(payload_obj: dict[str, Any]) -> None:
+            frame = f"data: {json.dumps(payload_obj, default=str)}\n\n"
+            try:
+                if asyncio.get_running_loop() is loop:
+                    queue.put_nowait(frame)
+                    return
+            except RuntimeError:
+                pass
+            loop.call_soon_threadsafe(queue.put_nowait, frame)
 
         def _on_chunk(chunk: str) -> None:
             nonlocal emitted_chunks
             if not chunk:
                 return
             emitted_chunks = True
-            payload = json.dumps({"type": "chunk", "content": chunk})
-            loop.call_soon_threadsafe(queue.put_nowait, f"data: {payload}\n\n")
+            _enqueue_sse({"type": "chunk", "content": chunk})
+
+        def _on_tool_event(ev: dict[str, Any]) -> None:
+            if not isinstance(ev, dict):
+                return
+            _enqueue_sse(ev)
 
         if has_hook:
             transport.on_stream_chunk = _on_chunk
+        if has_tool_hook:
+            runtime.agent.on_tool_event = _on_tool_event
 
         async def _runner() -> None:
             start_time = time.time()
             try:
                 turn_result = await runtime.agent.run_turn(session_id, message, stream=True)
+                await asyncio.sleep(0)  # Flush any cross-thread call_soon_threadsafe events
                 elapsed = round(time.time() - start_time, 2)
                 data = self._build_turn_payload(session_id, turn_result, elapsed)
                 if not emitted_chunks and data["text"]:
@@ -1090,6 +1301,8 @@ class DashboardService:
             finally:
                 if has_hook:
                     transport.on_stream_chunk = prev_cb
+                if has_tool_hook:
+                    runtime.agent.on_tool_event = prev_tool_cb
                 await queue.put(None)
 
         task = asyncio.create_task(_runner())
@@ -1657,13 +1870,35 @@ class DashboardService:
             "detail": f"Memory: {'OK' if mem_ok else 'No'}, User: {'OK' if user_ok else 'No'}, Soul: {'OK' if soul_ok else 'No'}",
         })
 
-        # Gateway auth token
+        # Gateway auth token & Websearch safety check
         if res.config:
             token = gateway_token(res.config)
             checks.append({
                 "name": "Gateway Auth Token",
                 "passed": bool(token),
                 "detail": "Configured" if token else "Not set (gateway running in open/local mode)",
+            })
+            ws = res.config.tools.websearch
+            if ws.mode == "selected" and not ws.allowed_domains:
+                ws_ok = False
+                ws_detail = "Mode 'selected' has 0 allowed websites configured — add domains in Settings"
+            elif ws.mode == "safe":
+                from hermclaw.security.web_policy import SAFE_WEBSEARCH_DOMAINS
+                ws_ok = True
+                ws_detail = f"Mode: safe ({len(SAFE_WEBSEARCH_DOMAINS)} trusted websites, strict SafeSearch)"
+            elif ws.mode == "selected":
+                ws_ok = True
+                ws_detail = f"Mode: selected ({len(ws.allowed_domains)} website(s): {', '.join(ws.allowed_domains[:4])})"
+            elif ws.mode == "off":
+                ws_ok = True
+                ws_detail = "Mode: off (agent web search disabled)"
+            else:
+                ws_ok = True
+                ws_detail = "Mode: on (any public website allowed; SSRF guard active)"
+            checks.append({
+                "name": "Websearch Safety Policy",
+                "passed": ws_ok,
+                "detail": ws_detail,
             })
 
         # Ollama connection

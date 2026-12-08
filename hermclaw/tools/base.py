@@ -23,6 +23,8 @@ from typing import Any, Awaitable, Callable, Optional
 
 import structlog
 
+from hermclaw.security.web_policy import FETCH_TOOL_NAMES, SEARCH_TOOL_NAMES, WebSearchPolicy
+
 logger = structlog.get_logger(__name__)
 
 
@@ -42,6 +44,8 @@ class ToolSpec:
     # Tools that touch shell/filesystem/network must set this True so the
     # dispatcher knows to route through the approval gate.
     requires_approval_gate: bool = False
+    # Hint for the parallel batch scheduler: True only if this tool never mutates state.
+    read_only: bool = False
 
 
 @dataclasses.dataclass
@@ -210,9 +214,15 @@ class ToolDispatcher:
     Hermclaw is permitted to call subprocess/Popen/docker/etc. except the
     concrete backends registered here."""
 
-    def __init__(self, approval_gate: ApprovalGate, self_healing_engine: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        approval_gate: ApprovalGate,
+        self_healing_engine: Optional[Any] = None,
+        web_policy: Optional[WebSearchPolicy] = None,
+    ) -> None:
         self._tools: dict[str, ToolABC] = {}
         self._approval_gate = approval_gate
+        self._web_policy = web_policy
         if self_healing_engine is not None:
             self._self_healing_engine = self_healing_engine
         else:
@@ -225,6 +235,76 @@ class ToolDispatcher:
     @property
     def self_healing(self) -> Any:
         return self._self_healing_engine
+
+    @property
+    def web_policy(self) -> Optional[WebSearchPolicy]:
+        return self._web_policy
+
+    @web_policy.setter
+    def web_policy(self, policy: Optional[WebSearchPolicy]) -> None:
+        self._web_policy = policy
+
+    def _check_web_policy(self, tool_name: str, args: dict[str, Any]) -> Optional[str]:
+        """Return denial reason if *tool_name* violates the active WebSearchPolicy."""
+        policy = self._web_policy
+        if policy is None:
+            return None
+
+        if tool_name in SEARCH_TOOL_NAMES:
+            query = str(args.get("query") or "")
+            decision = policy.check_search(query, record_stats=False)
+            if not decision.allowed:
+                policy.stats["searches_total"] += 1
+                policy.stats["searches_blocked"] += 1
+                self._audit_web_block(tool_name, decision.reason, query[:200])
+                return decision.reason
+            return None
+
+        if tool_name in FETCH_TOOL_NAMES:
+            action = str(args.get("action") or "")
+            allow_local = False
+            if tool_name == "browser":
+                if action != "navigate":
+                    return None
+                allow_local = True
+            elif tool_name == "browser_vision":
+                if action != "open_and_inspect":
+                    return None
+                allow_local = True
+
+            raw_url = str(args.get("url") or "").strip()
+            if not raw_url:
+                return None
+            if allow_local and not raw_url.startswith(("http://", "https://", "file://")):
+                raw_url = f"https://{raw_url}"
+            decision = policy.is_url_allowed(
+                raw_url,
+                for_fetch=True,
+                allow_local_preview=allow_local,
+                check_ssrf=False,
+                record_stats=False,
+            )
+            if not decision.allowed:
+                policy.stats["urls_blocked"] += 1
+                self._audit_web_block(tool_name, decision.reason, raw_url[:300])
+                return decision.reason
+        return None
+
+    @staticmethod
+    def _audit_web_block(tool_name: str, reason: str, target: str) -> None:
+        logger.warning("websearch.policy_blocked", tool=tool_name, reason=reason, target=target)
+        try:
+            from hermclaw.security.audit import get_audit_logger
+
+            get_audit_logger().log(
+                event_type="websearch_blocked",
+                tool_name=tool_name,
+                details={"reason": reason, "target": target},
+                risk_level="medium",
+                outcome="blocked",
+            )
+        except Exception:
+            pass
 
     def register(self, tool: ToolABC) -> None:
         name = tool.spec().name
@@ -240,10 +320,24 @@ class ToolDispatcher:
         by config are simply never registered, so they never appear here."""
         return [t.spec() for t in self._tools.values()]
 
+    def get_spec(self, tool_name: str) -> Optional[ToolSpec]:
+        """Return the ToolSpec for a registered tool, or None if missing."""
+        tool = self._tools.get(tool_name)
+        return tool.spec() if tool is not None else None
+
     async def dispatch(self, tool_name: str, args: dict[str, Any]) -> ToolResult:
         tool = self._tools.get(tool_name)
         if tool is None:
             return ToolResult(ok=False, output="", error=f"Unknown tool: {tool_name}")
+
+        deny_reason = self._check_web_policy(tool_name, args)
+        if deny_reason:
+            return ToolResult(
+                ok=False,
+                output="",
+                error=deny_reason,
+                metadata={"blocked_by": "web_policy"},
+            )
 
         spec = tool.spec()
         command_text = str(args.get("command", "") or args.get("query", ""))

@@ -22,6 +22,7 @@ from hermclaw.brain.skill_growth import SkillGrowthEngine
 from hermclaw.brain.transports import MissingCredentialsError, build_transport
 from hermclaw.config import HermclawConfig
 from hermclaw.security.secrets import resolve_env_ref
+from hermclaw.security.web_policy import WebSearchPolicy
 from hermclaw.skills.registry import SkillRegistry
 from hermclaw.tools.approvals import build_approval_gate
 from hermclaw.tools.base import ToolDispatcher
@@ -80,6 +81,7 @@ class AgentRuntime:
     rag_engine: Optional[Any] = None
     crystallizer: Optional[Any] = None
     learning_graph: Optional[Any] = None
+    web_policy: Optional[WebSearchPolicy] = None
 
     async def aclose(self) -> None:
         if self.mcp_manager is not None:
@@ -113,8 +115,9 @@ async def build_agent_runtime(
     skill_registry.load()
     skill_growth_engine = SkillGrowthEngine(pm)
 
+    web_policy = WebSearchPolicy.from_config(config.tools)
     gate = build_approval_gate(mode=config.tools.approvals.mode)
-    dispatcher = ToolDispatcher(gate)
+    dispatcher = ToolDispatcher(gate, web_policy=web_policy)
 
     workspace = str(paths.workspace_dir)
 
@@ -138,13 +141,13 @@ async def build_agent_runtime(
     dispatcher.register(ListDirTool())
     dispatcher.register(GrepSearchTool())
 
-    # Web tools -- search and URL reading
-    dispatcher.register(WebSearchTool())
-    dispatcher.register(UrlReadTool())
+    # Web tools -- search and URL reading (all bound to shared WebSearchPolicy)
+    dispatcher.register(WebSearchTool(web_policy=web_policy))
+    dispatcher.register(UrlReadTool(web_policy=web_policy))
 
     # Browser automation & Visual Grounding (Playwright)
     from hermclaw.tools.browser_vision import BrowserVisionTool
-    browser_tool_instance = BrowserTool()
+    browser_tool_instance = BrowserTool(web_policy=web_policy)
     dispatcher.register(browser_tool_instance)
     dispatcher.register(BrowserVisionTool(browser_tool=browser_tool_instance))
 
@@ -156,9 +159,28 @@ async def build_agent_runtime(
     dispatcher.register(KanbanTool())
     dispatcher.register(TodoTool())
 
-    # Multi-agent delegation (factory wired below once agent & transports exist)
-    delegate_tool = DelegateTool()
+    # Multi-agent delegation & Worktree isolation (factory wired below)
+    from hermclaw.tools.worktree import WorktreeManager
+    worktree_manager = WorktreeManager(paths.root / "worktrees")
+    delegate_tool = DelegateTool(worktree_manager=worktree_manager, default_repo_path=workspace)
     dispatcher.register(delegate_tool)
+
+    # Plan / Edit / Verify workflow tool
+    from hermclaw.brain.plan_verify import PlanVerifyEngine
+    from hermclaw.tools.plan_verify_tool import PlanVerifyTool
+    plan_verify_engine = PlanVerifyEngine()
+    plan_verify_tool = PlanVerifyTool(
+        engine=plan_verify_engine,
+        default_workspace=workspace,
+        worktree_manager=worktree_manager,
+        tool_dispatcher=dispatcher,
+    )
+    dispatcher.register(plan_verify_tool)
+
+    # Persistent Workflow Playbooks tool
+    from hermclaw.tools.playbook_tool import PlaybookTool
+    playbook_tool = PlaybookTool(playbooks_dir=paths.root / "playbooks", dispatcher=dispatcher)
+    dispatcher.register(playbook_tool)
 
     # Vector memory -- semantic search
     vector_db_path = paths.state_db.parent / "vector_memory.db"
@@ -234,10 +256,10 @@ async def build_agent_runtime(
     dispatcher.register(MusicGenerateTool())
 
     # Additional search & web scraping
-    dispatcher.register(ExaSearchTool())
-    dispatcher.register(TavilySearchTool())
-    dispatcher.register(WebReadabilityTool())
-    dispatcher.register(FirecrawlScrapeTool())
+    dispatcher.register(ExaSearchTool(web_policy=web_policy))
+    dispatcher.register(TavilySearchTool(web_policy=web_policy))
+    dispatcher.register(WebReadabilityTool(web_policy=web_policy))
+    dispatcher.register(FirecrawlScrapeTool(web_policy=web_policy))
 
     # Code intelligence
     dispatcher.register(LSPTool())
@@ -318,15 +340,48 @@ async def build_agent_runtime(
     agent.skill_growth_engine = skill_growth_engine
     agent.reflection_config = config.brain.reflection
 
-    async def _subagent_factory(sub_prompt: str, preferred_tools: Optional[list[str]] = None) -> str:
-        child_dispatcher = ToolDispatcher(gate, self_healing_engine=dispatcher.self_healing)
+    async def _subagent_factory(
+        sub_prompt: str,
+        preferred_tools: Optional[list[str]] = None,
+        working_dir: Optional[str] = None,
+    ) -> str:
+        child_dispatcher = ToolDispatcher(
+            gate,
+            self_healing_engine=dispatcher.self_healing,
+            web_policy=web_policy,
+        )
         allowed = set(preferred_tools) if preferred_tools else None
+
+        # If isolated in a git worktree / custom working_dir, bind workspace tools strictly to working_dir
+        scoped_overrides: dict[str, Any] = {}
+        if working_dir:
+            scoped_overrides = {
+                "file_read": FileReadTool(filesystem_scope=working_dir, working_dir=working_dir),
+                "file_write": FileWriteTool(filesystem_scope=working_dir, working_dir=working_dir),
+                "file_edit": FileEditTool(filesystem_scope=working_dir, working_dir=working_dir),
+                "list_dir": ListDirTool(filesystem_scope=working_dir, working_dir=working_dir),
+                "grep_search": GrepSearchTool(filesystem_scope=working_dir, working_dir=working_dir),
+                "patch": PatchTool(filesystem_scope=working_dir, working_dir=working_dir),
+                "git": GitTool(default_cwd=working_dir),
+            }
+            if config.tools.shell_enabled:
+                scoped_overrides["shell"] = ShellTool(
+                    backend=config.tools.backend,
+                    docker_image=config.tools.docker_image,
+                    docker_network=config.tools.docker_network,
+                    ssh_host=config.tools.ssh_host,
+                    ssh_user=config.tools.ssh_user,
+                    ssh_identity_file=config.tools.ssh_identity_file,
+                    filesystem_scope=working_dir,
+                )
+
         for tool_name, tool_obj in dispatcher._tools.items():
-            if tool_name == "delegate":
+            if tool_name in ("delegate", "plan_verify", "playbook"):
                 continue
-            if allowed is not None and tool_name not in allowed and tool_name not in ("file_read", "list_dir", "grep_search", "memory"):
+            if allowed is not None and tool_name not in allowed and tool_name not in ("file_read", "list_dir", "grep_search", "memory", "file_write", "file_edit", "patch", "shell", "git"):
                 continue
-            child_dispatcher.register(tool_obj)
+            child_dispatcher.register(scoped_overrides.get(tool_name, tool_obj))
+
         child_agent = HermclawAgent(
             profile=profile,
             memory_store=memory_store,
@@ -345,10 +400,19 @@ async def build_agent_runtime(
             model=agent.model_config.model_name,
             title=f"Subagent: {sub_prompt[:50]}",
         )
-        sub_result = await child_agent.run_turn(child_sid, sub_prompt)
+        effective_prompt = (
+            f"[Workspace Directory: {working_dir} — use paths inside this directory]\n\n{sub_prompt}"
+            if working_dir
+            else sub_prompt
+        )
+        sub_result = await child_agent.run_turn(child_sid, effective_prompt)
         return sub_result.text
 
     delegate_tool._agent_factory = _subagent_factory
+    plan_verify_tool._agent_executor = _subagent_factory
+    plan_verify_tool._transport = agent.transport
+    plan_verify_tool._context_manager = context_manager
+    playbook_tool._agent_executor = _subagent_factory
 
     return AgentRuntime(
         profile=profile, paths=paths, memory_store=memory_store, identity_files=identity_files,
@@ -356,7 +420,7 @@ async def build_agent_runtime(
         tool_dispatcher=dispatcher, agent=agent, mcp_manager=mcp_manager,
         vector_memory=vector_memory, context_manager=context_manager,
         rag_engine=rag_engine, crystallizer=crystallizer,
-        learning_graph=learning_graph,
+        learning_graph=learning_graph, web_policy=web_policy,
     )
 
 

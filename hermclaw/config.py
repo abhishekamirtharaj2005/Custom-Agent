@@ -292,6 +292,22 @@ class ToolsApprovalsConfig(BaseModel):
     mode: Literal["manual", "smart", "off"] = "manual"
 
 
+class WebSearchConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["off", "on", "safe", "selected"] = "on"
+    allowed_domains: list[str] = Field(default_factory=list)
+    blocked_domains: list[str] = Field(default_factory=list)
+    enforce_on_fetch: bool = True
+
+    @field_validator("allowed_domains", "blocked_domains", mode="before")
+    @classmethod
+    def _normalize_domains(cls, v: Any) -> list[str]:
+        if v is None:
+            return []
+        from hermclaw.security.web_policy import normalize_domain_list
+        return normalize_domain_list(v)
+
+
 class ToolsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     shell_enabled: bool = True
@@ -304,6 +320,7 @@ class ToolsConfig(BaseModel):
     ssh_identity_file: Optional[str] = None
     network_enabled: bool = True
     filesystem_scope: str = "~"
+    websearch: WebSearchConfig = Field(default_factory=WebSearchConfig)
 
 
 class AgentIdentity(BaseModel):

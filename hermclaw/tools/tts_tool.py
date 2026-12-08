@@ -111,18 +111,24 @@ class TTSTool(ToolABC):
             return ToolResult(ok=True, output=f"Audio saved to: {output_path}")
 
     def _platform_tts(self, text: str, action: str) -> ToolResult:
-        """Fallback: use platform-native TTS."""
+        """Fallback: use platform-native TTS safely via env variables."""
         system = platform.system()
         if system == "Windows":
-            ps_cmd = f'Add-Type -AssemblyName System.Speech; $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; $synth.Speak("{text[:500]}")'
-            subprocess.Popen(["powershell", "-Command", ps_cmd])
-            return ToolResult(ok=True, output=f"Speaking via Windows Speech (edge-tts not installed)")
+            env = os.environ.copy()
+            env["HERMCLAW_TTS_TEXT"] = text[:1000]
+            ps_cmd = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$synth.Speak($env:HERMCLAW_TTS_TEXT)"
+            )
+            subprocess.Popen(["powershell", "-NoProfile", "-Command", ps_cmd], env=env)
+            return ToolResult(ok=True, output="Speaking via Windows Speech (edge-tts not installed)")
         elif system == "Darwin":
-            subprocess.Popen(["say", text[:500]])
-            return ToolResult(ok=True, output=f"Speaking via macOS say")
+            subprocess.Popen(["say", text[:1000]])
+            return ToolResult(ok=True, output="Speaking via macOS say")
         else:
-            subprocess.Popen(["espeak", text[:500]])
-            return ToolResult(ok=True, output=f"Speaking via espeak (install edge-tts for better quality)")
+            subprocess.Popen(["espeak", text[:1000]])
+            return ToolResult(ok=True, output="Speaking via espeak (install edge-tts for better quality)")
 
 
 class TranscriptionTool(ToolABC):
@@ -162,13 +168,22 @@ class TranscriptionTool(ToolABC):
         if audio_path.suffix.lower() not in supported:
             return ToolResult(ok=False, output="", error=f"Unsupported format: {audio_path.suffix}. Use: {', '.join(supported)}")
 
-        # Try OpenAI Whisper API
-        api_key = os.environ.get("OPENAI_API_KEY")
-        if api_key:
-            return await self._openai_whisper(audio_path, api_key, language)
+        # Delegate to shared multi-backend AudioTranscriber (faster-whisper, Groq, OpenAI, whisper CLI)
+        from hermclaw.body.voice_pipeline import AudioTranscriber
 
-        # Try local whisper via command line
-        return await self._local_whisper(audio_path, language)
+        transcriber = AudioTranscriber()
+        res = await transcriber.transcribe_bytes(
+            audio_path.read_bytes(),
+            filename=audio_path.name,
+            language=language,
+        )
+        if res.ok:
+            return ToolResult(
+                ok=True,
+                output=f"Transcription ({audio_path.name}, via {res.backend}):\n\n{res.text}",
+                metadata={"backend": res.backend},
+            )
+        return ToolResult(ok=False, output="", error=res.error or "Transcription failed.")
 
     async def _openai_whisper(self, path: Path, api_key: str, language: str | None) -> ToolResult:
         """Transcribe via OpenAI Whisper API."""

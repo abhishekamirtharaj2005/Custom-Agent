@@ -133,6 +133,10 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 | `tools.ssh_identity_file` | string \| null | `null` | Hermclaw-original |
 | `tools.network_enabled` | bool | `true` | Hermclaw-original |
 | `tools.filesystem_scope` | path | `"~/.hermclaw/profiles/default/workspace"` | Hermclaw-original |
+| `tools.websearch.mode` | `"off"` \| `"on"` \| `"safe"` \| `"selected"` | `"on"` | Hermclaw-original -- controls websearch access policy |
+| `tools.websearch.allowed_domains` | list of domain strings | `[]` | Hermclaw-original -- websites allowed when `mode` is `"selected"` |
+| `tools.websearch.blocked_domains` | list of domain strings | `[]` | Hermclaw-original -- websites always blocked across all modes |
+| `tools.websearch.enforce_on_fetch` | bool | `true` | Hermclaw-original -- also apply websearch policy to `url_read`, `web_readability`, `firecrawl_scrape`, and `browser` |
 
 ## profiles
 

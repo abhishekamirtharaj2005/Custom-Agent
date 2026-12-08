@@ -6,27 +6,31 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
-  <title>HermClaw — Autonomous Agent Command Center</title>
-  <meta name="description" content="Unified web dashboard for Hermclaw self-learning AI agent framework. Features chat, memory, learning graph, skills, tasks, and system diagnostics.">
+  <title>HermClaw // Cyberdeck Command Center</title>
+  <meta name="description" content="Unified Cyberpunk Cyberdeck dashboard for Hermclaw autonomous AI agent framework.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/dashboard.css?v=2.2.0">
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=3.1.0">
 </head>
-<body class="dark-theme">
+<body class="dark-theme cyberdeck-theme">
+  <div class="cyber-scanlines" aria-hidden="true"></div>
   <div id="app-container" class="dashboard-shell">
     
-    <!-- LEFT SIDEBAR -->
-    <aside class="sidebar">
+    <!-- LEFT PRECISION STUDIO RAIL -->
+    <aside class="sidebar" id="app-sidebar">
       <div class="brand-header">
         <div class="logo-mark">
           <span class="logo-icon">🦞</span>
           <span class="pulse-ring"></span>
         </div>
         <div class="brand-titles">
-          <h1 class="brand-name">Herm<span class="highlight">Claw</span></h1>
-          <span class="brand-badge">Self-Learning Agent</span>
+          <h1 class="brand-name">HERM<span class="highlight">CLAW</span></h1>
+          <span class="brand-badge">NETRUNNER // OS v2</span>
         </div>
+        <button class="btn-rail-toggle" id="btn-toggle-sidebar" type="button" title="Collapse / Expand Navigation Rail" aria-label="Toggle sidebar">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </button>
       </div>
 
       <!-- Agent Profile & Status Card -->
@@ -43,57 +47,62 @@
 
       <!-- Navigation Tabs -->
       <nav class="sidebar-nav">
-        <div class="nav-section-title">COMMAND</div>
-        <button class="nav-item active" data-tab="overview" id="nav-overview">
+        <div class="nav-section-title">CORE // COMMAND</div>
+        <button class="nav-item active" data-tab="overview" id="nav-overview" title="Command Center">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
-          <span>Command Center</span>
+          <span class="nav-label">Command Center</span>
         </button>
-        <button class="nav-item" data-tab="chat" id="nav-chat">
+        <button class="nav-item" data-tab="chat" id="nav-chat" title="Agent Chat">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-          <span>Agent Chat</span>
+          <span class="nav-label">Agent Chat</span>
           <span class="nav-counter" id="badge-sessions-count">0</span>
         </button>
 
-        <div class="nav-section-title">INTELLIGENCE</div>
-        <button class="nav-item" data-tab="skills" id="nav-skills">
+        <div class="nav-section-title">NEURAL // MATRIX</div>
+        <button class="nav-item" data-tab="skills" id="nav-skills" title="Skills & Reflection">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-          <span>Skills & Reflection</span>
+          <span class="nav-label">Skills & Reflection</span>
           <span class="nav-counter glow-cyan" id="badge-skills-count">0</span>
         </button>
-        <button class="nav-item" data-tab="graph" id="nav-graph">
+        <button class="nav-item" data-tab="graph" id="nav-graph" title="Learning Graph">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
-          <span>Learning Graph</span>
+          <span class="nav-label">Learning Graph</span>
           <span class="nav-counter glow-purple" id="badge-concepts-count">0</span>
         </button>
-        <button class="nav-item" data-tab="memory" id="nav-memory">
+        <button class="nav-item" data-tab="memory" id="nav-memory" title="Memory & Identity">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 0 0-10 10c0 4.42 2.87 8.17 6.84 9.5.5.08.66-.23.66-.5v-1.69c-2.77.6-3.36-1.34-3.36-1.34-.46-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.87 1.52 2.34 1.07 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.92 0-1.11.38-2 1.03-2.71-.1-.25-.45-1.29.1-2.64 0 0 .84-.27 2.75 1.02.79-.22 1.65-.33 2.5-.33.85 0 1.71.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.35.2 2.39.1 2.64.65.71 1.03 1.6 1.03 2.71 0 3.82-2.34 4.66-4.57 4.91.36.31.69.92.69 1.85V21c0 .27.16.59.67.5C19.14 20.16 22 16.42 22 12A10 10 0 0 0 12 2z"></path></svg>
-          <span>Memory & Identity</span>
+          <span class="nav-label">Memory & Identity</span>
         </button>
 
-        <div class="nav-section-title">OPERATIONS</div>
-        <button class="nav-item" data-tab="tasks" id="nav-tasks">
+        <div class="nav-section-title">TAC // OPERATIONS</div>
+        <button class="nav-item" data-tab="tasks" id="nav-tasks" title="Tasks & Goals">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect><path d="m9 14 2 2 4-4"></path></svg>
-          <span>Tasks & Goals</span>
+          <span class="nav-label">Tasks & Goals</span>
         </button>
-        <button class="nav-item" data-tab="tools" id="nav-tools">
+        <button class="nav-item" data-tab="workflows" id="nav-workflows" title="Playbooks & Swarm">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="18" r="3"></circle><path d="M8.5 7.5 15.5 16.5"></path><circle cx="18" cy="6" r="3"></circle><path d="M8.5 6H15"></path></svg>
+          <span class="nav-label">Playbooks & Swarm</span>
+          <span class="nav-counter glow-emerald" id="badge-playbooks-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="tools" id="nav-tools" title="Tools Playground">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
-          <span>Tools Playground</span>
+          <span class="nav-label">Tools Playground</span>
           <span class="nav-counter" id="badge-tools-count">40+</span>
         </button>
-        <button class="nav-item" data-tab="artifacts" id="nav-artifacts">
+        <button class="nav-item" data-tab="artifacts" id="nav-artifacts" title="Live Web & Apps">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
-          <span>Live Web & Apps</span>
+          <span class="nav-label">Live Web & Apps</span>
           <span class="nav-counter glow-cyan" id="badge-artifacts-count">0</span>
         </button>
-        <button class="nav-item" data-tab="pet" id="nav-pet">
+        <button class="nav-item" data-tab="pet" id="nav-pet" title="Clawbert & Awards">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="9" x2="15.01" y2="9"></line></svg>
-          <span>Clawbert & Awards</span>
+          <span class="nav-label">Clawbert & Awards</span>
         </button>
 
-        <div class="nav-section-title">SYSTEM</div>
-        <button class="nav-item" data-tab="diagnostics" id="nav-diagnostics">
+        <div class="nav-section-title">SYS // SECURITY</div>
+        <button class="nav-item" data-tab="diagnostics" id="nav-diagnostics" title="Doctor & Settings">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
-          <span>Doctor & Settings</span>
+          <span class="nav-label">Doctor & Settings</span>
         </button>
       </nav>
 
@@ -113,26 +122,47 @@
           </div>
           <div class="progress-bar-bg"><div class="progress-bar-fill purple" id="quick-ram-bar" style="width: 0%;"></div></div>
         </div>
+        <div class="system-quick-meter" id="quick-gpu-meter" title="GPU Telemetry">
+          <div class="meter-labels">
+            <span>GPU</span>
+            <span id="quick-gpu-text">--%</span>
+          </div>
+          <div class="progress-bar-bg"><div class="progress-bar-fill crimson" id="quick-gpu-bar" style="width: 0%;"></div></div>
+          <div class="meter-subline font-mono" id="quick-gpu-sub">Probing GPU...</div>
+        </div>
       </div>
     </aside>
 
     <!-- MAIN VIEW AREA -->
     <main class="content-viewport">
       
-      <!-- TOP NAV / HEADER BAR -->
+      <!-- TOP HUD COMMAND BAR -->
       <header class="topbar">
         <div class="topbar-left">
-          <h2 class="view-title" id="current-view-title">Command Center</h2>
+          <div class="hud-breadcrumb">
+            <span class="hud-tag" id="hud-sector-code">SEC-01 // CORE</span>
+            <span class="hud-divider">/</span>
+            <h2 class="view-title" id="current-view-title">Command Center</h2>
+          </div>
           <span class="view-subtitle" id="current-view-subtitle">Autonomous operations overview & agent health</span>
         </div>
         <div class="topbar-actions">
+          <button class="cmd-palette-trigger" id="btn-open-cmd-palette" type="button" title="Open Command Palette (Ctrl+K)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <span>Quick Command...</span>
+            <kbd class="kbd-shortcut">Ctrl+K</kbd>
+          </button>
+          <button class="pill-indicator pill-btn" id="topbar-websearch-pill" type="button" title="Websearch Safety Policy — Click to configure">
+            <span class="pulse-indicator online" id="topbar-ws-dot"></span>
+            <span id="topbar-ws-text">WEB: ON</span>
+          </button>
           <div class="pill-indicator" id="ollama-status-pill">
             <span class="pulse-indicator online"></span>
             <span id="ollama-status-text">Ollama: Checking...</span>
           </div>
           <button class="btn btn-secondary btn-sm" id="btn-global-reflect">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
-            <span>Trigger Reflection</span>
+            <span>Reflect</span>
           </button>
           <button class="btn btn-primary btn-sm" id="btn-quick-new-chat">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -208,6 +238,10 @@
                 <span class="info-key">Active Companion</span>
                 <span class="info-val" id="overview-pet-summary">Clawbert (Level 1, Egg)</span>
               </div>
+              <div class="info-row">
+                <span class="info-key">GPU Telemetry</span>
+                <span class="info-val font-mono" id="overview-gpu-summary">--</span>
+              </div>
             </div>
 
             <div class="quick-actions-bar">
@@ -282,6 +316,8 @@
                 <select id="chat-model-select" class="model-picker-select" title="Switch Model">
                   <option value="gemma4:12b">gemma4:12b (Ollama)</option>
                 </select>
+                <button class="btn btn-sm btn-outline" id="btn-voice-autospeak" type="button" title="Toggle Auto-Speak replies">🔊 Auto-Speak: Off</button>
+                <button class="btn btn-sm btn-danger-ghost hidden" id="btn-voice-stop" type="button" title="Stop speaking (barge-in)">⏹ Stop Audio</button>
                 <button class="btn btn-sm btn-outline" id="btn-export-session" title="Export session to JSON">Export</button>
                 <button class="btn btn-sm btn-danger-ghost" id="btn-delete-session" title="Delete session">Delete</button>
               </div>
@@ -318,6 +354,15 @@
               </div>
               <div class="input-controls-row">
                 <textarea id="chat-input-textarea" rows="2" placeholder="Send a message to Hermclaw... (Press Enter to send, Shift+Enter for newline)"></textarea>
+                <button class="btn btn-outline btn-mic" id="btn-mic-ptt" type="button" title="Click or hold to talk (Push-to-Talk)">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="23"></line>
+                    <line x1="8" y1="23" x2="16" y2="23"></line>
+                  </svg>
+                  <span id="btn-mic-label">Talk</span>
+                </button>
                 <button class="btn btn-primary btn-send" id="btn-send-message">
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
                   <span>Send</span>
@@ -812,6 +857,153 @@
           </form>
         </div>
 
+        <!-- Websearch Safety & Access Control Card -->
+        <div class="ai-engine-config-card websearch-config-card" id="card-websearch-settings">
+          <div class="ai-engine-header">
+            <div class="ai-engine-title-wrap">
+              <span class="ai-engine-icon websearch-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#38bdf8" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                  <circle cx="12" cy="11" r="3"/>
+                  <path d="M14.5 13.5 16.5 15.5"/>
+                </svg>
+              </span>
+              <div>
+                <h3 class="ai-engine-title">Websearch Safety &amp; Access Control</h3>
+                <span class="engine-field-desc">Control whether the agent can search the web and which websites it is allowed to access.</span>
+              </div>
+            </div>
+            <div class="ai-engine-header-actions">
+              <span class="badge" id="websearch-status-badge">Loading...</span>
+            </div>
+          </div>
+
+          <div id="websearch-toast" class="alert-banner hidden"></div>
+
+          <div class="engine-field-group">
+            <div class="engine-label-row">
+              <label class="engine-field-label" for="websearch-mode-select">Websearch Mode</label>
+              <select id="websearch-mode-select" class="form-control" style="width: auto; min-width: 190px;">
+                <option value="off">1. Websearch Off</option>
+                <option value="on">2. Websearch On (Any Website)</option>
+                <option value="safe">3. Safe Websearch (Fixed List)</option>
+                <option value="selected">4. Selected Websearch (Custom)</option>
+              </select>
+            </div>
+
+            <div class="websearch-mode-grid" id="websearch-mode-grid" role="radiogroup" aria-label="Websearch Mode">
+              <button type="button" class="websearch-mode-card" data-mode="off">
+                <div class="ws-mode-top">
+                  <span class="ws-mode-badge off">OFF</span>
+                  <span class="ws-mode-name">1. Websearch Off</span>
+                </div>
+                <p class="ws-mode-desc">Agent will not perform web searches or browse external websites.</p>
+              </button>
+              <button type="button" class="websearch-mode-card" data-mode="on">
+                <div class="ws-mode-top">
+                  <span class="ws-mode-badge on">ON</span>
+                  <span class="ws-mode-name">2. Websearch On</span>
+                </div>
+                <p class="ws-mode-desc">Agent can search and read any public website (SSRF guard stays active).</p>
+              </button>
+              <button type="button" class="websearch-mode-card" data-mode="safe">
+                <div class="ws-mode-top">
+                  <span class="ws-mode-badge safe">SAFE</span>
+                  <span class="ws-mode-name">3. Safe Websearch</span>
+                </div>
+                <p class="ws-mode-desc">Restricts search &amp; access to fixed curated trusted sites + strict SafeSearch.</p>
+              </button>
+              <button type="button" class="websearch-mode-card" data-mode="selected">
+                <div class="ws-mode-top">
+                  <span class="ws-mode-badge selected">CUSTOM</span>
+                  <span class="ws-mode-name">4. Selected Websearch</span>
+                </div>
+                <p class="ws-mode-desc">Agent can only search and access websites you explicitly add below.</p>
+              </button>
+            </div>
+          </div>
+
+          <!-- Contextual Safe Websearch Fixed Websites Panel -->
+          <div class="websearch-subpanel hidden" id="websearch-safe-panel">
+            <div class="ws-subpanel-header">
+              <strong>Fixed Trusted Websites Included in Safe Websearch</strong>
+              <span class="badge badge-ready" id="websearch-safe-count-badge">0 sites</span>
+            </div>
+            <p class="engine-field-desc" style="margin-bottom: 0.6rem;">
+              These curated domains (plus strict SafeSearch) are active whenever <b>Safe Websearch</b> is selected. Results outside these domains are automatically filtered out.
+            </p>
+            <details class="ws-details-box">
+              <summary>Inspect curated Safe Websites directory</summary>
+              <div class="ws-safe-categories" id="websearch-safe-categories-list"></div>
+            </details>
+          </div>
+
+          <!-- Contextual Selected Websearch Allowlist Panel -->
+          <div class="websearch-subpanel hidden" id="websearch-selected-panel">
+            <div class="ws-subpanel-header">
+              <strong>Allowed Websites (Selected Websearch)</strong>
+              <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-websearch-import-safe">+ Import Safe Defaults</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-websearch-clear-allowed">Clear All</button>
+              </div>
+            </div>
+            <div class="ws-empty-warn hidden" id="websearch-selected-empty-warn">
+              ⚠️ Allowlist is empty — all web searches and external URL fetches will be blocked until you add at least one website below.
+            </div>
+            <div class="ws-input-row">
+              <input type="text" id="websearch-add-domain-input" class="engine-input font-mono" placeholder="Add website or URL (e.g. docs.python.org, https://github.com, *.edu)" autocomplete="off">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-websearch-add-domain">Add Website</button>
+            </div>
+            <span class="engine-field-desc">Tip: You can paste full URLs, comma-separated domains, or wildcards like <code>*.gov</code> / <code>*.edu</code>. Subdomains match automatically.</span>
+
+            <div class="websearch-chips-wrap" id="websearch-allowed-chips"></div>
+
+            <div class="ws-presets-block">
+              <span class="engine-field-desc">Quick-add popular websites:</span>
+              <div class="engine-chips-row" id="websearch-preset-chips"></div>
+            </div>
+          </div>
+
+          <!-- Advanced Safety Enhancements -->
+          <div class="ws-enhancements-box">
+            <div class="engine-checkbox-wrap" style="margin-bottom: 0.85rem;">
+              <input type="checkbox" id="websearch-enforce-fetch-check" checked>
+              <label for="websearch-enforce-fetch-check">Also enforce Websearch Mode on direct URL reads &amp; browser (<code>url_read</code>, <code>web_readability</code>, <code>firecrawl_scrape</code>, <code>browser</code>; local dev URLs stay accessible)</label>
+            </div>
+
+            <details class="ws-details-box" id="websearch-blocked-details" style="margin-bottom: 0.85rem;">
+              <summary>Always-Blocked Websites Override (<span id="websearch-blocked-count">0</span>)</summary>
+              <p class="engine-field-desc" style="margin: 0.45rem 0;">Domains added here are blocked across all active modes (even in Websearch On or Safe Websearch).</p>
+              <div class="ws-input-row">
+                <input type="text" id="websearch-blocked-input" class="engine-input font-mono" placeholder="Block domain (e.g. pinterest.com, tiktok.com)" autocomplete="off">
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-websearch-add-blocked">Block Domain</button>
+              </div>
+              <div class="websearch-chips-wrap" id="websearch-blocked-chips"></div>
+            </details>
+
+            <div class="ws-tester-box">
+              <span class="engine-field-label" style="font-size: 0.82rem;">🔍 Test URL Against Current Selection</span>
+              <div class="ws-input-row" style="margin-top: 0.4rem;">
+                <input type="text" id="websearch-test-url-input" class="engine-input font-mono" placeholder="e.g. https://docs.python.org/3/ or https://example.com" autocomplete="off">
+                <button type="button" class="btn btn-outline btn-sm" id="btn-websearch-test-url">Test Access</button>
+              </div>
+              <div class="websearch-test-result hidden" id="websearch-test-result"></div>
+            </div>
+          </div>
+
+          <div class="engine-actions-bar">
+            <div class="text-dim text-sm font-mono" id="websearch-stats-summary">
+              Blocked searches: 0 • Blocked URLs: 0 • Filtered results: 0
+            </div>
+            <div class="engine-buttons-wrap">
+              <button type="button" class="btn btn-primary" id="btn-save-websearch-config">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                <span>Save Websearch Settings</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <!-- Saved Models & Configured Providers Card -->
         <div class="col-card saved-models-card" id="card-saved-models" style="margin-bottom: 1.5rem;">
           <div class="card-header">
@@ -869,6 +1061,50 @@
             <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
               <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Diagnostic Rules</div>
               <div style="font-size: 1.6rem; font-weight: 700; color: #a78bfa; margin-top: 0.25rem;">7 Active</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Token Usage, Model Cost & Latency Telemetry -->
+        <div class="full-width-card" style="margin-bottom: 1.5rem;">
+          <div class="card-header">
+            <h3 class="card-title">📊 Token Usage, Model Cost &amp; Latency Analytics (30d)</h3>
+            <span class="card-badge" id="tel-total-turns-badge">0 turns</span>
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-top: 0.85rem;">
+            <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">Estimated Spend</div>
+              <div style="font-size: 1.5rem; font-weight: 700; color: #34d399; margin-top: 0.25rem;" id="tel-total-cost">$0.0000</div>
+            </div>
+            <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">Total Tokens</div>
+              <div style="font-size: 1.5rem; font-weight: 700; color: var(--accent-cyan); margin-top: 0.25rem;" id="tel-total-tokens">0</div>
+            </div>
+            <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">Avg Turn Latency</div>
+              <div style="font-size: 1.5rem; font-weight: 700; color: #a78bfa; margin-top: 0.25rem;" id="tel-avg-latency">0ms</div>
+            </div>
+            <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; text-align: center;">
+              <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">Tool Cache Hit Rate</div>
+              <div style="font-size: 1.5rem; font-weight: 700; color: #7dd3fc; margin-top: 0.25rem;" id="tel-cache-hit-rate">0%</div>
+            </div>
+          </div>
+          <div id="telemetry-models-list" class="workflows-list-stack" style="margin-top: 0.9rem;">
+            <div class="text-dim text-sm">No turn telemetry recorded yet.</div>
+          </div>
+          <div style="margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
+            <div>
+              <strong>🧭 Semantic Model Auto-Router</strong>
+              <span class="text-dim text-sm" id="routing-stats-summary" style="margin-left: 0.5rem;">Mode: off</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.5rem;">
+              <label for="routing-mode-select" class="text-dim text-sm">Routing Mode:</label>
+              <select id="routing-mode-select" class="form-control" style="width: auto; min-width: 170px;">
+                <option value="off">Off (Primary Only)</option>
+                <option value="auto">Auto (Balanced Cascade)</option>
+                <option value="cost_saver">Cost Saver (Fast First)</option>
+                <option value="quality_first">Quality First (Frontier First)</option>
+              </select>
             </div>
           </div>
         </div>
@@ -991,6 +1227,87 @@
 
           </div>
 
+        </div>
+      </section>
+
+      <!-- PLAYBOOKS, SWARM & WORKTREES TAB -->
+      <section class="tab-pane" id="pane-workflows">
+        <div class="tasks-lower-grid">
+          <!-- Playbooks Manager Card -->
+          <div class="col-card">
+            <div class="card-header">
+              <h3 class="card-title">📋 Persistent Workflow Playbooks</h3>
+              <button class="btn btn-sm btn-outline" id="btn-workflows-refresh" type="button">🔄 Refresh</button>
+            </div>
+            <div class="workflows-toolbar-row">
+              <select id="playbook-template-select" class="form-control">
+                <option value="">Select starter template...</option>
+              </select>
+              <button class="btn btn-sm btn-primary" id="btn-playbook-add-template" type="button">+ Instantiate</button>
+            </div>
+            <div id="playbooks-list-container" class="workflows-list-stack">
+              <div class="empty-state-card">Loading playbooks...</div>
+            </div>
+            <div class="card-header" style="margin-top: 1rem;">
+              <h4 class="card-title" style="font-size: 0.95rem;">🕒 Recent Playbook Runs</h4>
+            </div>
+            <div id="playbook-runs-container" class="workflows-list-stack">
+              <div class="text-dim text-sm">No runs recorded yet.</div>
+            </div>
+          </div>
+
+          <!-- Multi-Agent Swarm Launcher Card -->
+          <div class="col-card">
+            <div class="card-header">
+              <h3 class="card-title">🐝 Multi-Agent Swarm & Map-Reduce</h3>
+              <span class="card-hint">pipeline / parallel / debate / worktrees</span>
+            </div>
+            <div class="workflows-form-stack">
+              <div class="workflows-inline-fields">
+                <div>
+                  <label class="input-label">Mode</label>
+                  <select id="swarm-mode-select" class="form-control">
+                    <option value="pipeline">Pipeline (Sequential)</option>
+                    <option value="parallel">Parallel Fan-Out</option>
+                    <option value="debate">Adversarial Debate (2+ Rounds)</option>
+                    <option value="map_reduce">Map-Reduce Shards</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="input-label">Roles (CSV)</label>
+                  <input type="text" id="swarm-roles-input" class="form-control font-mono" value="researcher,coder,reviewer" />
+                </div>
+              </div>
+              <div>
+                <label class="input-label">Objective / Prompt</label>
+                <textarea id="swarm-prompt-input" class="form-control" rows="2" placeholder="Describe the engineering or research objective..."></textarea>
+              </div>
+              <div>
+                <label class="input-label">Parallel Subtasks (optional, one per line)</label>
+                <textarea id="swarm-subtasks-input" class="form-control font-mono" rows="2" placeholder="Optional shard tasks for Parallel / Map-Reduce..."></textarea>
+              </div>
+              <div class="workflows-actions-bar">
+                <label class="workflows-checkbox-label">
+                  <input type="checkbox" id="swarm-isolate-worktree" />
+                  <span>Isolate Git Worktree(s)</span>
+                </label>
+                <button class="btn btn-primary" id="btn-swarm-run" type="button">🚀 Run Swarm</button>
+              </div>
+            </div>
+            <pre id="swarm-output-panel" class="code-shell-pre workflows-output-box hidden"></pre>
+          </div>
+        </div>
+
+        <!-- Isolated Git Worktrees & Delegated Tasks -->
+        <div class="full-width-card" style="margin-top: 1.25rem;">
+          <div class="card-header">
+            <h3 class="card-title">🌿 Isolated Git Worktrees & Delegated Tasks</h3>
+            <span class="card-hint">Inspect diffs, merge verified branches back, or discard failed attempts</span>
+          </div>
+          <div id="worktrees-list-container" class="workflows-list-stack">
+            <div class="text-dim text-sm">No active isolated worktrees yet.</div>
+          </div>
+          <pre id="worktree-diff-panel" class="code-shell-pre workflows-output-box hidden"></pre>
         </div>
       </section>
 
@@ -1122,10 +1439,27 @@
     </div>
   </div>
 
+  <!-- GLOBAL CTRL+K COMMAND PALETTE -->
+  <div class="cmd-palette-overlay hidden" id="cmd-palette-overlay" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmd-palette-modal">
+      <div class="cmd-palette-search-row">
+        <span class="cmd-prompt-prefix">&gt;_</span>
+        <input type="text" id="cmd-palette-input" class="cmd-palette-input font-mono" placeholder="Type a tab name, tool (e.g. web_search), session, or action..." autocomplete="off" spellcheck="false">
+        <kbd class="kbd-shortcut">ESC</kbd>
+      </div>
+      <div class="cmd-palette-list" id="cmd-palette-list"></div>
+      <div class="cmd-palette-footer">
+        <span><kbd>↑↓</kbd> Navigate</span>
+        <span><kbd>Enter</kbd> Execute</span>
+        <span><kbd>Ctrl+K</kbd> Toggle Deck</span>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-stack"></div>
 
   <!-- Core Dashboard Application Script -->
-  <script src="/static/js/dashboard.js?v=2.2.0"></script>
+  <script src="/static/js/dashboard.js?v=3.1.0"></script>
 </body>
 </html>

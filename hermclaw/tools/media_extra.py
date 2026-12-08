@@ -18,6 +18,7 @@ from typing import Any, Optional
 import httpx
 import structlog
 
+from hermclaw.security.web_policy import WebSearchPolicy
 from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 
 logger = structlog.get_logger(__name__)
@@ -172,6 +173,9 @@ class ElevenLabsTTS(ToolABC):
 class ExaSearchTool(ToolABC):
     """Neural search using Exa API."""
 
+    def __init__(self, web_policy: Optional[WebSearchPolicy] = None) -> None:
+        self._web_policy = web_policy
+
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="exa_search",
@@ -191,29 +195,55 @@ class ExaSearchTool(ToolABC):
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
+        query = args["query"]
+        policy = self._web_policy
+        if policy is not None:
+            decision = policy.check_search(query)
+            if not decision.allowed:
+                return ToolResult(ok=False, output="", error=decision.reason, metadata={"mode": decision.mode, "blocked": True})
+
         api_key = os.environ.get("EXA_API_KEY")
         if not api_key:
             return ToolResult(ok=False, output="", error="EXA_API_KEY not set.")
 
         try:
+            payload: dict[str, Any] = {
+                "query": query,
+                "numResults": min(args.get("num_results", 5), 10),
+                "useAutoprompt": args.get("use_autoprompt", True),
+            }
+            if policy is not None:
+                include_domains = policy.include_domains_param()
+                if include_domains:
+                    payload["includeDomains"] = include_domains
+                if policy.blocked_domains:
+                    payload["excludeDomains"] = list(policy.blocked_domains)
+
             async with httpx.AsyncClient(timeout=20.0) as client:
                 resp = await client.post(
                     "https://api.exa.ai/search",
                     headers={"x-api-key": api_key, "Content-Type": "application/json"},
-                    json={
-                        "query": args["query"],
-                        "numResults": min(args.get("num_results", 5), 10),
-                        "useAutoprompt": args.get("use_autoprompt", True),
-                    },
+                    json=payload,
                 )
                 resp.raise_for_status()
                 data = resp.json()
 
+            raw_items = data.get("results", [])
+            if policy is not None:
+                raw_items, filtered_count = policy.filter_search_items(raw_items, url_key="url")
+            else:
+                filtered_count = 0
+
             results = []
-            for i, r in enumerate(data.get("results", []), 1):
+            for i, r in enumerate(raw_items, 1):
                 results.append(f"{i}. **{r.get('title', '')}**\n   URL: {r.get('url', '')}\n   {r.get('text', '')[:200]}")
 
-            return ToolResult(ok=True, output="\n\n".join(results) or "No results.")
+            empty_msg = (
+                f"No results matching websearch policy '{policy.mode}' ({filtered_count} filtered)."
+                if policy is not None and filtered_count
+                else "No results."
+            )
+            return ToolResult(ok=True, output="\n\n".join(results) or empty_msg)
         except Exception as exc:
             return ToolResult(ok=False, output="", error=f"Exa search error: {exc}")
 
@@ -225,6 +255,9 @@ class ExaSearchTool(ToolABC):
 
 class TavilySearchTool(ToolABC):
     """AI-powered search using Tavily API."""
+
+    def __init__(self, web_policy: Optional[WebSearchPolicy] = None) -> None:
+        self._web_policy = web_policy
 
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -244,30 +277,49 @@ class TavilySearchTool(ToolABC):
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
+        query = args["query"]
+        policy = self._web_policy
+        if policy is not None:
+            decision = policy.check_search(query)
+            if not decision.allowed:
+                return ToolResult(ok=False, output="", error=decision.reason, metadata={"mode": decision.mode, "blocked": True})
+
         api_key = os.environ.get("TAVILY_API_KEY")
         if not api_key:
             return ToolResult(ok=False, output="", error="TAVILY_API_KEY not set.")
 
         try:
+            payload: dict[str, Any] = {
+                "api_key": api_key,
+                "query": query,
+                "search_depth": args.get("search_depth", "basic"),
+            }
+            if policy is not None:
+                include_domains = policy.include_domains_param()
+                if include_domains:
+                    payload["include_domains"] = include_domains
+                if policy.blocked_domains:
+                    payload["exclude_domains"] = list(policy.blocked_domains)
+
             async with httpx.AsyncClient(timeout=20.0) as client:
                 resp = await client.post(
                     "https://api.tavily.com/search",
-                    json={
-                        "api_key": api_key,
-                        "query": args["query"],
-                        "search_depth": args.get("search_depth", "basic"),
-                    },
+                    json=payload,
                 )
                 resp.raise_for_status()
                 data = resp.json()
 
+            raw_items = data.get("results", [])
+            if policy is not None:
+                raw_items, _filtered = policy.filter_search_items(raw_items, url_key="url")
+
             answer = data.get("answer", "")
             results = []
-            for i, r in enumerate(data.get("results", [])[:5], 1):
+            for i, r in enumerate(raw_items[:5], 1):
                 results.append(f"{i}. **{r.get('title', '')}**\n   URL: {r.get('url', '')}\n   {r.get('content', '')[:200]}")
 
             output = ""
-            if answer:
+            if answer and (policy is None or policy.mode == "on" or results):
                 output = f"**Answer:** {answer}\n\n"
             output += "\n\n".join(results)
 

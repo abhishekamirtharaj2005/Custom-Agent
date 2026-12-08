@@ -17,6 +17,9 @@ from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 class GitTool(ToolABC):
     """Git operations for checkpoint management."""
 
+    def __init__(self, default_cwd: Optional[str] = None) -> None:
+        self._default_cwd = default_cwd
+
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="git",
@@ -49,7 +52,15 @@ class GitTool(ToolABC):
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         action = args.get("action", "")
-        cwd = args.get("path", ".")
+        raw_path = args.get("path")
+        if self._default_cwd:
+            if not raw_path or raw_path == ".":
+                cwd = self._default_cwd
+            else:
+                p = Path(raw_path)
+                cwd = str((Path(self._default_cwd) / p).resolve()) if not p.is_absolute() else raw_path
+        else:
+            cwd = raw_path or "."
 
         try:
             if action == "status":

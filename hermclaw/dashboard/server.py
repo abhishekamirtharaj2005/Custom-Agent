@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -62,6 +62,22 @@ class CreateSessionRequest(BaseModel):
 
 class ConfigSaveRequest(BaseModel):
     yaml_content: str
+
+
+class WebSearchSettingsSaveRequest(BaseModel):
+    mode: str
+    allowed_domains: list[str] | str | None = None
+    blocked_domains: list[str] | str | None = None
+    enforce_on_fetch: Optional[bool] = None
+
+
+class WebSearchTestRequest(BaseModel):
+    url: str
+    mode: Optional[str] = None
+    allowed_domains: list[str] | str | None = None
+    blocked_domains: list[str] | str | None = None
+    enforce_on_fetch: Optional[bool] = None
+    for_fetch: bool = False
 
 
 class AddConceptRequest(BaseModel):
@@ -119,6 +135,12 @@ class PetActionRequest(BaseModel):
     action: str  # feed, play, rest
 
 
+class SynthesizeSpeechRequest(BaseModel):
+    text: str
+    voice: str = "en-female"
+    rate: str = "+0%"
+
+
 class ToolExecuteRequest(BaseModel):
     tool_name: str
     arguments: dict[str, Any] = {}
@@ -164,6 +186,40 @@ def create_dashboard_app(
     async def get_system() -> dict[str, Any]:
         return svc.get_system_metrics()
 
+    @app.get("/api/telemetry")
+    async def get_telemetry(days: int = 30) -> dict[str, Any]:
+        return await svc.get_telemetry_summary(days=days)
+
+    @app.get("/api/routing")
+    async def get_routing_status() -> dict[str, Any]:
+        return svc.get_routing_status()
+
+    @app.post("/api/routing")
+    async def set_routing_mode(payload: dict[str, Any]) -> dict[str, Any]:
+        mode = str(payload.get("mode") or "").strip()
+        if not mode:
+            raise HTTPException(status_code=400, detail="Field 'mode' is required.")
+        try:
+            return svc.set_routing_mode(mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/routing/classify")
+    async def classify_prompt_api(payload: dict[str, Any]) -> dict[str, Any]:
+        import dataclasses
+        from hermclaw.brain.model_router import classify_prompt_complexity
+
+        prompt = str(payload.get("prompt") or "").strip()
+        if not prompt:
+            raise HTTPException(status_code=400, detail="Field 'prompt' is required.")
+        res = classify_prompt_complexity(
+            prompt,
+            tools_count=int(payload.get("tools_count") or 0),
+            context_tokens=int(payload.get("context_tokens") or 0),
+            message_count=int(payload.get("message_count") or 1),
+        )
+        return dataclasses.asdict(res)
+
     @app.get("/api/doctor")
     async def get_doctor() -> dict[str, Any]:
         return await svc.run_diagnostics()
@@ -198,6 +254,36 @@ def create_dashboard_app(
         if not ok:
             raise HTTPException(status_code=400, detail=msg)
         return {"success": True, "message": msg}
+
+    @app.get("/api/settings/websearch")
+    async def get_websearch_settings() -> dict[str, Any]:
+        return svc.get_websearch_settings()
+
+    @app.post("/api/settings/websearch")
+    async def save_websearch_settings(req: WebSearchSettingsSaveRequest) -> dict[str, Any]:
+        try:
+            return svc.save_websearch_settings(
+                mode=req.mode,
+                allowed_domains=req.allowed_domains,
+                blocked_domains=req.blocked_domains,
+                enforce_on_fetch=req.enforce_on_fetch,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/settings/websearch/test")
+    async def test_websearch_url(req: WebSearchTestRequest) -> dict[str, Any]:
+        try:
+            return svc.test_websearch_url(
+                req.url,
+                mode=req.mode,
+                allowed_domains=req.allowed_domains,
+                blocked_domains=req.blocked_domains,
+                enforce_on_fetch=req.enforce_on_fetch,
+                for_fetch=req.for_fetch,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/models")
     async def get_models() -> list[dict[str, Any]]:
@@ -532,6 +618,380 @@ def create_dashboard_app(
         limit = int(payload.get("limit") or 5)
         results = await svc.query_rag(query=query, sources=sources, limit=limit)
         return {"query": query, "results": results, "count": len(results)}
+
+    # ------------------------------------------------------------------
+    # Voice Pipeline (Status, STT, TTS, Streaming WebSocket)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/voice/status")
+    async def get_voice_status() -> dict[str, Any]:
+        from hermclaw.body.voice_pipeline import detect_voice_capabilities
+
+        return detect_voice_capabilities()
+
+    @app.post("/api/voice/transcribe")
+    async def post_voice_transcribe(
+        file: UploadFile = File(...),
+        language: str = Form(default=""),
+    ) -> dict[str, Any]:
+        from hermclaw.body.voice_pipeline import AudioTranscriber
+
+        audio_bytes = await file.read()
+        if not audio_bytes:
+            raise HTTPException(status_code=400, detail="Empty audio upload.")
+
+        transcriber = AudioTranscriber()
+        res = await transcriber.transcribe_bytes(
+            audio_bytes,
+            filename=file.filename or "audio.wav",
+            language=language.strip() or None,
+        )
+        if not res.ok:
+            raise HTTPException(status_code=422, detail=res.error or "Transcription failed.")
+        return {"ok": True, "text": res.text, "backend": res.backend}
+
+    @app.post("/api/voice/synthesize")
+    async def post_voice_synthesize(req: SynthesizeSpeechRequest) -> Response:
+        from hermclaw.body.voice_pipeline import synthesize_speech_bytes
+
+        if not req.text.strip():
+            raise HTTPException(status_code=400, detail="Field 'text' is required.")
+        try:
+            audio_bytes, media_type = await synthesize_speech_bytes(
+                req.text,
+                voice=req.voice,
+                rate=req.rate,
+            )
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return Response(content=audio_bytes, media_type=media_type)
+
+    @app.websocket("/ws/voice")
+    async def ws_voice(websocket: WebSocket) -> None:
+        import asyncio
+        import base64
+        from hermclaw.body.voice_pipeline import AudioTranscriber, synthesize_speech_bytes
+
+        await websocket.accept()
+        active_task: asyncio.Task[None] | None = None
+
+        async def _run_turn(msg: dict[str, Any]) -> None:
+            msg_type = str(msg.get("type") or "")
+            try:
+                if msg_type == "audio_b64":
+                    raw_b64 = str(msg.get("data") or "")
+                    try:
+                        audio_bytes = base64.b64decode(raw_b64)
+                    except Exception:
+                        await websocket.send_json({"type": "error", "error": "Invalid base64 audio payload."})
+                        return
+                    if not audio_bytes:
+                        await websocket.send_json({"type": "error", "error": "Empty audio payload."})
+                        return
+                    transcriber = AudioTranscriber()
+                    res = await transcriber.transcribe_bytes(
+                        audio_bytes,
+                        filename=str(msg.get("filename") or "audio.wav"),
+                        language=str(msg.get("language") or "").strip() or None,
+                    )
+                    if not res.ok:
+                        await websocket.send_json({"type": "error", "error": res.error or "Transcription failed."})
+                        return
+                    await websocket.send_json(
+                        {"type": "transcript", "text": res.text, "backend": res.backend}
+                    )
+                    user_text = res.text.strip()
+                else:
+                    user_text = str(msg.get("text") or "").strip()
+
+                if not user_text:
+                    await websocket.send_json({"type": "error", "error": "No speech or text detected."})
+                    return
+
+                session_id = str(msg.get("session_id") or "").strip()
+                if not session_id:
+                    session_id = await svc.create_session(title=user_text[:30] or "Voice Session")
+
+                result = await svc.send_message(
+                    session_id=session_id,
+                    message=user_text,
+                    model=msg.get("model"),
+                    provider=msg.get("provider"),
+                )
+                reply_text = str(result.get("text") or "")
+                out: dict[str, Any] = {
+                    "type": "response",
+                    "session_id": session_id,
+                    "text": reply_text,
+                    "elapsed_seconds": result.get("elapsed_seconds", 0),
+                    "output_tokens": result.get("output_tokens", 0),
+                }
+                if msg.get("speak") and reply_text.strip():
+                    try:
+                        tts_bytes, media_type = await synthesize_speech_bytes(
+                            reply_text,
+                            voice=str(msg.get("voice") or "en-female"),
+                            rate=str(msg.get("rate") or "+0%"),
+                        )
+                        out["audio_b64"] = base64.b64encode(tts_bytes).decode("ascii")
+                        out["media_type"] = media_type
+                    except (RuntimeError, ValueError, OSError) as exc:
+                        out["tts_error"] = str(exc)
+
+                await websocket.send_json(out)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                try:
+                    await websocket.send_json({"type": "error", "error": str(exc)})
+                except Exception:
+                    pass
+
+        try:
+            while True:
+                try:
+                    payload = await websocket.receive_json()
+                except WebSocketDisconnect:
+                    break
+                except Exception:
+                    await websocket.send_json({"type": "error", "error": "Invalid JSON frame."})
+                    continue
+
+                if not isinstance(payload, dict):
+                    await websocket.send_json({"type": "error", "error": "Expected JSON object frame."})
+                    continue
+
+                msg_type = str(payload.get("type") or "")
+                if msg_type == "ping":
+                    await websocket.send_json({"type": "pong"})
+                elif msg_type == "barge_in":
+                    if active_task is not None and not active_task.done():
+                        active_task.cancel()
+                    await websocket.send_json({"type": "barge_in_ack"})
+                elif msg_type in ("audio_b64", "text"):
+                    if active_task is not None and not active_task.done():
+                        active_task.cancel()
+                    active_task = asyncio.create_task(_run_turn(payload))
+                else:
+                    await websocket.send_json({"type": "error", "error": f"Unknown message type: {msg_type}"})
+        finally:
+            if active_task is not None and not active_task.done():
+                active_task.cancel()
+
+    # ------------------------------------------------------------------
+    # Persistent Workflow Playbooks API
+    # ------------------------------------------------------------------
+
+    def _playbook_store():
+        from hermclaw.brain.playbooks import PlaybookStore
+
+        paths = svc.pm.ensure_profile(svc.profile)
+        return PlaybookStore(paths.root / "playbooks")
+
+    @app.get("/api/playbooks")
+    async def list_playbooks_api() -> dict[str, Any]:
+        from hermclaw.brain.playbooks import BUILTIN_TEMPLATES
+
+        store = _playbook_store()
+        saved = [p.to_dict() for p in store.list_playbooks()]
+        runs = store.list_runs(limit=15)
+        return {
+            "playbooks": saved,
+            "templates": list(BUILTIN_TEMPLATES.values()),
+            "recent_runs": runs,
+        }
+
+    @app.post("/api/playbooks")
+    async def save_playbook_api(payload: dict[str, Any]) -> dict[str, Any]:
+        import copy
+        from hermclaw.brain.playbooks import BUILTIN_TEMPLATES, PlaybookDefinition, validate_playbook
+
+        store = _playbook_store()
+        template_name = str(payload.get("template") or "").strip()
+        if template_name:
+            if template_name not in BUILTIN_TEMPLATES:
+                raise HTTPException(status_code=404, detail=f"Unknown template: {template_name}")
+            raw_def = copy.deepcopy(BUILTIN_TEMPLATES[template_name])
+            if payload.get("name"):
+                raw_def["name"] = str(payload["name"])
+            if isinstance(payload.get("variables"), dict):
+                raw_def["variables"].update(payload["variables"])
+        else:
+            raw_def = dict(payload)
+
+        try:
+            pb = PlaybookDefinition.from_dict(raw_def)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        errs = validate_playbook(pb)
+        if errs:
+            raise HTTPException(status_code=422, detail="; ".join(errs))
+
+        store.save(pb)
+        return {"ok": True, "playbook": pb.to_dict()}
+
+    @app.get("/api/playbooks/{name}/history")
+    async def playbook_history_api(name: str, limit: int = 20) -> dict[str, Any]:
+        store = _playbook_store()
+        return {"playbook": name, "runs": store.list_runs(playbook_name=name, limit=limit)}
+
+    @app.post("/api/playbooks/{name}/run")
+    async def run_playbook_api(name: str, payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+        from hermclaw.brain.playbooks import PlaybookRunner
+
+        store = _playbook_store()
+        try:
+            pb = store.load(name)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        runtime = await svc.get_runtime()
+        pb_tool = runtime.tool_dispatcher._tools.get("playbook")
+        agent_exec = getattr(pb_tool, "_agent_executor", None) if pb_tool else None
+        runner = PlaybookRunner(runtime.tool_dispatcher, agent_executor=agent_exec, store=store)
+
+        variables = payload.get("variables") if isinstance(payload.get("variables"), dict) else {}
+        dry_run = bool(payload.get("dry_run", False))
+        resume_run_id = str(payload.get("resume_run_id") or "").strip() or None
+
+        try:
+            return await runner.run(pb, variables=variables, dry_run=dry_run, resume_run_id=resume_run_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/api/playbooks/{name}")
+    async def delete_playbook_api(name: str) -> dict[str, Any]:
+        store = _playbook_store()
+        try:
+            deleted = store.delete(name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Playbook {name!r} not found.")
+        return {"ok": True, "deleted": name}
+
+    # ------------------------------------------------------------------
+    # Multi-Agent Swarm & Isolated Worktrees API
+    # ------------------------------------------------------------------
+
+    @app.get("/api/swarm/roles")
+    async def get_swarm_roles() -> dict[str, Any]:
+        from hermclaw.brain.swarm import SwarmOrchestrator
+
+        return {"roles": SwarmOrchestrator().list_roles()}
+
+    @app.post("/api/swarm/run")
+    async def post_swarm_run(payload: dict[str, Any]) -> dict[str, Any]:
+        prompt = str(payload.get("prompt") or "").strip()
+        subtasks = payload.get("subtasks")
+        if not prompt and not subtasks:
+            raise HTTPException(status_code=400, detail="Field 'prompt' (or 'subtasks') is required.")
+
+        mode = str(payload.get("mode") or "pipeline").strip().lower()
+        roles = payload.get("roles")
+        if isinstance(roles, list):
+            roles_str = ",".join(str(r) for r in roles if r)
+        else:
+            roles_str = str(roles or "")
+
+        delegate_args: dict[str, Any] = {
+            "action": "map_reduce" if mode == "map_reduce" else "swarm",
+            "prompt": prompt,
+            "mode": mode if mode != "map_reduce" else "parallel",
+            "isolate_worktree": bool(payload.get("isolate_worktree", False)),
+            "auto_merge": bool(payload.get("auto_merge", False)),
+        }
+        if roles_str:
+            delegate_args["roles"] = roles_str
+        if subtasks:
+            delegate_args["subtasks"] = subtasks
+        if payload.get("rounds") is not None:
+            delegate_args["rounds"] = int(payload["rounds"])
+        if payload.get("repo_path"):
+            delegate_args["repo_path"] = str(payload["repo_path"])
+
+        runtime = await svc.get_runtime()
+        res = await runtime.tool_dispatcher.dispatch("delegate", delegate_args)
+        if not res.ok:
+            raise HTTPException(status_code=422, detail=res.error or res.output or "Swarm execution failed.")
+        return {
+            "ok": True,
+            "output": res.output,
+            "metadata": res.metadata or {},
+        }
+
+    def _get_delegate_tool_if_loaded():
+        rt = getattr(svc, "_runtime", None)
+        if rt is not None and getattr(rt, "tool_dispatcher", None) is not None:
+            return rt.tool_dispatcher._tools.get("delegate")
+        return None
+
+    @app.get("/api/worktrees")
+    async def list_worktrees_api() -> dict[str, Any]:
+        from hermclaw.tools.delegate_tool import _registry
+
+        sessions_out: list[dict[str, Any]] = []
+        dtool = _get_delegate_tool_if_loaded()
+        if dtool is not None and getattr(dtool, "_worktree_manager", None) is not None:
+            mgr = dtool._worktree_manager
+            for s in mgr.list_sessions():
+                try:
+                    changed, _ = mgr.status_and_diff(s)
+                except Exception:
+                    changed = []
+                sessions_out.append({
+                    "task_id": s.task_id,
+                    "branch_name": s.branch_name,
+                    "worktree_path": str(s.worktree_path),
+                    "repo_root": str(s.repo_root),
+                    "base_sha": s.base_sha,
+                    "changed_files": changed,
+                })
+
+        tasks_out = [
+            {
+                "id": t.id,
+                "prompt": t.prompt,
+                "status": t.status,
+                "worktree_path": t.worktree_path,
+                "branch_name": t.branch_name,
+                "result_preview": (t.result or t.error or "")[:200],
+            }
+            for t in _registry.all_tasks()
+        ]
+        return {"worktrees": sessions_out, "tasks": tasks_out}
+
+    @app.get("/api/worktrees/{task_id}/diff")
+    async def diff_worktree_api(task_id: str) -> dict[str, Any]:
+        runtime = await svc.get_runtime()
+        res = await runtime.tool_dispatcher.dispatch("delegate", {"action": "diff", "task_id": task_id})
+        if not res.ok:
+            raise HTTPException(status_code=404, detail=res.error or f"Worktree {task_id!r} not found.")
+        return {"task_id": task_id, "output": res.output, "changed_files": (res.metadata or {}).get("changed_files", [])}
+
+    @app.post("/api/worktrees/{task_id}/merge")
+    async def merge_worktree_api(task_id: str, payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+        runtime = await svc.get_runtime()
+        args: dict[str, Any] = {"action": "merge", "task_id": task_id}
+        if payload.get("commit_message"):
+            args["commit_message"] = str(payload["commit_message"])
+        res = await runtime.tool_dispatcher.dispatch("delegate", args)
+        if not res.ok:
+            raise HTTPException(status_code=409, detail=res.error or res.output or "Merge failed.")
+        return {"ok": True, "output": res.output, "metadata": res.metadata or {}}
+
+    @app.delete("/api/worktrees/{task_id}")
+    async def discard_worktree_api(task_id: str) -> dict[str, Any]:
+        runtime = await svc.get_runtime()
+        res = await runtime.tool_dispatcher.dispatch("delegate", {"action": "discard", "task_id": task_id})
+        if not res.ok:
+            raise HTTPException(status_code=404, detail=res.error or f"Worktree {task_id!r} not found.")
+        return {"ok": True, "output": res.output}
 
     # ------------------------------------------------------------------
     # Frontend SPA Serving

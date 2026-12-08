@@ -101,6 +101,11 @@ tools:
   ssh_identity_file: null
   network_enabled: true
   filesystem_scope: "~"              # full access to home directory and below
+  websearch:
+    mode: "on"                       # off | on | safe | selected
+    allowed_domains: []              # websites allowed when mode is "selected"
+    blocked_domains: []              # websites always blocked across modes
+    enforce_on_fetch: true           # also apply websearch mode to url_read/browser/scrape
 
 profiles: {}                         # per-profile config overrides, keyed by profile name
 """

@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import time
 from typing import Any, Optional
 
 import structlog
@@ -252,6 +253,9 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "find element": ["screen_vision", "computer"],
     "click element": ["screen_vision", "computer"],
     "watch screen": ["screen_vision", "computer"],
+    "ocr": ["screen_vision"],
+    "verify screen": ["screen_vision"],
+    "type into": ["screen_vision", "computer"],
     "macro": ["screen_vision", "computer"],
     "briefing": ["briefing", "system_info", "todo", "goals"],
     "morning": ["briefing", "scheduler"],
@@ -266,6 +270,10 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "notes": ["knowledge_vault"],
     "swarm": ["delegate"],
     "specialist": ["delegate"],
+    "debate": ["delegate"],
+    "map reduce": ["delegate"],
+    "consensus": ["delegate"],
+    "subagent": ["delegate"],
     "jarvis": ["tts", "transcribe"],
     "video": ["video_generate"],
     "animate": ["video_generate"],
@@ -313,6 +321,19 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "crystallize": ["skill_crystallize"],
     "save skill": ["skill_crystallize"],
     "create skill": ["skill_crystallize"],
+    "worktree": ["delegate", "plan_verify", "git"],
+    "isolate": ["delegate", "plan_verify"],
+    "plan": ["plan_verify", "goals"],
+    "verify": ["plan_verify", "lsp"],
+    "refactor": ["plan_verify", "lsp", "patch"],
+    "playbook": ["playbook"],
+    "workflow": ["playbook"],
+    "pipeline": ["playbook"],
+    "implement": ["plan_verify", "code_exec"],
+    "fix bug": ["plan_verify", "lsp", "git"],
+    "rollback": ["plan_verify", "git"],
+    "pytest": ["plan_verify", "shell"],
+    "tests": ["plan_verify", "shell"],
     "model": ["model_catalog"],
     "models": ["model_catalog"],
     "switch model": ["model_catalog"],
@@ -402,12 +423,124 @@ class AgentTurnResult:
     stop_reason: str
     usage: Usage
     compressed: bool = False
+    cost_usd: float = 0.0
+    latency_ms: float = 0.0
+    routed_tier: Optional[str] = None
 
 
 @dataclasses.dataclass
 class FallbackEntry:
     transport: ProviderTransport
     model_config: ModelConfig
+
+
+def _extract_raw_diagnostics(raw: Any) -> dict[str, str]:
+    """Extract normalized provider error, reasoning, and finish diagnostics from raw responses."""
+    if not isinstance(raw, dict):
+        return {}
+    err_val = raw.get("error")
+    if isinstance(err_val, dict):
+        err_msg = str(err_val.get("message") or err_val.get("type") or err_val)
+    elif err_val:
+        err_msg = str(err_val)
+    else:
+        err_msg = ""
+
+    reasoning = str(raw.get("reasoning") or raw.get("reasoning_content") or raw.get("thinking") or "").strip()
+    if not reasoning:
+        choices = raw.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            msg = choices[0].get("message") or {}
+            if isinstance(msg, dict):
+                reasoning = str(msg.get("reasoning") or msg.get("reasoning_content") or msg.get("thinking") or "").strip()
+
+    block_reason = str(raw.get("block_reason") or (raw.get("promptFeedback") or {}).get("blockReason") or "").strip()
+    finish_reason = str(raw.get("finish_reason") or "").strip()
+    return {
+        "error": err_msg[:400],
+        "reasoning": reasoning,
+        "block_reason": block_reason,
+        "finish_reason": finish_reason,
+    }
+
+
+def _format_empty_response_diagnostic(
+    *,
+    last_resp: Optional[Any],
+    model_name: str,
+    provider: str,
+    attempts: int,
+    history_len: int,
+) -> str:
+    """Build an explicit, user-facing explanation of why the model failed to reply."""
+    if last_resp is None:
+        return (
+            f"⚠️ **No Response from Model (`{model_name}` / `{provider}`):** "
+            f"All {attempts} request attempt(s) returned without output."
+        )
+
+    diag = _extract_raw_diagnostics(getattr(last_resp, "raw", None))
+    stop_reason = getattr(last_resp, "stop_reason", "unknown") or "unknown"
+    usage = getattr(last_resp, "usage", None)
+    in_tok = int(getattr(usage, "input_tokens", 0) or 0)
+    out_tok = int(getattr(usage, "output_tokens", 0) or 0)
+    err_msg = diag.get("error", "")
+    reasoning = diag.get("reasoning", "")
+    block_reason = diag.get("block_reason", "")
+    finish_reason = diag.get("finish_reason", "")
+
+    if err_msg:
+        return f"⚠️ **Model Error (`{model_name}` / `{provider}`):** {err_msg}"
+
+    if stop_reason in ("safety", "recitation", "content_filter") or finish_reason == "content_filter" or block_reason:
+        reason_tag = block_reason or finish_reason or stop_reason
+        return (
+            f"⚠️ **Response Blocked by Safety Filter (`{model_name}` / `{provider}`):** "
+            f"Generation halted (`{reason_tag}`)."
+        )
+
+    if stop_reason == "malformed_function_call":
+        return (
+            f"⚠️ **Invalid Tool Call (`{model_name}` / `{provider}`):** "
+            "Model produced a malformed function call (`malformed_function_call`). Retry or switch models."
+        )
+
+    if stop_reason == "max_tokens":
+        if reasoning:
+            cause = (
+                f"⚠️ **Context / Token Limit Reached (`{model_name}` / `{provider}`):** "
+                f"The model used all remaining context/output budget ({in_tok:,} input + {out_tok:,} output tokens) "
+                "inside internal `reasoning` before producing a final reply or tool call."
+            )
+        elif history_len > 2:
+            cause = (
+                f"⚠️ **Context Window Exhausted (`{model_name}` / `{provider}`):** "
+                f"Conversation history ({in_tok:,} input tokens, {out_tok:,} output tokens) filled the active context limit (`stop_reason=max_tokens`)."
+            )
+        else:
+            cause = (
+                f"⚠️ **Token Limit Reached (`{model_name}` / `{provider}`):** "
+                f"Generation stopped at `max_tokens` ({in_tok:,} input, {out_tok:,} output tokens) with no visible content."
+            )
+        return (
+            f"{cause}\n\n"
+            "💡 **Fix:** Start a **New Session** (`+`), shorten the request, or switch to a larger-context model."
+        )
+
+    if reasoning:
+        preview = " ".join(reasoning.split())[:220]
+        return (
+            f"⚠️ **Model Stopped After Internal Reasoning (`{model_name}` / `{provider}`):** "
+            f"Returned `reasoning` tokens ({out_tok:,} out, `stop_reason={stop_reason}`) with empty content and no tool calls.\n\n"
+            f"**Reasoning preview:** {preview}{'...' if len(reasoning) > 220 else ''}"
+        )
+
+    return (
+        f"⚠️ **Empty Model Response (`{model_name}` / `{provider}`):** "
+        f"Model returned no text and no tool calls after {attempts} attempt(s) "
+        f"(`stop_reason={stop_reason}`, tokens: in={in_tok:,}, out={out_tok:,}).\n\n"
+        "💡 Verify the model is loaded and supports tool calling, or switch models in **Doctor & Settings**."
+    )
 
 
 class HermclawAgent:
@@ -444,19 +577,103 @@ class HermclawAgent:
         self.crystallizer = crystallizer
         self.skill_growth_engine: Optional[SkillGrowthEngine] = None
         self.reflection_config: Optional[ReflectionConfig] = None
+        self.on_tool_event: Optional[Any] = None
+        self._tool_caches: dict[str, Any] = {}
+        self.tool_cache_enabled: bool = True
+        self._model_catalog: Optional[Any] = None
+        from hermclaw.brain.model_router import SmartModelRouter
+        self.model_router = SmartModelRouter(catalog=self._model_catalog)
         self._turn_count = 0
         self._turns_since_reflection = 0
 
+    def _estimate_turn_cost(self, model_name: str, usage: Usage) -> float:
+        try:
+            if self._model_catalog is None:
+                from hermclaw.brain.model_catalog import ModelCatalog
+                self._model_catalog = ModelCatalog()
+            return self._model_catalog.estimate_cost_usd(
+                model_name, usage.input_tokens, usage.output_tokens
+            )
+        except Exception:
+            return 0.0
+
+    async def _finalize_turn_telemetry(
+        self,
+        *,
+        session_id: str,
+        model_cfg: ModelConfig,
+        usage: Usage,
+        latency_ms: float,
+        tool_calls_count: int,
+        tool_cache_hits: int,
+        stop_reason: str,
+    ) -> float:
+        cost_usd = self._estimate_turn_cost(model_cfg.model_name, usage)
+        await self.memory_store.a_update_session_usage(
+            session_id,
+            token_delta=usage.total_tokens,
+            cost_usd_delta=cost_usd,
+        )
+        rec_fn = getattr(self.memory_store, "a_record_turn_telemetry", None)
+        if callable(rec_fn):
+            try:
+                await rec_fn(
+                    session_id=session_id,
+                    model=model_cfg.model_name,
+                    provider=model_cfg.provider,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    cache_read_tokens=usage.cache_read_input_tokens,
+                    cost_usd=cost_usd,
+                    latency_ms=latency_ms,
+                    tool_calls_count=tool_calls_count,
+                    tool_cache_hits=tool_cache_hits,
+                    stop_reason=stop_reason,
+                )
+            except Exception as exc:
+                logger.debug("agent.telemetry_record_failed", error=str(exc))
+        return cost_usd
+
+    def get_tool_cache(self, session_id: str) -> Any:
+        """Return (or initialize) the per-session read-only ToolResultCache."""
+        from hermclaw.brain.parallel_exec import ToolResultCache
+
+        cache = self._tool_caches.get(session_id)
+        if cache is None:
+            if len(self._tool_caches) >= 32:
+                oldest_key = next(iter(self._tool_caches))
+                self._tool_caches.pop(oldest_key, None)
+            cache = ToolResultCache()
+            self._tool_caches[session_id] = cache
+        return cache
+
     async def _send_with_fallback(
-        self, messages: list[dict[str, Any]], tools: list[Any], system: str, stream: bool = False,
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[Any],
+        system: str,
+        stream: bool = False,
+        ordered_candidates: Optional[list[tuple[ProviderTransport, ModelConfig]]] = None,
     ) -> tuple[AgentResponse, ModelConfig]:
-        candidates: list[tuple[ProviderTransport, ModelConfig]] = [(self.transport, self.model_config)]
-        candidates.extend((f.transport, f.model_config) for f in self.fallbacks)
+        candidates: list[tuple[ProviderTransport, ModelConfig]] = (
+            list(ordered_candidates)
+            if ordered_candidates
+            else [(self.transport, self.model_config), *((f.transport, f.model_config) for f in self.fallbacks)]
+        )
 
         last_exc: Optional[Exception] = None
+        accumulated_usage = Usage()
         for i, (transport, model_cfg) in enumerate(candidates):
             try:
                 response = await transport.send(messages, tools, system, stream=stream)
+                accumulated_usage = add_usage(accumulated_usage, response.usage)
+                if self.model_router.should_escalate(response.text, response.tool_calls, i, len(candidates)):
+                    next_model = candidates[i + 1][1].model_name
+                    self.model_router.note_escalation(model_cfg.model_name, next_model, "weak_or_empty_response")
+                    logger.info("agent.router_escalated", from_model=model_cfg.model_name, to_model=next_model)
+                    continue
+                if accumulated_usage.total_tokens > response.usage.total_tokens:
+                    response = dataclasses.replace(response, usage=accumulated_usage)
                 if i > 0:
                     logger.warning(
                         "agent.failed_over", from_provider=candidates[0][0].name,
@@ -749,6 +966,16 @@ class HermclawAgent:
                 logger.info("agent.memory_recalled", facts_count=len(recalled_facts))
 
         all_tools = self.tool_dispatcher.specs()
+        web_policy = getattr(self.tool_dispatcher, "web_policy", None)
+        if web_policy is not None:
+            policy_note = web_policy.system_prompt_note()
+            if policy_note:
+                system_prompt = f"{system_prompt}\n\n{policy_note}"
+            if web_policy.is_search_disabled:
+                disabled_names = {"web_search", "exa_search", "tavily_search"}
+                if web_policy.enforce_on_fetch:
+                    disabled_names.update({"url_read", "web_readability", "firecrawl_scrape"})
+                all_tools = [s for s in all_tools if s.name not in disabled_names]
         tools = select_tools_for_query(all_tools, user_message)
 
         compressed = False
@@ -780,6 +1007,22 @@ class HermclawAgent:
         final_stop = "end_turn"
         total_usage = Usage()
         tool_records: list[ToolCallRecord] = []
+        turn_t0 = time.monotonic()
+        turn_tool_cache_hits = 0
+        used_model_cfg = self.model_config
+
+        base_candidates: list[tuple[ProviderTransport, ModelConfig]] = [
+            (self.transport, self.model_config),
+            *((f.transport, f.model_config) for f in self.fallbacks),
+        ]
+        ordered_candidates, route_assessment = self.model_router.select_candidates(
+            base_candidates,
+            user_message=user_message,
+            tools_count=len(tools),
+            context_tokens=approx_token_count(messages, system_prompt),
+            message_count=len(messages),
+        )
+        routed_tier: Optional[str] = route_assessment.tier if self.model_router.mode != "off" else None
 
         iteration = 0
         consecutive_identical_calls = 0
@@ -807,11 +1050,20 @@ class HermclawAgent:
 
             # Retry up to 2 times if model returns completely empty
             response = None
+            last_empty_resp = None
+            empty_attempts = 0
+            compressed_on_retry = False
             for retry in range(3):
+                empty_attempts = retry + 1
                 try:
                     resp_candidate, _used_model_cfg = await self._send_with_fallback(
-                        messages, tools, system_prompt, stream=(use_stream and retry == 0),
+                        messages,
+                        tools,
+                        system_prompt,
+                        stream=(use_stream and retry == 0),
+                        ordered_candidates=ordered_candidates,
                     )
+                    used_model_cfg = _used_model_cfg
                 except TransportError as exc:
                     if tool_records and iteration > 0:
                         logger.warning("agent.transport_error_after_tools", iteration=iteration, error=str(exc))
@@ -821,11 +1073,21 @@ class HermclawAgent:
                             output = rec.result.output[:300] if rec.result.output else (rec.result.error or "")[:300]
                             summary_parts.append(f"{status} **{rec.name}**: {output}")
                         final_text = (
-                            "I executed the requested action(s), but the model timed out while generating the final message:\n\n"
+                            f"⚠️ **Model request failed after tool execution ({exc}):**\n\n"
                             + "\n\n".join(summary_parts)
                         )
                         final_stop = "timeout_after_tools"
                         await self.memory_store.a_add_message(session_id, "assistant", final_text)
+                        latency_ms = round((time.monotonic() - turn_t0) * 1000, 1)
+                        cost_usd = await self._finalize_turn_telemetry(
+                            session_id=session_id,
+                            model_cfg=used_model_cfg,
+                            usage=total_usage,
+                            latency_ms=latency_ms,
+                            tool_calls_count=len(tool_records),
+                            tool_cache_hits=turn_tool_cache_hits,
+                            stop_reason=final_stop,
+                        )
                         return AgentTurnResult(
                             session_id=session_id,
                             text=final_text,
@@ -833,6 +1095,9 @@ class HermclawAgent:
                             stop_reason=final_stop,
                             usage=total_usage,
                             compressed=compressed,
+                            cost_usd=cost_usd,
+                            latency_ms=latency_ms,
+                            routed_tier=routed_tier,
                         )
                     raise
                 total_usage = add_usage(total_usage, resp_candidate.usage)
@@ -841,52 +1106,57 @@ class HermclawAgent:
                     response = resp_candidate
                     break
 
-                # Don't retry on max_tokens — the context is too full, retrying won't help
+                last_empty_resp = resp_candidate
+
+                # Don't loop endlessly on max_tokens; allow at most one compression pass if retries remain
                 if resp_candidate.stop_reason == "max_tokens":
-                    logger.warning("agent.max_tokens_hit", iteration=iteration)
-                    if self.context_manager is not None:
+                    logger.warning("agent.max_tokens_hit", iteration=iteration, retry=retry)
+                    if self.context_manager is not None and not compressed_on_retry and retry < 2:
                         _summary, continuation_msgs = await self.context_manager.compress_and_create_continuation(
                             session_id=session_id,
                             working_messages=messages,
                         )
                         messages = continuation_msgs
                         compressed = True
+                        compressed_on_retry = True
                         logger.info("agent.auto_compressed_on_max_tokens", session_id=session_id)
                         continue
-                    # If we have tool results from previous iterations, summarize them
                     if tool_records:
                         summary_parts = []
                         for rec in tool_records:
                             status = "✓" if rec.result.ok else "✗"
                             output = rec.result.output[:200] if rec.result.output else (rec.result.error or "")[:200]
                             summary_parts.append(f"{status} {rec.name}: {output}")
-                        response = resp_candidate
-                        response = dataclasses.replace(response,
-                            text="Here are the results from the tools I used:\n\n" + "\n".join(summary_parts),
-                            stop_reason="end_turn")
-                    else:
-                        if len(messages) > 2:
-                            response = dataclasses.replace(resp_candidate,
-                                text="The conversation history in this session has filled the local model's context window. Please start a **New Session** (using the **+** button in the top left sidebar) to run this task with a clean, full context window.",
-                                stop_reason="end_turn")
-                        else:
-                            response = dataclasses.replace(resp_candidate,
-                                text="I ran into a context length limit. Could you try a shorter request, or switch to a cloud model with a larger context window?",
-                                stop_reason="end_turn")
+                        response = dataclasses.replace(
+                            resp_candidate,
+                            text="Here are the results from the tools I used (hit token limit while summarizing):\n\n" + "\n".join(summary_parts),
+                            stop_reason="max_tokens",
+                        )
+                    break
+
+                # Don't retry explicit provider errors or safety blocks 3 times
+                if resp_candidate.stop_reason in ("error", "safety", "recitation", "content_filter"):
                     break
 
                 logger.warning("agent.empty_response_retry", retry=retry + 1,
                                iteration=iteration, stop_reason=resp_candidate.stop_reason)
 
             if response is None:
-                # All retries returned empty. If this is the first iteration
-                # (no tools used yet), try to produce a helpful fallback.
-                logger.warning("agent.all_retries_empty", iteration=iteration)
-                final_text = (
-                    "I'm having trouble processing that request right now. "
-                    "Could you try rephrasing it or breaking it into simpler steps?"
+                diag_stop = getattr(last_empty_resp, "stop_reason", None) or "empty_response"
+                logger.warning(
+                    "agent.all_retries_empty",
+                    iteration=iteration,
+                    stop_reason=diag_stop,
+                    attempts=empty_attempts,
                 )
-                final_stop = "empty_response"
+                final_text = _format_empty_response_diagnostic(
+                    last_resp=last_empty_resp,
+                    model_name=used_model_cfg.model_name,
+                    provider=used_model_cfg.provider,
+                    attempts=empty_attempts,
+                    history_len=len(messages),
+                )
+                final_stop = diag_stop
                 await self.memory_store.a_add_message(session_id, "assistant", final_text)
                 break
 
@@ -926,42 +1196,38 @@ class HermclawAgent:
 
                 result_blocks = []
 
-                # Parallel execution when multiple tool calls arrive
-                if len(response.tool_calls) > 1:
-                    try:
-                        from hermclaw.brain.parallel_exec import execute_parallel
-                        par_result = await execute_parallel(
-                            self.tool_dispatcher,
-                            [{"name": tc.name, "arguments": tc.arguments, "id": tc.id} for tc in response.tool_calls],
-                            max_concurrent=5,
-                        )
-                        for tc, pr in zip(response.tool_calls, par_result.results):
-                            result = pr["result"]
-                            tool_records.append(ToolCallRecord(name=tc.name, arguments=tc.arguments, result=result))
-                            result_blocks.append(tool_result_block(tc.id, result, extra_note=loop_steering_note))
-                            self._audit_tool_call(session_id, tc.name, result)
-                            if self.context_manager:
-                                await self._record_tool_event(session_id, tc, result)
-                        if par_result.speedup > 1.2:
-                            logger.info("agent.parallel_speedup", speedup=par_result.speedup,
-                                        parallel_s=par_result.total_time_s, sequential_s=par_result.sequential_time_s)
-                    except ImportError:
-                        # Fallback to sequential
-                        for tc in response.tool_calls:
-                            result = await self.tool_dispatcher.dispatch(tc.name, tc.arguments)
-                            tool_records.append(ToolCallRecord(name=tc.name, arguments=tc.arguments, result=result))
-                            result_blocks.append(tool_result_block(tc.id, result, extra_note=loop_steering_note))
-                            self._audit_tool_call(session_id, tc.name, result)
-                            if self.context_manager:
-                                await self._record_tool_event(session_id, tc, result)
-                else:
-                    for tc in response.tool_calls:
-                        result = await self.tool_dispatcher.dispatch(tc.name, tc.arguments)
-                        tool_records.append(ToolCallRecord(name=tc.name, arguments=tc.arguments, result=result))
-                        result_blocks.append(tool_result_block(tc.id, result, extra_note=loop_steering_note))
-                        self._audit_tool_call(session_id, tc.name, result)
-                        if self.context_manager:
-                            await self._record_tool_event(session_id, tc, result)
+                # Safe Read-Parallel / Write-Serial wave execution with per-session read caching
+                from hermclaw.brain.parallel_exec import execute_tool_batch
+
+                session_cache = self.get_tool_cache(session_id) if self.tool_cache_enabled else None
+                batch_calls = [
+                    {"name": tc.name, "arguments": tc.arguments, "id": tc.id}
+                    for tc in response.tool_calls
+                ]
+                par_result = await execute_tool_batch(
+                    self.tool_dispatcher,
+                    batch_calls,
+                    cache=session_cache,
+                    max_concurrent=5,
+                    on_event=self.on_tool_event,
+                )
+                turn_tool_cache_hits += par_result.cache_hits
+                for tc, pr in zip(response.tool_calls, par_result.results):
+                    result = pr["result"]
+                    tool_records.append(ToolCallRecord(name=tc.name, arguments=tc.arguments, result=result))
+                    result_blocks.append(tool_result_block(tc.id, result, extra_note=loop_steering_note))
+                    self._audit_tool_call(session_id, tc.name, result)
+                    if self.context_manager:
+                        await self._record_tool_event(session_id, tc, result)
+                if par_result.speedup > 1.2 or par_result.cache_hits > 0:
+                    logger.info(
+                        "agent.batch_executed",
+                        waves=par_result.waves,
+                        write_barriers=par_result.write_barriers,
+                        cache_hits=par_result.cache_hits,
+                        speedup=par_result.speedup,
+                        total_s=par_result.total_time_s,
+                    )
 
                 messages.append({"role": "user", "content": result_blocks})
                 await self.memory_store.a_add_message(session_id, "tool", json.dumps(result_blocks))
@@ -985,13 +1251,23 @@ class HermclawAgent:
                 if parts:
                     final_text = "Here's what I found:\n\n" + "\n\n".join(parts)
                 else:
-                    final_text = "I ran the tools but they didn't produce output. Could you try rephrasing?"
+                    tools_desc = ", ".join(f"{tr.name} ({'ok' if tr.result.ok else 'failed'})" for tr in tool_records)
+                    final_text = f"⚠️ **Model returned an empty final message** after executing tools ({tools_desc}; `stop_reason={final_stop}`)."
                 logger.info("agent.synthesized_response", reason="empty_model_text", tools_used=[tr.name for tr in tool_records])
 
             await self.memory_store.a_add_message(session_id, "assistant", final_text)
             break
 
-        await self.memory_store.a_update_session_usage(session_id, token_delta=total_usage.total_tokens)
+        latency_ms = round((time.monotonic() - turn_t0) * 1000, 1)
+        turn_cost_usd = await self._finalize_turn_telemetry(
+            session_id=session_id,
+            model_cfg=used_model_cfg,
+            usage=total_usage,
+            latency_ms=latency_ms,
+            tool_calls_count=len(tool_records),
+            tool_cache_hits=turn_tool_cache_hits,
+            stop_reason=final_stop,
+        )
 
         # Auto-save: persist important facts from this turn to long-term memory
         await self._auto_save(session_id, user_message, final_text)
@@ -1025,4 +1301,6 @@ class HermclawAgent:
         return AgentTurnResult(
             session_id=session_id, text=final_text, tool_calls_made=tool_records,
             stop_reason=final_stop, usage=total_usage, compressed=compressed,
+            cost_usd=turn_cost_usd, latency_ms=latency_ms,
+            routed_tier=routed_tier,
         )

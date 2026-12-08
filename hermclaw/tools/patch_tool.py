@@ -19,11 +19,16 @@ from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 logger = structlog.get_logger(__name__)
 
 
-def _resolve_safe(path_str: str, scope: Optional[str] = None) -> Path:
-    p = Path(os.path.expanduser(path_str)).resolve()
+def _resolve_safe(path_str: str, scope: Optional[str] = None, working_dir: Optional[str] = None) -> Path:
+    expanded = os.path.expanduser(path_str)
+    candidate = Path(expanded)
+    if working_dir and not candidate.is_absolute():
+        p = (Path(os.path.expanduser(working_dir)) / candidate).resolve()
+    else:
+        p = candidate.resolve()
     if scope:
         scope_p = Path(os.path.expanduser(scope)).resolve()
-        if not str(p).startswith(str(scope_p)):
+        if not p.is_relative_to(scope_p):
             raise PermissionError(f"Path {p} is outside allowed scope {scope_p}")
     return p
 
@@ -109,8 +114,9 @@ def apply_unified_diff(original: str, patch_text: str) -> str:
 class PatchTool(ToolABC):
     """Apply a unified diff patch to a file."""
 
-    def __init__(self, filesystem_scope: Optional[str] = None) -> None:
+    def __init__(self, filesystem_scope: Optional[str] = None, working_dir: Optional[str] = None) -> None:
         self._scope = filesystem_scope
+        self._working_dir = working_dir
 
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -139,7 +145,7 @@ class PatchTool(ToolABC):
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         try:
-            p = _resolve_safe(args["path"], self._scope)
+            p = _resolve_safe(args["path"], self._scope, self._working_dir)
             if not p.exists():
                 return ToolResult(ok=False, output="", error=f"File not found: {p}")
 

@@ -215,4 +215,88 @@ async def test_identical_tool_loop_interception_and_halt(wired_profile) -> None:
     assert any("[CRITICAL LOOP DETECTED - Attempt 2]" in str(block.get("content", "")) for tm in tool_msgs for block in tm["content"])
 
 
+async def test_empty_responses_surface_specific_root_causes(wired_profile) -> None:
+    from hermclaw.brain.transports.base import AgentResponse, Usage
+    from hermclaw.brain.transports.openai_compat import ChatCompletionsTransport
+
+    # 1. Reasoning-only truncation at max_tokens explains the exact token/reasoning problem
+    parsed_trunc = ChatCompletionsTransport._parse_response({
+        "choices": [{
+            "message": {"role": "assistant", "content": "", "reasoning": "Analyzing user prompt step by step..."},
+            "finish_reason": "length",
+        }],
+        "usage": {"prompt_tokens": 7872, "completion_tokens": 320},
+    })
+    transport = FakeTransport(responses=[parsed_trunc])
+    agent = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=wired_profile["tool_dispatcher"],
+        transport=transport,
+        model_config=ModelConfig(provider="openai_compat", model_name="gemma4:12b"),
+    )
+    sid = wired_profile["memory_store"].create_session(channel="cli", model="gemma4:12b")
+    res = await agent.run_turn(sid, "hello")
+    assert "rephrasing it" not in res.text
+    assert "gemma4:12b" in res.text
+    assert "7,872" in res.text
+    assert "320" in res.text
+    assert "reasoning" in res.text.lower()
+    assert res.stop_reason == "max_tokens"
+
+    # 2. HTTP-200 error payload surfaces provider error verbatim
+    parsed_err = ChatCompletionsTransport._parse_response({"error": "model 'gemma4:12b' not found"})
+    t_err = FakeTransport(responses=[parsed_err])
+    agent_err = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=wired_profile["tool_dispatcher"],
+        transport=t_err,
+        model_config=ModelConfig(provider="openai_compat", model_name="gemma4:12b"),
+    )
+    res_err = await agent_err.run_turn(sid, "hi")
+    assert "model 'gemma4:12b' not found" in res_err.text
+    assert res_err.stop_reason == "error"
+
+    # 3. Safety block and completely blank responses report specific stop_reason/counts
+    t_safety = FakeTransport(responses=[
+        AgentResponse(text="", tool_calls=[], stop_reason="safety", usage=Usage(input_tokens=50), raw={"block_reason": "SAFETY"})
+    ])
+    agent_safety = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=wired_profile["tool_dispatcher"],
+        transport=t_safety,
+        model_config=ModelConfig(provider="gemini", model_name="gemini-2.0-flash"),
+    )
+    res_safety = await agent_safety.run_turn(sid, "test")
+    assert "Safety Filter" in res_safety.text
+    assert "SAFETY" in res_safety.text
+
+    t_blank = FakeTransport(responses=[
+        AgentResponse(text="", tool_calls=[], stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=0)),
+        AgentResponse(text="", tool_calls=[], stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=0)),
+        AgentResponse(text="", tool_calls=[], stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=0)),
+    ])
+    agent_blank = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=wired_profile["tool_dispatcher"],
+        transport=t_blank,
+        model_config=ModelConfig(provider="openai_compat", model_name="test-blank"),
+    )
+    res_blank = await agent_blank.run_turn(sid, "test")
+    assert "Empty Model Response" in res_blank.text
+    assert "3 attempt(s)" in res_blank.text
+    assert "stop_reason=end_turn" in res_blank.text
+
+
 

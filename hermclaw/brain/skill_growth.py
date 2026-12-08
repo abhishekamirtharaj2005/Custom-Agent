@@ -122,25 +122,27 @@ class SkillGrowthEngine:
             n += 1
         name = candidate
 
+        from hermclaw.skills.frontmatter import render_skill_frontmatter, slugify_skill_name
+
+        name = slugify_skill_name(name)
         description = _sanitize_for_frontmatter(f"{description_raw}. Use when this same procedure comes up again.")
-        if len(description) > 1024:
-            description = description[:1021] + "..."
 
         steps_md = "\n".join(f"{i + 1}. {_sanitize_for_frontmatter(str(s))}" for i, s in enumerate(steps)) or "(no steps captured)"
 
         skill_dir = skills_dir / name
         skill_dir.mkdir(parents=True, exist_ok=True)
-        source_description_safe = _sanitize_for_frontmatter(description_raw).replace('"', "'")
+        frontmatter = render_skill_frontmatter(
+            name=name,
+            description=description,
+            metadata={
+                "auto_generated": True,
+                "source": "reflection",
+                "occurrences_observed": occurrences,
+                "source_description": _sanitize_for_frontmatter(description_raw),
+            },
+        )
         body = (
-            f"---\n"
-            f"name: {name}\n"
-            f"description: {description}\n"
-            f"metadata:\n"
-            f"  auto_generated: true\n"
-            f"  source: reflection\n"
-            f"  occurrences_observed: {occurrences}\n"
-            f'  source_description: "{source_description_safe}"\n'
-            f"---\n\n"
+            f"{frontmatter}\n"
             f"# {_sanitize_for_frontmatter(description_raw)}\n\n"
             f"Auto-generated from {occurrences} observed repetitions during reflection. "
             f"Review and edit freely -- this is a draft, not a finished skill.\n\n"

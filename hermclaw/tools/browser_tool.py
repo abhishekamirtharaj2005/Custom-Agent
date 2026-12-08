@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 import structlog
 
+from hermclaw.security.web_policy import WebSearchPolicy
 from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 
 logger = structlog.get_logger(__name__)
@@ -164,9 +165,15 @@ _EXTRACT_ACCESSIBILITY_DOM_JS = """
 class BrowserTool(ToolABC):
     """Automate browser interactions and visual grounding via Playwright."""
 
-    def __init__(self, headless: bool = True, timeout_ms: int = 30000) -> None:
+    def __init__(
+        self,
+        headless: bool = True,
+        timeout_ms: int = 30000,
+        web_policy: Optional[WebSearchPolicy] = None,
+    ) -> None:
         self._headless = headless
         self._timeout_ms = timeout_ms
+        self._web_policy = web_policy
         self._browser = None
         self._page = None
         self._playwright = None
@@ -288,6 +295,25 @@ class BrowserTool(ToolABC):
             await self._cleanup()
             return ToolResult(ok=True, output="Browser closed successfully.")
 
+        nav_url = ""
+        if action == "navigate":
+            nav_url = str(args.get("url") or "").strip()
+            if not nav_url:
+                return ToolResult(ok=False, output="", error="'url' is required for navigate.")
+            if not nav_url.startswith(("http://", "https://", "file://")):
+                nav_url = f"https://{nav_url}"
+            if self._web_policy is not None:
+                decision = self._web_policy.is_url_allowed(
+                    nav_url, for_fetch=True, allow_local_preview=True, check_ssrf=False
+                )
+                if not decision.allowed:
+                    return ToolResult(
+                        ok=False,
+                        output="",
+                        error=decision.reason,
+                        metadata={"mode": decision.mode, "blocked": True},
+                    )
+
         try:
             await self._ensure_browser()
         except RuntimeError as exc:
@@ -298,14 +324,24 @@ class BrowserTool(ToolABC):
             # 1. Navigation & State
             # -----------------------------------------------------------------
             if action == "navigate":
-                url = args.get("url", "")
-                if not url:
-                    return ToolResult(ok=False, output="", error="'url' is required for navigate.")
-                if not url.startswith(("http://", "https://", "file://")):
-                    url = f"https://{url}"
-                await self._page.goto(url, wait_until="domcontentloaded")
-                title = await self._page.title()
+                await self._page.goto(nav_url, wait_until="domcontentloaded")
                 current_url = self._page.url
+                if self._web_policy is not None and current_url and current_url != nav_url:
+                    redirect_decision = self._web_policy.is_url_allowed(
+                        current_url, for_fetch=True, allow_local_preview=True, check_ssrf=False
+                    )
+                    if not redirect_decision.allowed:
+                        try:
+                            await self._page.goto("about:blank", wait_until="domcontentloaded")
+                        except Exception:
+                            pass
+                        return ToolResult(
+                            ok=False,
+                            output="",
+                            error=f"Redirect blocked: {redirect_decision.reason}",
+                            metadata={"mode": redirect_decision.mode, "blocked": True},
+                        )
+                title = await self._page.title()
                 return ToolResult(
                     ok=True,
                     output=f"🌐 Navigated to: {current_url}\nPage Title: {title}",
