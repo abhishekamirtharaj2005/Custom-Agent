@@ -218,6 +218,10 @@
       if (window.state?.currentTab === 'sentinel' && sentinelState.activeSubPane === 'budget') loadBudgetPane();
     } else if (msg.type === 'budget_updated') {
       if (window.state?.currentTab === 'sentinel' && sentinelState.activeSubPane === 'budget') loadBudgetPane();
+    } else if (msg.type === 'thresholds_updated') {
+      if (window.state?.currentTab === 'sentinel' && sentinelState.activeSubPane === 'approvals') loadThresholdsUI();
+    } else if (msg.type === 'alerts_updated') {
+      if (window.state?.currentTab === 'sentinel' && sentinelState.activeSubPane === 'budget') loadAlertsUI();
     }
 
     refreshSentinelStatus();
@@ -520,9 +524,51 @@
   // ========================================================================
   // Sub-Pane Loaders (Real Data Only)
   // ========================================================================
+  function renderThresholdsSliders(th) {
+    if (!th) return;
+    const pairs = [
+      ['th-slider-low', 'th-val-low', th.low_risk ?? 20],
+      ['th-slider-susp', 'th-val-susp', th.suspicious ?? 40],
+      ['th-slider-high', 'th-val-high', th.high_risk ?? 60],
+      ['th-slider-crit', 'th-val-crit', th.critical ?? 80],
+    ];
+    pairs.forEach(([sId, vId, num]) => {
+      const s = document.getElementById(sId);
+      const v = document.getElementById(vId);
+      if (s) s.value = String(num);
+      if (v) v.textContent = String(num);
+    });
+  }
+
+  async function loadThresholdsUI() {
+    try {
+      const res = await fetch('/api/sentinel/thresholds');
+      if (!res.ok) return;
+      renderThresholdsSliders(await res.json());
+    } catch (_) {}
+  }
+
+  async function saveThresholdsValues(vals) {
+    const res = await fetch('/api/sentinel/thresholds', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(vals),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      renderThresholdsSliders(data.thresholds);
+      toast('🎚️ Strictness sliders saved!', 'success');
+      refreshSentinelStatus();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast(`Invalid thresholds: ${err.detail || res.status}`, 'error');
+    }
+  }
+
   async function loadApprovalsPane() {
     loadSafetyPresets();
     loadProtectedPaths();
+    loadThresholdsUI();
     const el = document.getElementById('sentinel-approvals-list');
     if (!el) return;
     try {
@@ -887,6 +933,66 @@
         }
       }
     } catch (_) {}
+    loadAlertsUI();
+  }
+
+  async function loadAlertsUI() {
+    try {
+      const res = await fetch('/api/sentinel/alerts');
+      if (!res.ok) return;
+      const a = await res.json();
+      const setChecked = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = Boolean(val);
+      };
+      setChecked('alerts-enabled-checkbox', a.enabled);
+      setChecked('alerts-on-block-checkbox', a.notify_on_block !== false);
+      setChecked('alerts-on-emergency-checkbox', a.notify_on_emergency !== false);
+      setChecked('alerts-on-budget-checkbox', a.notify_on_budget !== false);
+      setChecked('alerts-on-approval-checkbox', a.notify_on_approval);
+
+      const chatEl = document.getElementById('alerts-tg-chat-input');
+      if (chatEl) chatEl.value = a.telegram_chat_id || '';
+      const minEl = document.getElementById('alerts-min-risk-input');
+      if (minEl) minEl.value = String(a.min_risk_score ?? 60);
+
+      const ch = a.channels || {};
+      const badgeMap = [
+        ['alerts-badge-telegram', 'Telegram', ch.telegram],
+        ['alerts-badge-discord', 'Discord', ch.discord],
+        ['alerts-badge-slack', 'Slack', ch.slack],
+        ['alerts-badge-custom', 'Custom', ch.custom],
+      ];
+      badgeMap.forEach(([id, label, ready]) => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.textContent = `${label}: ${ready ? 'Ready ✓' : 'Off'}`;
+          el.classList.toggle('ready', Boolean(ready));
+        }
+      });
+    } catch (_) {}
+  }
+
+  async function downloadSecurityReport(fmt) {
+    try {
+      const res = await fetch(`/api/sentinel/report?format=${encodeURIComponent(fmt)}&limit=500`);
+      if (!res.ok) {
+        toast(`Failed to generate report (${res.status})`, 'error');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fmt === 'csv' ? 'hermclaw-security-report.csv' : 'hermclaw-security-report.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`📥 Downloaded ${fmt.toUpperCase()} security report!`, 'success');
+    } catch (_) {
+      toast('Failed to download security report.', 'error');
+    }
   }
 
   async function saveBudgetSettingsPayload(payload) {
@@ -1277,6 +1383,98 @@
 
     document.getElementById('sentinel-audit-decision-filter')?.addEventListener('change', loadAuditPane);
     document.getElementById('sentinel-audit-risk-filter')?.addEventListener('change', loadAuditPane);
+    document.getElementById('btn-sentinel-download-json')?.addEventListener('click', () => downloadSecurityReport('json'));
+    document.getElementById('btn-sentinel-download-csv')?.addEventListener('click', () => downloadSecurityReport('csv'));
+
+    ['th-slider-low', 'th-slider-susp', 'th-slider-high', 'th-slider-crit'].forEach((sId) => {
+      document.getElementById(sId)?.addEventListener('input', () => {
+        const lEl = document.getElementById('th-slider-low');
+        const sEl = document.getElementById('th-slider-susp');
+        const hEl = document.getElementById('th-slider-high');
+        const cEl = document.getElementById('th-slider-crit');
+        if (!lEl || !sEl || !hEl || !cEl) return;
+        let low = Number(lEl.value);
+        let susp = Math.max(low + 1, Number(sEl.value));
+        let high = Math.max(susp + 1, Number(hEl.value));
+        let crit = Math.max(high + 1, Number(cEl.value));
+        if (crit > 100) {
+          crit = 100;
+          high = Math.min(high, 99);
+          susp = Math.min(susp, high - 1);
+          low = Math.min(low, susp - 1);
+        }
+        renderThresholdsSliders({ low_risk: low, suspicious: susp, high_risk: high, critical: crit });
+      });
+    });
+
+    document.getElementById('sentinel-threshold-quick')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-th-preset]');
+      if (!btn) return;
+      const p = btn.dataset.thPreset;
+      if (p === 'strict') saveThresholdsValues({ low_risk: 15, suspicious: 30, high_risk: 50, critical: 70 });
+      else if (p === 'balanced') saveThresholdsValues({ low_risk: 20, suspicious: 40, high_risk: 60, critical: 80 });
+      else if (p === 'relaxed') saveThresholdsValues({ low_risk: 30, suspicious: 55, high_risk: 75, critical: 90 });
+    });
+
+    document.getElementById('form-sentinel-thresholds')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      saveThresholdsValues({
+        low_risk: Number(document.getElementById('th-slider-low')?.value || 20),
+        suspicious: Number(document.getElementById('th-slider-susp')?.value || 40),
+        high_risk: Number(document.getElementById('th-slider-high')?.value || 60),
+        critical: Number(document.getElementById('th-slider-crit')?.value || 80),
+      });
+    });
+
+    document.getElementById('form-sentinel-alerts')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        enabled: Boolean(document.getElementById('alerts-enabled-checkbox')?.checked),
+        notify_on_block: Boolean(document.getElementById('alerts-on-block-checkbox')?.checked),
+        notify_on_emergency: Boolean(document.getElementById('alerts-on-emergency-checkbox')?.checked),
+        notify_on_budget: Boolean(document.getElementById('alerts-on-budget-checkbox')?.checked),
+        notify_on_approval: Boolean(document.getElementById('alerts-on-approval-checkbox')?.checked),
+        telegram_chat_id: document.getElementById('alerts-tg-chat-input')?.value?.trim() || null,
+        min_risk_score: Number(document.getElementById('alerts-min-risk-input')?.value || 60),
+      };
+      const tgTok = document.getElementById('alerts-tg-token-input')?.value?.trim();
+      const dUrl = document.getElementById('alerts-discord-input')?.value?.trim();
+      const sUrl = document.getElementById('alerts-slack-input')?.value?.trim();
+      const cUrl = document.getElementById('alerts-custom-input')?.value?.trim();
+      if (tgTok) payload.telegram_bot_token = tgTok;
+      if (dUrl) payload.discord_webhook_url = dUrl;
+      if (sUrl) payload.slack_webhook_url = sUrl;
+      if (cUrl) payload.custom_webhook_url = cUrl;
+
+      const res = await fetch('/api/sentinel/alerts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        toast('📱 Phone & chat alert settings saved!', 'success');
+        ['alerts-tg-token-input', 'alerts-discord-input', 'alerts-slack-input', 'alerts-custom-input'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = '';
+        });
+        await loadAlertsUI();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast(`Failed to save phone alerts: ${err.detail || res.status}`, 'error');
+      }
+    });
+
+    document.getElementById('btn-alerts-send-test')?.addEventListener('click', async () => {
+      const res = await fetch('/api/sentinel/alerts/test', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        toast(`🔔 Test alert delivered to: ${(data.delivered_to || []).join(', ')}`, 'success');
+      } else {
+        const errTxt = Object.values(data.errors || {}).join('; ') || 'No alert channels configured yet.';
+        toast(`Could not send test alert: ${errTxt}`, 'error');
+      }
+      await loadAlertsUI();
+    });
 
     document.getElementById('budget-quick-presets')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-budget-preset]');

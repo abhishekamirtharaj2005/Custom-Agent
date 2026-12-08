@@ -1463,6 +1463,275 @@ class DashboardService:
             pass
         return clean_dict
 
+    def get_thresholds(self) -> dict[str, int]:
+        """Return live or configured behavioral sensitivity thresholds (low_risk..critical)."""
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "sentinel", None) is not None:
+            bd = getattr(rt.sentinel, "behavior_detector", None)
+            if bd is not None:
+                th = bd.thresholds
+                return {
+                    "low_risk": int(th.low_risk),
+                    "suspicious": int(th.suspicious),
+                    "high_risk": int(th.high_risk),
+                    "critical": int(th.critical),
+                }
+        res = load_config(self.config_path)
+        if res.config is not None:
+            th = res.config.sentinel.thresholds
+            return {
+                "low_risk": int(th.low_risk),
+                "suspicious": int(th.suspicious),
+                "high_risk": int(th.high_risk),
+                "critical": int(th.critical),
+            }
+        return {"low_risk": 20, "suspicious": 40, "high_risk": 60, "critical": 80}
+
+    def update_thresholds(
+        self,
+        *,
+        low_risk: int,
+        suspicious: int,
+        high_risk: int,
+        critical: int,
+    ) -> dict[str, int]:
+        """Validate, persist `sentinel.thresholds`, and hot-update active BehavioralDeviationDetector."""
+        from hermclaw.config import SentinelThresholdsConfig
+        from hermclaw.sentinel.behavior import BehaviorThresholds
+
+        vals = {
+            "low_risk": int(low_risk),
+            "suspicious": int(suspicious),
+            "high_risk": int(high_risk),
+            "critical": int(critical),
+        }
+        SentinelThresholdsConfig.model_validate(vals)
+        if not (1 <= vals["low_risk"] < vals["suspicious"] < vals["high_risk"] < vals["critical"] <= 100):
+            raise ValueError(
+                "Thresholds must increase strictly in order: Low Risk < Suspicious < High Risk < Critical (1..100)."
+            )
+
+        def _mutate(raw: Any) -> None:
+            from ruamel.yaml.comments import CommentedMap
+
+            sen_sec = raw.get("sentinel")
+            if not isinstance(sen_sec, dict):
+                sen_sec = CommentedMap()
+                raw["sentinel"] = sen_sec
+            th_sec = sen_sec.get("thresholds")
+            if not isinstance(th_sec, dict):
+                th_sec = CommentedMap()
+                sen_sec["thresholds"] = th_sec
+            for tk, tv in vals.items():
+                if hasattr(th_sec, "ca") and hasattr(th_sec.ca, "items"):
+                    th_sec.ca.items.pop(tk, None)
+                th_sec[tk] = tv
+
+        self._mutate_and_save_config(_mutate)
+
+        th_obj = BehaviorThresholds(**vals)
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "sentinel", None) is not None:
+            if rt.sentinel.behavior_detector is not None:
+                rt.sentinel.behavior_detector.thresholds = th_obj
+            rt.sentinel.bump_policy_epoch()
+        fb = getattr(self, "_sentinel_fallback", None)
+        if fb is not None:
+            if fb.behavior_detector is not None:
+                fb.behavior_detector.thresholds = th_obj
+            fb.bump_policy_epoch()
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            sen.store.append_audit_event(
+                profile=self.profile,
+                agent_id="system",
+                principal_id="dashboard-operator",
+                requested_action="update_thresholds",
+                target_resource="sentinel.thresholds",
+                authorization_result="allow",
+                risk_score=15,
+                risk_level="low",
+                policy_applied="operator_config",
+                execution_outcome="success",
+                details=vals,
+            )
+        except Exception:
+            pass
+        return vals
+
+    def _remove_env_keys(self, keys: list[str]) -> None:
+        if not keys:
+            return
+        for k in keys:
+            os.environ.pop(k, None)
+        env_file = hermclaw_home() / ".env"
+        if not env_file.exists():
+            return
+        try:
+            drop = set(keys)
+            kept: list[str] = []
+            for line in env_file.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if stripped and not stripped.startswith("#") and "=" in stripped:
+                    k, _, _ = stripped.partition("=")
+                    if k.strip() in drop:
+                        continue
+                kept.append(line)
+            env_file.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+        except Exception:
+            pass
+
+    def get_alerts_settings(self) -> dict[str, Any]:
+        """Return safe non-secret phone/chat alert configuration and channel readiness."""
+        from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+        sen = get_or_create_sentinel(self, self._sentinel_hub)
+        return sen.alert_notifier.get_status()
+
+    def update_alerts_settings(
+        self,
+        updates: dict[str, Any],
+        *,
+        fields_set: Optional[set[str]] = None,
+    ) -> dict[str, Any]:
+        """Save alert preferences into hermclaw.yaml and credentials safely into ~/.hermclaw/.env."""
+        from hermclaw.config import SentinelAlertsConfig
+        from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+        from hermclaw.security.url_safety import UnsafeURLError, validate_url
+
+        res = load_config(self.config_path)
+        current_cfg = res.config.sentinel.alerts if res.config is not None else SentinelAlertsConfig()
+        merged = current_cfg.model_dump()
+        provided = fields_set if fields_set is not None else set(updates.keys())
+
+        for key in (
+            "enabled",
+            "notify_on_block",
+            "notify_on_emergency",
+            "notify_on_budget",
+            "notify_on_approval",
+            "telegram_chat_id",
+            "min_risk_score",
+        ):
+            if key in provided:
+                val = updates.get(key)
+                if key == "telegram_chat_id":
+                    val = str(val).strip() if val is not None and str(val).strip() else None
+                merged[key] = val
+
+        try:
+            validated = SentinelAlertsConfig.model_validate(merged)
+        except Exception as exc:
+            raise ValueError(f"Invalid alert settings: {exc}") from exc
+
+        # Validate & persist secret credentials strictly in ~/.hermclaw/.env (never YAML)
+        env_to_save: dict[str, str] = {}
+        env_to_clear: list[str] = []
+
+        secret_map = (
+            ("telegram_bot_token", validated.telegram_bot_token_env, False),
+            ("discord_webhook_url", validated.discord_webhook_url_env, True),
+            ("slack_webhook_url", validated.slack_webhook_url_env, True),
+            ("custom_webhook_url", validated.custom_webhook_url_env, True),
+        )
+        for field_key, env_var, is_url in secret_map:
+            clear_key = f"clear_{field_key}"
+            if updates.get(clear_key):
+                env_to_clear.append(env_var)
+                continue
+            raw_secret = updates.get(field_key)
+            if raw_secret is not None and str(raw_secret).strip():
+                clean_secret = str(raw_secret).strip()
+                if is_url:
+                    if not clean_secret.lower().startswith("https://"):
+                        raise ValueError(f"{field_key} must use HTTPS.")
+                    try:
+                        validate_url(clean_secret, allow_private=False)
+                    except UnsafeURLError as exc:
+                        raise ValueError(str(exc)) from exc
+                env_to_save[env_var] = clean_secret
+
+        self._remove_env_keys(env_to_clear)
+        if env_to_save:
+            ok_env, msg_env = self.save_api_keys(env_to_save)
+            if not ok_env:
+                raise ValueError(msg_env)
+
+        clean_dict = validated.model_dump()
+
+        def _mutate(raw: Any) -> None:
+            from ruamel.yaml.comments import CommentedMap
+
+            sen_sec = raw.get("sentinel")
+            if not isinstance(sen_sec, dict):
+                sen_sec = CommentedMap()
+                raw["sentinel"] = sen_sec
+            if hasattr(sen_sec, "ca") and hasattr(sen_sec.ca, "items"):
+                sen_sec.ca.items.pop("alerts", None)
+            alerts_sec = sen_sec.get("alerts")
+            if not isinstance(alerts_sec, dict):
+                alerts_sec = CommentedMap()
+                sen_sec["alerts"] = alerts_sec
+            for ak in (
+                "enabled",
+                "notify_on_block",
+                "notify_on_emergency",
+                "notify_on_budget",
+                "notify_on_approval",
+                "telegram_chat_id",
+                "min_risk_score",
+            ):
+                if hasattr(alerts_sec, "ca") and hasattr(alerts_sec.ca, "items"):
+                    alerts_sec.ca.items.pop(ak, None)
+                alerts_sec[ak] = clean_dict[ak]
+
+        self._mutate_and_save_config(_mutate)
+
+        sync_kwargs = {
+            k: clean_dict[k]
+            for k in (
+                "enabled",
+                "notify_on_block",
+                "notify_on_emergency",
+                "notify_on_budget",
+                "notify_on_approval",
+                "telegram_chat_id",
+                "min_risk_score",
+            )
+        }
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "sentinel", None) is not None:
+            if getattr(rt.sentinel, "alert_notifier", None) is not None:
+                rt.sentinel.alert_notifier.update_settings(**sync_kwargs)
+            rt.sentinel.bump_policy_epoch()
+        fb = getattr(self, "_sentinel_fallback", None)
+        if fb is not None:
+            if getattr(fb, "alert_notifier", None) is not None:
+                fb.alert_notifier.update_settings(**sync_kwargs)
+            fb.bump_policy_epoch()
+
+        sen = get_or_create_sentinel(self, self._sentinel_hub)
+        try:
+            sen.store.append_audit_event(
+                profile=self.profile,
+                agent_id="system",
+                principal_id="dashboard-operator",
+                requested_action="update_alerts_settings",
+                target_resource="sentinel.alerts",
+                authorization_result="allow",
+                risk_score=15,
+                risk_level="low",
+                policy_applied="operator_config",
+                execution_outcome="success",
+                details={k: v for k, v in sync_kwargs.items() if k != "telegram_chat_id"},
+            )
+        except Exception:
+            pass
+        return sen.alert_notifier.get_status()
+
     @staticmethod
     def _safety_preset_definitions() -> list[dict[str, Any]]:
         return [

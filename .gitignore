@@ -52,6 +52,7 @@ pip-wheel-metadata/
 .hermclaw-worktrees/
 worktrees/
 saved_models.json
+clawbert_status.json
 hermclaw.yaml
 hermclaw.yaml.lkg
 hermclaw.yaml.rejected.*

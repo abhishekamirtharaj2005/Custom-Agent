@@ -26,10 +26,11 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from hermclaw.config import HermclawConfig, load_config
+from hermclaw.sentinel.alerts import AlertSettings
 from hermclaw.sentinel.behavior import BehaviorThresholds
 from hermclaw.sentinel.budget import BudgetSettings
 from hermclaw.sentinel.gateway import SentinelGateway
@@ -112,6 +113,31 @@ class BudgetSettingsRequest(BaseModel):
     warn_at_percent: Optional[int] = None
     pause_on_limit: Optional[bool] = None
     spike_multiplier: Optional[float] = None
+
+
+class ThresholdsRequest(BaseModel):
+    low_risk: int
+    suspicious: int
+    high_risk: int
+    critical: int
+
+
+class AlertSettingsRequest(BaseModel):
+    enabled: Optional[bool] = None
+    notify_on_block: Optional[bool] = None
+    notify_on_emergency: Optional[bool] = None
+    notify_on_budget: Optional[bool] = None
+    notify_on_approval: Optional[bool] = None
+    telegram_chat_id: Optional[str] = None
+    min_risk_score: Optional[int] = None
+    telegram_bot_token: Optional[str] = None
+    discord_webhook_url: Optional[str] = None
+    slack_webhook_url: Optional[str] = None
+    custom_webhook_url: Optional[str] = None
+    clear_telegram_bot_token: bool = False
+    clear_discord_webhook_url: bool = False
+    clear_slack_webhook_url: bool = False
+    clear_custom_webhook_url: bool = False
 
 
 class IncidentResolveRequest(BaseModel):
@@ -441,6 +467,20 @@ def get_or_create_sentinel(svc: Any, hub: Optional[SentinelHub] = None) -> Senti
             pause_on_limit=cfg.sentinel.budget.pause_on_limit,
             spike_multiplier=cfg.sentinel.budget.spike_multiplier,
         ),
+        alert_settings=AlertSettings(
+            enabled=cfg.sentinel.alerts.enabled,
+            notify_on_block=cfg.sentinel.alerts.notify_on_block,
+            notify_on_emergency=cfg.sentinel.alerts.notify_on_emergency,
+            notify_on_budget=cfg.sentinel.alerts.notify_on_budget,
+            notify_on_approval=cfg.sentinel.alerts.notify_on_approval,
+            telegram_chat_id=cfg.sentinel.alerts.telegram_chat_id,
+            telegram_bot_token_env=cfg.sentinel.alerts.telegram_bot_token_env,
+            discord_webhook_url_env=cfg.sentinel.alerts.discord_webhook_url_env,
+            slack_webhook_url_env=cfg.sentinel.alerts.slack_webhook_url_env,
+            custom_webhook_url_env=cfg.sentinel.alerts.custom_webhook_url_env,
+            min_risk_score=cfg.sentinel.alerts.min_risk_score,
+        ),
+        home_provider=lambda: resolve_dashboard_home(svc),
         thresholds=BehaviorThresholds(
             low_risk=cfg.sentinel.thresholds.low_risk,
             suspicious=cfg.sentinel.thresholds.suspicious,
@@ -934,6 +974,65 @@ def attach_sentinel_routes(
         status = await svc.get_budget_status()
         hub.broadcast({"type": "budget_updated", "budget": status})
         return {"ok": True, **status}
+
+    @app.get("/api/sentinel/thresholds")
+    async def get_sentinel_thresholds() -> dict[str, int]:
+        return svc.get_thresholds()
+
+    @app.post("/api/sentinel/thresholds")
+    async def update_sentinel_thresholds(req: ThresholdsRequest) -> dict[str, Any]:
+        try:
+            thresholds = svc.update_thresholds(
+                low_risk=req.low_risk,
+                suspicious=req.suspicious,
+                high_risk=req.high_risk,
+                critical=req.critical,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.broadcast({"type": "thresholds_updated", "thresholds": thresholds})
+        return {"ok": True, "thresholds": thresholds}
+
+    @app.get("/api/sentinel/alerts")
+    async def get_sentinel_alerts() -> dict[str, Any]:
+        return svc.get_alerts_settings()
+
+    @app.post("/api/sentinel/alerts")
+    async def update_sentinel_alerts(req: AlertSettingsRequest) -> dict[str, Any]:
+        try:
+            status = svc.update_alerts_settings(
+                req.model_dump(),
+                fields_set=set(req.model_fields_set),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        hub.broadcast({"type": "alerts_updated", "alerts": status})
+        return {"ok": True, **status}
+
+    @app.post("/api/sentinel/alerts/test")
+    async def test_sentinel_alerts() -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        return await sentinel.alert_notifier.send_test_alert()
+
+    @app.get("/api/sentinel/report")
+    async def export_sentinel_report(format: str = "json", limit: int = 500) -> Response:
+        sentinel = get_or_create_sentinel(svc, hub)
+        fmt = str(format or "json").strip().lower()
+        if fmt == "csv":
+            csv_text = sentinel.store.export_security_report_csv(limit=limit)
+            return Response(
+                content=csv_text,
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="hermclaw-security-report.csv"'},
+            )
+        if fmt == "json":
+            report = sentinel.store.export_security_report(limit=limit)
+            return Response(
+                content=json.dumps(report, indent=2, default=str),
+                media_type="application/json; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="hermclaw-security-report.json"'},
+            )
+        raise HTTPException(status_code=400, detail="Unsupported format. Use 'json' or 'csv'.")
 
     @app.websocket("/ws/sentinel")
     async def ws_sentinel(websocket: WebSocket) -> None:

@@ -32,6 +32,18 @@ sentinel:
     warn_at_percent: 80
     pause_on_limit: true
     spike_multiplier: 3.0
+  alerts:
+    enabled: false
+    notify_on_block: true
+    notify_on_emergency: true
+    notify_on_budget: true
+    notify_on_approval: false
+    telegram_chat_id: null
+    telegram_bot_token_env: "TELEGRAM_BOT_TOKEN"
+    discord_webhook_url_env: "SENTINEL_DISCORD_WEBHOOK_URL"
+    slack_webhook_url_env: "SENTINEL_SLACK_WEBHOOK_URL"
+    custom_webhook_url_env: "SENTINEL_ALERT_WEBHOOK_URL"
+    min_risk_score: 60
 ```
 
 ### Field Reference
@@ -59,6 +71,13 @@ sentinel:
 | `sentinel.budget.warn_at_percent` | `80` | Fires early budget warning when daily/monthly spend reaches this percentage |
 | `sentinel.budget.pause_on_limit` | `true` | Automatically pauses paid cloud AI turns when budget is exceeded (free `$0.00` local models still run) |
 | `sentinel.budget.spike_multiplier` | `3.0` | Alerts when a paid turn exceeds `N x` recent paid-turn average |
+| `sentinel.alerts.enabled` | `false` | Enables outbound Telegram/Discord/Slack/HTTPS webhook alerts |
+| `sentinel.alerts.notify_on_block` | `true` | Alerts on blocked actions matching `min_risk_score` |
+| `sentinel.alerts.notify_on_emergency` | `true` | Alerts on Containment / Kill Switch / Resume state transitions |
+| `sentinel.alerts.notify_on_budget` | `true` | Alerts on spending limit warnings, caps, or spikes |
+| `sentinel.alerts.notify_on_approval` | `false` | Alerts when human approval confirmation is requested |
+| `sentinel.alerts.telegram_chat_id` | `null` | Target Telegram chat ID (credentials stored privately in `.env`) |
+| `sentinel.alerts.min_risk_score` | `60` | Minimum risk score (`0–100`) for blocked-action notifications |
 
 ## 2. Companion Tool & Backend Security Defaults (`tools.*`)
 

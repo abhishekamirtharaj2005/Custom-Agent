@@ -57,6 +57,13 @@ Every `/api/*` endpoint (except `/api/auth/status`, `/api/auth/session`, `/api/a
 | `POST /api/sentinel/protected-paths` | `{"paths": [...]}` or `{"add" / "remove": "..."}` | Updates custom `sentinel.protected_paths` with snapshot backup and live gateway enforcement |
 | `GET /api/sentinel/budget` | — | Returns today/month AI spend, configured USD limits, percent used, pause status, and `recent_alerts` |
 | `POST /api/sentinel/budget` | `{"daily_limit_usd": 2.0, "monthly_limit_usd": 20.0, "per_turn_warn_usd": 0.5, "warn_at_percent": 80, "pause_on_limit": true, "spike_multiplier": 3.0}` | Persists `sentinel.budget.*`, hot-updates live `BudgetGuard`, and broadcasts updated budget state |
+| `GET /api/sentinel/thresholds` | — | Returns live `low_risk`, `suspicious`, `high_risk`, `critical` sensitivity thresholds |
+| `POST /api/sentinel/thresholds` | `{"low_risk": 20, "suspicious": 40, "high_risk": 60, "critical": 80}` | Validates ascending threshold order, saves to `hermclaw.yaml`, and hot-updates behavioral detector |
+| `GET /api/sentinel/alerts` | — | Returns phone/chat alert preferences and non-secret channel readiness flags |
+| `POST /api/sentinel/alerts` | `{"enabled": true, "telegram_chat_id": "...", "discord_webhook_url": "https://..."}` | Saves alert rules to `hermclaw.yaml` and credentials strictly in `<HERMCLAW_HOME>/.env` (`0o600`) |
+| `POST /api/sentinel/alerts/test` | — | Sends an explicit test alert across configured phone/chat alert endpoints |
+| `GET /api/sentinel/audit/verify` | ... | — |
+| `GET /api/sentinel/report` | `?format=json\|csv&limit=500` | Downloads HMAC-signed JSON security report or formula-safe CSV audit export |
 
 ### Cryptographic Audit Log & Incidents
 
@@ -99,7 +106,7 @@ Every `/api/*` endpoint (except `/api/auth/status`, `/api/auth/session`, `/api/a
 - Client commands:
   - `{"type": "ping"}` -> `{"type": "pong", "ts": <epoch>}`
   - `{"type": "refresh"}` -> `{"type": "sentinel_snapshot", "status": <status_payload>}`
-- Server-pushed live events: `approval_required`, `approval_resolved`, `tool_executed`, `tool_blocked`, `intent_lock_revoked`, `permission_rule_saved`, `incident_resolved`, `agent_terminated`, `memory_rolled_back`, `snapshot_rolled_back`, `emergency_state`, `budget_alert`, `budget_updated`.
+- Server-pushed live events: `approval_required`, `approval_resolved`, `tool_executed`, `tool_blocked`, `intent_lock_revoked`, `permission_rule_saved`, `incident_resolved`, `agent_terminated`, `memory_rolled_back`, `snapshot_rolled_back`, `emergency_state`, `budget_alert`, `budget_updated`, `thresholds_updated`, `alerts_updated`.
 
 ## 4. Programmatic Python API (`SentinelGateway`)
 

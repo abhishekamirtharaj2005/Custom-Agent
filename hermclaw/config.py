@@ -348,6 +348,21 @@ class SentinelBudgetConfig(BaseModel):
     spike_multiplier: float = Field(default=3.0, ge=1.5, le=20.0)
 
 
+class SentinelAlertsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    notify_on_block: bool = True
+    notify_on_emergency: bool = True
+    notify_on_budget: bool = True
+    notify_on_approval: bool = False
+    telegram_chat_id: Optional[str] = None
+    telegram_bot_token_env: str = "TELEGRAM_BOT_TOKEN"
+    discord_webhook_url_env: str = "SENTINEL_DISCORD_WEBHOOK_URL"
+    slack_webhook_url_env: str = "SENTINEL_SLACK_WEBHOOK_URL"
+    custom_webhook_url_env: str = "SENTINEL_ALERT_WEBHOOK_URL"
+    min_risk_score: int = Field(default=60, ge=0, le=100)
+
+
 class SentinelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = True
@@ -361,6 +376,7 @@ class SentinelConfig(BaseModel):
     thresholds: SentinelThresholdsConfig = Field(default_factory=SentinelThresholdsConfig)
     opa: SentinelOpaConfig = Field(default_factory=SentinelOpaConfig)
     budget: SentinelBudgetConfig = Field(default_factory=SentinelBudgetConfig)
+    alerts: SentinelAlertsConfig = Field(default_factory=SentinelAlertsConfig)
 
 
 class AgentIdentity(BaseModel):

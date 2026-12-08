@@ -1394,7 +1394,7 @@
           <button type="button" class="tab-subnav-btn" data-sec-pane="policies">🔒 Intent Locks &amp; Rules</button>
           <button type="button" class="tab-subnav-btn" data-sec-pane="memory">🧬 Memory Provenance</button>
           <button type="button" class="tab-subnav-btn" data-sec-pane="agents">🤖 Agents &amp; Recovery</button>
-          <button type="button" class="tab-subnav-btn" data-sec-pane="budget">💰 Spending &amp; Limits</button>
+          <button type="button" class="tab-subnav-btn" data-sec-pane="budget">💰 Spending &amp; Alerts</button>
           <button type="button" class="tab-subnav-btn" data-sec-pane="incidents">🚨 Incidents</button>
         </div>
 
@@ -1452,6 +1452,59 @@
               </div>
             </div>
           </div>
+
+          <div class="full-width-card" style="margin-top: 1.15rem;">
+            <div class="card-header" style="flex-wrap: wrap; gap: 0.75rem;">
+              <div>
+                <h3 class="card-title">🎚️ Strictness Sliders (Risk Sensitivity)</h3>
+                <span class="card-hint">Drag how cautious SENTINEL should be before asking you or pausing automatically — no config editing needed</span>
+              </div>
+              <div style="display:flex; gap:0.45rem; flex-wrap:wrap;" id="sentinel-threshold-quick">
+                <button type="button" class="btn btn-xs btn-outline" data-th-preset="strict">Very Strict</button>
+                <button type="button" class="btn btn-xs btn-outline" data-th-preset="balanced">Balanced (Default)</button>
+                <button type="button" class="btn btn-xs btn-outline" data-th-preset="relaxed">Relaxed</button>
+              </div>
+            </div>
+            <form id="form-sentinel-thresholds">
+              <div class="threshold-sliders-grid">
+                <div class="threshold-slider-card">
+                  <div class="threshold-slider-head">
+                    <span>Low Risk Notice</span>
+                    <strong class="font-mono" id="th-val-low">20</strong>
+                  </div>
+                  <input type="range" id="th-slider-low" min="1" max="50" value="20" class="sentinel-range">
+                  <div class="text-xs text-dim">Mildly unusual actions start getting logged as Low Risk.</div>
+                </div>
+                <div class="threshold-slider-card">
+                  <div class="threshold-slider-head">
+                    <span>Ask Confirmation</span>
+                    <strong class="font-mono" id="th-val-susp">40</strong>
+                  </div>
+                  <input type="range" id="th-slider-susp" min="10" max="80" value="40" class="sentinel-range">
+                  <div class="text-xs text-dim">Suspicious behavior pauses and asks you to confirm first.</div>
+                </div>
+                <div class="threshold-slider-card">
+                  <div class="threshold-slider-head">
+                    <span>High-Risk Incident</span>
+                    <strong class="font-mono" id="th-val-high">60</strong>
+                  </div>
+                  <input type="range" id="th-slider-high" min="25" max="95" value="60" class="sentinel-range">
+                  <div class="text-xs text-dim">Raises security alert &amp; locks risky tool escalations.</div>
+                </div>
+                <div class="threshold-slider-card">
+                  <div class="threshold-slider-head">
+                    <span>Auto-Pause Critical</span>
+                    <strong class="font-mono" id="th-val-crit">80</strong>
+                  </div>
+                  <input type="range" id="th-slider-crit" min="40" max="100" value="80" class="sentinel-range">
+                  <div class="text-xs text-dim">Switches on Contained Mode automatically when risk spikes here.</div>
+                </div>
+              </div>
+              <div style="margin-top: 0.85rem;">
+                <button type="submit" class="btn btn-sm btn-primary">💾 Save Strictness Sliders</button>
+              </div>
+            </form>
+          </div>
         </div>
 
         <!-- Sub-Pane: Live Audit & Blocked Actions -->
@@ -1460,6 +1513,8 @@
             <div class="card-header">
               <h3 class="card-title">Tamper-Evident Security Audit Log &amp; Blocked Actions</h3>
               <div class="sentinel-filter-bar">
+                <button type="button" class="btn btn-sm btn-outline" id="btn-sentinel-download-json" title="Download full tamper-checked audit log & HMAC signature">📥 Download Report (JSON)</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btn-sentinel-download-csv" title="Download spreadsheet-safe CSV summary">📊 CSV</button>
                 <select id="sentinel-audit-decision-filter" class="form-control form-control-sm">
                   <option value="">All Decisions</option>
                   <option value="deny">Blocked (deny)</option>
@@ -1711,6 +1766,75 @@
               </div>
             </div>
           </div>
+
+          <div class="full-width-card" style="margin-top: 1rem;">
+            <div class="card-header" style="flex-wrap: wrap; gap: 0.75rem;">
+              <div>
+                <h3 class="card-title">📱 Phone &amp; Chat Alerts (Telegram, Discord, Slack, Custom HTTPS)</h3>
+                <span class="card-hint">Get an instant heads-up message away from your desk when SENTINEL blocks a threat, pauses runs, or hits your budget limit</span>
+              </div>
+              <div style="display:flex; gap:0.4rem; flex-wrap:wrap;" id="alerts-channel-badges">
+                <span class="badge" id="alerts-badge-telegram">Telegram: Off</span>
+                <span class="badge" id="alerts-badge-discord">Discord: Off</span>
+                <span class="badge" id="alerts-badge-slack">Slack: Off</span>
+                <span class="badge" id="alerts-badge-custom">Custom: Off</span>
+              </div>
+            </div>
+            <form id="form-sentinel-alerts">
+              <div style="display:flex; flex-wrap:wrap; gap:1rem; margin-bottom:0.85rem; padding-bottom:0.75rem; border-bottom:1px solid rgba(255,255,255,0.08);">
+                <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-weight:600;">
+                  <input type="checkbox" id="alerts-enabled-checkbox">
+                  <span>Enable Phone / Chat Alerts</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-size:0.85rem;">
+                  <input type="checkbox" id="alerts-on-block-checkbox" checked>
+                  <span>High-risk blocks</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-size:0.85rem;">
+                  <input type="checkbox" id="alerts-on-emergency-checkbox" checked>
+                  <span>Emergency / Containment</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-size:0.85rem;">
+                  <input type="checkbox" id="alerts-on-budget-checkbox" checked>
+                  <span>Spending alerts</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-size:0.85rem;">
+                  <input type="checkbox" id="alerts-on-approval-checkbox">
+                  <span>Approval needed</span>
+                </label>
+              </div>
+              <div class="budget-form-grid">
+                <div>
+                  <label class="input-label" for="alerts-tg-token-input">Telegram Bot Token (saved privately in .env)</label>
+                  <input type="password" id="alerts-tg-token-input" class="form-control font-mono" placeholder="Leave blank to keep existing" autocomplete="off">
+                </div>
+                <div>
+                  <label class="input-label" for="alerts-tg-chat-input">Telegram Chat ID</label>
+                  <input type="text" id="alerts-tg-chat-input" class="form-control font-mono" placeholder="e.g. 123456789" autocomplete="off">
+                </div>
+                <div>
+                  <label class="input-label" for="alerts-discord-input">Discord Webhook URL (HTTPS)</label>
+                  <input type="password" id="alerts-discord-input" class="form-control font-mono" placeholder="https://discord.com/api/webhooks/..." autocomplete="off">
+                </div>
+                <div>
+                  <label class="input-label" for="alerts-slack-input">Slack Webhook URL (HTTPS)</label>
+                  <input type="password" id="alerts-slack-input" class="form-control font-mono" placeholder="https://hooks.slack.com/services/..." autocomplete="off">
+                </div>
+                <div>
+                  <label class="input-label" for="alerts-custom-input">Custom Webhook / ntfy.sh URL (HTTPS)</label>
+                  <input type="password" id="alerts-custom-input" class="form-control font-mono" placeholder="https://ntfy.sh/my-hermclaw-alerts" autocomplete="off">
+                </div>
+                <div>
+                  <label class="input-label" for="alerts-min-risk-input">Alert Only When Risk Score &gt;=</label>
+                  <input type="number" min="0" max="100" id="alerts-min-risk-input" class="form-control font-mono" value="60">
+                </div>
+              </div>
+              <div style="margin-top: 0.9rem; display:flex; gap:0.65rem; flex-wrap:wrap;">
+                <button type="submit" class="btn btn-sm btn-primary">💾 Save Phone Alert Settings</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btn-alerts-send-test">🔔 Send Test Message</button>
+              </div>
+            </form>
+          </div>
         </div>
 
         <!-- Sub-Pane: Security Incidents -->
@@ -1941,6 +2065,6 @@
 
   <!-- Core Dashboard Application Script & SENTINEL Security Controller -->
   <script src="/static/js/dashboard.js?v=3.3.0"></script>
-  <script src="/static/js/sentinel.js?v=1.5.0"></script>
+  <script src="/static/js/sentinel.js?v=1.6.0"></script>
 </body>
 </html>

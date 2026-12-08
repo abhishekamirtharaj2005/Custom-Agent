@@ -528,6 +528,91 @@ class SentinelStore:
             "mismatch_seq": None,
         }
 
+    def export_security_report(self, limit: int = 500) -> dict[str, Any]:
+        """Export sanitized audit log, incidents, hash-chain proof, and signed HMAC receipt."""
+        events = self.query_audit_events(limit=limit)
+        incidents = self.list_incidents(limit=min(limit, 200))
+        chain = self.verify_audit_chain()
+        generated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        blocked_count = sum(1 for e in events if e.get("authorization_result") in ("deny", "contained"))
+        open_inc = sum(1 for i in incidents if not i.get("resolved"))
+        high_crit = sum(1 for e in events if int(e.get("risk_score") or 0) >= 60)
+
+        payload_core = {
+            "generated_at": generated_at,
+            "chain_verification": chain,
+            "summary": {
+                "events_exported": len(events),
+                "blocked_events": blocked_count,
+                "high_or_critical_events": high_crit,
+                "incidents_exported": len(incidents),
+                "open_incidents": open_inc,
+            },
+            "incidents": incidents,
+            "events": events,
+        }
+        canonical = json.dumps(payload_core, sort_keys=True, separators=(",", ":"), default=str)
+        sig = hmac.new(self._hmac_key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+        return {**payload_core, "report_hmac_sha256": sig}
+
+    @staticmethod
+    def sanitize_csv_cell(value: Any) -> str:
+        """Neutralize CSV/spreadsheet formula injection characters."""
+        s = str("" if value is None else value)
+        if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + s
+        return s
+
+    def export_security_report_csv(self, limit: int = 500) -> str:
+        """Render a clean RFC-4180 CSV security report safe for spreadsheet tools."""
+        import csv
+        import io
+
+        events = self.query_audit_events(limit=limit)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "seq",
+            "timestamp_utc",
+            "agent_id",
+            "principal_id",
+            "tool_name",
+            "action",
+            "target_resource",
+            "decision",
+            "risk_score",
+            "risk_level",
+            "trust_classification",
+            "policy_applied",
+            "outcome",
+            "reason",
+        ])
+        for ev in events:
+            ts = ev.get("timestamp")
+            if isinstance(ts, (int, float)):
+                iso_ts = datetime.datetime.fromtimestamp(float(ts), tz=datetime.timezone.utc).isoformat()
+            else:
+                iso_ts = str(ts or "")
+            det = ev.get("details") or {}
+            reason = det.get("human_summary") or det.get("reason") or det.get("error") or ""
+            writer.writerow([
+                self.sanitize_csv_cell(ev.get("seq")),
+                self.sanitize_csv_cell(iso_ts),
+                self.sanitize_csv_cell(ev.get("agent_id")),
+                self.sanitize_csv_cell(ev.get("principal_id")),
+                self.sanitize_csv_cell(ev.get("tool_name")),
+                self.sanitize_csv_cell(ev.get("requested_action")),
+                self.sanitize_csv_cell(ev.get("target_resource")),
+                self.sanitize_csv_cell(ev.get("authorization_result")),
+                self.sanitize_csv_cell(ev.get("risk_score")),
+                self.sanitize_csv_cell(ev.get("risk_level")),
+                self.sanitize_csv_cell(ev.get("trust_classification")),
+                self.sanitize_csv_cell(ev.get("policy_applied")),
+                self.sanitize_csv_cell(ev.get("execution_outcome")),
+                self.sanitize_csv_cell(str(reason)[:300]),
+            ])
+        return buf.getvalue()
+
     # ------------------------------------------------------------------
     # Intent Locks Persistence
     # ------------------------------------------------------------------

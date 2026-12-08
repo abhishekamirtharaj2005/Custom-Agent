@@ -709,3 +709,99 @@ def test_budget_spending_limits_and_alerts_api(tmp_path: Path, monkeypatch) -> N
         assert load_config(svc.config_path).config.sentinel.budget.daily_limit_usd is None
     finally:
         mem.close()
+
+
+def test_thresholds_phone_alerts_and_security_report_download(tmp_path: Path, monkeypatch) -> None:
+    from contextlib import asynccontextmanager
+
+    app, svc, token = _setup_app(tmp_path, monkeypatch)
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    sen = get_or_create_sentinel(svc)
+
+    # 1. Strictness sliders (thresholds) validation + persistence + hot-update
+    th_get = client.get("/api/sentinel/thresholds")
+    assert th_get.status_code == 200
+    assert th_get.json() == {"low_risk": 20, "suspicious": 40, "high_risk": 60, "critical": 80}
+
+    assert client.post(
+        "/api/sentinel/thresholds",
+        json={"low_risk": 50, "suspicious": 40, "high_risk": 60, "critical": 80},
+    ).status_code == 400
+
+    th_set = client.post(
+        "/api/sentinel/thresholds",
+        json={"low_risk": 15, "suspicious": 35, "high_risk": 55, "critical": 75},
+    )
+    assert th_set.status_code == 200
+    assert sen.behavior_detector.thresholds.critical == 75
+    assert load_config(svc.config_path).config.sentinel.thresholds.critical == 75
+
+    # 2. Phone / Chat Alerts (.env credential isolation + SSRF check + live test delivery)
+    assert client.post(
+        "/api/sentinel/alerts",
+        json={"enabled": True, "discord_webhook_url": "http://127.0.0.1:8080/hook"},
+    ).status_code == 400
+
+    al_save = client.post(
+        "/api/sentinel/alerts",
+        json={
+            "enabled": True,
+            "notify_on_block": True,
+            "notify_on_emergency": True,
+            "notify_on_budget": True,
+            "telegram_chat_id": "5551234",
+            "telegram_bot_token": "bot-secret-xyz",
+            "discord_webhook_url": "https://discord.com/api/webhooks/999/token",
+            "min_risk_score": 70,
+        },
+    )
+    assert al_save.status_code == 200
+    al_json = al_save.json()
+    assert al_json["enabled"] is True
+    assert al_json["channels"]["telegram"] is True
+    assert al_json["channels"]["discord"] is True
+    assert "bot-secret-xyz" not in str(al_json)
+    assert "discord.com/api/webhooks/999" not in str(al_json)
+
+    # Secrets must live in .env, never hermclaw.yaml
+    yaml_raw = svc.config_path.read_text(encoding="utf-8")
+    assert "bot-secret-xyz" not in yaml_raw
+    assert "discord.com/api/webhooks/999" not in yaml_raw
+    assert (tmp_path / ".env").exists()
+
+    delivered_urls: list[str] = []
+
+    class _OkResp:
+        def raise_for_status(self) -> None:
+            return None
+
+    class _MockHttp:
+        async def post(self, url: str, json=None):
+            delivered_urls.append(url)
+            return _OkResp()
+
+    @asynccontextmanager
+    async def _factory():
+        yield _MockHttp()
+
+    sen.alert_notifier._client_factory = _factory
+    test_al = client.post("/api/sentinel/alerts/test")
+    assert test_al.status_code == 200
+    assert test_al.json()["ok"] is True
+    assert set(test_al.json()["delivered_to"]) == {"telegram", "discord"}
+    assert len(delivered_urls) == 2
+
+    # 3. 1-Click Security Report download (JSON HMAC + CSV)
+    rep_json = client.get("/api/sentinel/report?format=json")
+    assert rep_json.status_code == 200
+    assert "hermclaw-security-report.json" in rep_json.headers.get("content-disposition", "")
+    parsed = rep_json.json()
+    assert parsed["chain_verification"]["valid"] is True
+    assert len(parsed["report_hmac_sha256"]) == 64
+
+    rep_csv = client.get("/api/sentinel/report?format=csv")
+    assert rep_csv.status_code == 200
+    assert "hermclaw-security-report.csv" in rep_csv.headers.get("content-disposition", "")
+    assert "decision,risk_score" in rep_csv.text
+
+    assert client.get("/api/sentinel/report?format=xml").status_code == 400

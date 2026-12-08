@@ -163,6 +163,17 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 | `sentinel.budget.warn_at_percent` | int | `80` | Percentage (`1–99`) of daily/monthly budget at which an early warning alert fires |
 | `sentinel.budget.pause_on_limit` | bool | `true` | Pause paid cloud model turns once daily or monthly limit is reached (free local models stay active) |
 | `sentinel.budget.spike_multiplier` | float | `3.0` | Alert when a paid turn costs `>= N` times the recent paid-turn average |
+| `sentinel.alerts.enabled` | bool | `false` | Master toggle for outbound phone/chat security alerts |
+| `sentinel.alerts.notify_on_block` | bool | `true` | Send phone/chat alert when a high-risk action is blocked |
+| `sentinel.alerts.notify_on_emergency` | bool | `true` | Send phone/chat alert when Containment or Kill Switch mode toggles |
+| `sentinel.alerts.notify_on_budget` | bool | `true` | Send phone/chat alert on budget warnings, limits, or spending spikes |
+| `sentinel.alerts.notify_on_approval` | bool | `false` | Send phone/chat alert whenever human approval is needed |
+| `sentinel.alerts.telegram_chat_id` | string \| null | `null` | Telegram chat/user ID to receive SENTINEL alerts |
+| `sentinel.alerts.telegram_bot_token_env` | string | `"TELEGRAM_BOT_TOKEN"` | Environment/.env variable storing Telegram bot token |
+| `sentinel.alerts.discord_webhook_url_env` | string | `"SENTINEL_DISCORD_WEBHOOK_URL"` | Environment/.env variable storing Discord HTTPS webhook URL |
+| `sentinel.alerts.slack_webhook_url_env` | string | `"SENTINEL_SLACK_WEBHOOK_URL"` | Environment/.env variable storing Slack HTTPS webhook URL |
+| `sentinel.alerts.custom_webhook_url_env` | string | `"SENTINEL_ALERT_WEBHOOK_URL"` | Environment/.env variable storing custom HTTPS alert webhook URL |
+| `sentinel.alerts.min_risk_score` | int | `60` | Minimum risk score (`0–100`) required for blocked-tool phone/chat alerts |
 
 ## profiles
 

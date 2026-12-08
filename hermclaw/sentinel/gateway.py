@@ -12,6 +12,7 @@ import structlog
 from hermclaw.security.audit import get_audit_logger
 from hermclaw.security.url_safety import UnsafeURLError, validate_url
 from hermclaw.security.web_policy import WebSearchPolicy
+from hermclaw.sentinel.alerts import AlertNotifier, AlertSettings
 from hermclaw.sentinel.agent_isolation import AgentIsolationManager
 from hermclaw.sentinel.behavior import BehaviorThresholds, BehavioralDeviationDetector
 from hermclaw.sentinel.budget import BudgetGuard, BudgetSettings
@@ -82,6 +83,8 @@ class SentinelGateway:
         thresholds: Optional[BehaviorThresholds] = None,
         protected_paths: Optional[list[str]] = None,
         budget_settings: Optional[BudgetSettings] = None,
+        alert_settings: Optional[AlertSettings] = None,
+        home_provider: Optional[Callable[[], Any]] = None,
         enable_behavior: bool = True,
         enable_memory_guard: bool = True,
         enable_recovery: bool = True,
@@ -146,6 +149,11 @@ class SentinelGateway:
             self.store,
             settings=budget_settings,
             event_emitter=self._emit_event,
+        )
+        self.alert_notifier = (
+            AlertNotifier(settings=alert_settings, home_provider=home_provider)
+            if home_provider is not None
+            else AlertNotifier(settings=alert_settings)
         )
 
     @property
@@ -910,6 +918,11 @@ class SentinelGateway:
         return dna
 
     def _emit_event(self, payload: dict[str, Any]) -> None:
+        if getattr(self, "alert_notifier", None) is not None:
+            try:
+                self.alert_notifier.dispatch_event(payload)
+            except Exception:
+                pass
         if self.event_listener is not None:
             try:
                 self.event_listener(payload)

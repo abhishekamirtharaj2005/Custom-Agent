@@ -528,3 +528,113 @@ async def test_budget_guard_warnings_spikes_and_agent_loop_pause(tmp_path: Path,
             mem.close()
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_alert_notifier_delivery_ssrf_cooldown_and_report_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+    from hermclaw.sentinel.alerts import AlertNotifier, AlertSettings
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tg-bot-token-test")
+    monkeypatch.setenv("SENTINEL_DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/123/abc")
+
+    posted: list[tuple[str, dict]] = []
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+    class _FakeClient:
+        async def post(self, url: str, json=None):
+            posted.append((url, json or {}))
+            return _FakeResp()
+
+    @asynccontextmanager
+    async def _factory():
+        yield _FakeClient()
+
+    notifier = AlertNotifier(
+        settings=AlertSettings(
+            enabled=True,
+            notify_on_block=True,
+            notify_on_emergency=True,
+            telegram_chat_id="998877",
+            min_risk_score=60,
+        ),
+        home_provider=lambda: tmp_path,
+        cooldown_seconds=60.0,
+        client_factory=_factory,
+    )
+
+    status = notifier.get_status()
+    assert status["channels"]["telegram"] is True
+    assert status["channels"]["discord"] is True
+    # Secrets never leak into status payload
+    assert "tg-bot-token-test" not in str(status)
+    assert "discord.com/api/webhooks" not in str(status)
+
+    # Low-risk block ignored when below min_risk_score
+    assert notifier.dispatch_event({"type": "tool_blocked", "tool_name": "shell", "risk_score": 30, "reason": "minor"}) is False
+    # High-risk block dispatches async task and scrubs inline API keys
+    assert notifier.dispatch_event({
+        "type": "tool_blocked",
+        "tool_name": "shell",
+        "risk_score": 85,
+        "reason": "Blocked exfil of sk-ant-api03-verysecretvalue123456",
+    }) is True
+    # Duplicate within cooldown is suppressed
+    assert notifier.dispatch_event({
+        "type": "tool_blocked",
+        "tool_name": "shell",
+        "risk_score": 85,
+        "reason": "Blocked exfil of sk-ant-api03-verysecretvalue123456",
+    }) is False
+
+    await asyncio.sleep(0.05)
+    assert len(posted) == 2
+    assert any("api.telegram.org" in u for u, _ in posted)
+    assert any("discord.com/api/webhooks" in u for u, _ in posted)
+    for _url, body in posted:
+        text = body.get("text") or body.get("content") or ""
+        assert "verysecretvalue" not in text
+
+    # Loopback / HTTP webhook SSRF blocked cleanly
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SENTINEL_DISCORD_WEBHOOK_URL", raising=False)
+    monkeypatch.setenv("SENTINEL_CUSTOM_TEST", "http://127.0.0.1:9999/hook")
+    ssrf_notifier = AlertNotifier(
+        settings=AlertSettings(enabled=True, custom_webhook_url_env="SENTINEL_CUSTOM_TEST"),
+        home_provider=lambda: tmp_path,
+        client_factory=_factory,
+    )
+    res_ssrf = await ssrf_notifier.send_test_alert()
+    assert res_ssrf["ok"] is False
+    assert "custom" in res_ssrf["errors"]
+
+    # Security Report Export (HMAC-signed JSON + CSV formula injection defense)
+    store = SentinelStore(db_path=tmp_path / "sentinel.db", key_path=tmp_path / ".sentinel_key")
+    try:
+        store.append_audit_event(
+            profile="default",
+            agent_id="primary",
+            principal_id="operator",
+            tool_name="shell",
+            requested_action="execute",
+            target_resource="=cmd|' /C calc'!A0",
+            authorization_result="deny",
+            risk_score=90,
+            risk_level="critical",
+            policy_applied="hardline",
+            execution_outcome="blocked",
+            details={"human_summary": "+1+1 dangerous formula"},
+        )
+        rep = store.export_security_report(limit=100)
+        assert rep["chain_verification"]["valid"] is True
+        assert rep["summary"]["blocked_events"] == 1
+        assert len(rep["report_hmac_sha256"]) == 64
+
+        csv_out = store.export_security_report_csv(limit=100)
+        assert "'=cmd" in csv_out
+        assert "'+1+1 dangerous formula" in csv_out
+    finally:
+        store.close()

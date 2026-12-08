@@ -120,6 +120,7 @@ async def build_agent_runtime(
 
     web_policy = WebSearchPolicy.from_config(config.tools)
     gate = build_approval_gate(mode=config.tools.approvals.mode)
+    from hermclaw.sentinel.alerts import AlertSettings
     from hermclaw.sentinel.behavior import BehaviorThresholds
     from hermclaw.sentinel.budget import BudgetSettings
     from hermclaw.sentinel.gateway import SentinelGateway
@@ -142,6 +143,19 @@ async def build_agent_runtime(
             warn_at_percent=config.sentinel.budget.warn_at_percent,
             pause_on_limit=config.sentinel.budget.pause_on_limit,
             spike_multiplier=config.sentinel.budget.spike_multiplier,
+        ),
+        alert_settings=AlertSettings(
+            enabled=config.sentinel.alerts.enabled,
+            notify_on_block=config.sentinel.alerts.notify_on_block,
+            notify_on_emergency=config.sentinel.alerts.notify_on_emergency,
+            notify_on_budget=config.sentinel.alerts.notify_on_budget,
+            notify_on_approval=config.sentinel.alerts.notify_on_approval,
+            telegram_chat_id=config.sentinel.alerts.telegram_chat_id,
+            telegram_bot_token_env=config.sentinel.alerts.telegram_bot_token_env,
+            discord_webhook_url_env=config.sentinel.alerts.discord_webhook_url_env,
+            slack_webhook_url_env=config.sentinel.alerts.slack_webhook_url_env,
+            custom_webhook_url_env=config.sentinel.alerts.custom_webhook_url_env,
+            min_risk_score=config.sentinel.alerts.min_risk_score,
         ),
         thresholds=BehaviorThresholds(
             low_risk=config.sentinel.thresholds.low_risk,
