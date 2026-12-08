@@ -87,6 +87,21 @@ class AgentRuntime:
     async def aclose(self) -> None:
         if self.mcp_manager is not None:
             await self.mcp_manager.close()
+        browser_tool = getattr(self.tool_dispatcher, "_tools", {}).get("browser")
+        if browser_tool is not None and hasattr(browser_tool, "_cleanup"):
+            try:
+                await browser_tool._cleanup()
+            except Exception:
+                pass
+        for tr in [
+            getattr(self.agent, "transport", None),
+            *(getattr(fb, "transport", None) for fb in getattr(self.agent, "fallbacks", [])),
+        ]:
+            if tr is not None and callable(getattr(tr, "aclose", None)):
+                try:
+                    await tr.aclose()
+                except Exception:
+                    pass
         if self.vector_memory is not None:
             self.vector_memory.close()
         if self.rag_engine is not None:

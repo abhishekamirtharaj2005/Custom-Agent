@@ -16,7 +16,7 @@ import structlog
 from hermclaw.config import hermclaw_home
 from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
 from hermclaw.security.threat_detect import ThreatDetector, ThreatLevel
-from hermclaw.security.url_safety import UnsafeURLError, validate_url
+from hermclaw.security.url_safety import UnsafeURLError, is_loopback_http_url, validate_url
 from hermclaw.security.web_policy import WebSearchPolicy
 from hermclaw.sentinel.models import ExecutionContext, GatewayDecision, PermissionRule, RiskFactor
 
@@ -543,7 +543,7 @@ class PermissionEngine:
                     )
 
         # 7. Network / URL / SSRF / bridge_ip validation
-        if not self.network_enabled and operation == "network" and not target_resource.startswith("http://localhost"):
+        if not self.network_enabled and operation == "network" and not is_loopback_http_url(target_resource):
             return GatewayDecision(
                 allowed=False,
                 decision="deny",
@@ -565,10 +565,8 @@ class PermissionEngine:
                 continue
             candidate_u = f"https://{raw_u}" if raw_u.startswith("www.") else raw_u
             if candidate_u.startswith(("http://", "https://", "file://")):
-                # Only explicit localhost preview allowed in local preview paths; block private LAN/metadata SSRF
-                allow_preview = tool_name in ("browser", "browser_vision") and (
-                    candidate_u.startswith(("http://localhost", "http://127.0.0.1"))
-                )
+                # Only explicit loopback preview allowed in local preview paths; block private LAN/metadata SSRF
+                allow_preview = tool_name in ("browser", "browser_vision") and is_loopback_http_url(candidate_u)
                 if self.web_policy is not None and not allow_preview:
                     wdec = self.web_policy.is_url_allowed(
                         candidate_u, for_fetch=True, allow_local_preview=False, check_ssrf=True, record_stats=False

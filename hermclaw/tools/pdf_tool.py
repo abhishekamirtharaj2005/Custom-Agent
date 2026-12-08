@@ -56,12 +56,16 @@ class PDFTool(ToolABC):
             return self._extract_pymupdf(p, action, args)
         except ImportError:
             pass
+        except Exception as exc:
+            return ToolResult(ok=False, output="", error=f"PDF extraction failed: {exc}")
 
         try:
             # Fall back to pdfminer
             return self._extract_pdfminer(p, action, args)
         except ImportError:
             pass
+        except Exception as exc:
+            return ToolResult(ok=False, output="", error=f"PDF extraction failed: {exc}")
 
         # Final fallback: basic binary text extraction
         return self._extract_basic(p, action)
@@ -70,44 +74,42 @@ class PDFTool(ToolABC):
         import fitz  # PyMuPDF
 
         doc = fitz.open(str(path))
+        try:
+            if action == "info":
+                meta = doc.metadata or {}
+                info = {
+                    "pages": doc.page_count,
+                    "title": meta.get("title", ""),
+                    "author": meta.get("author", ""),
+                    "subject": meta.get("subject", ""),
+                    "creator": meta.get("creator", ""),
+                    "producer": meta.get("producer", ""),
+                    "file_size": f"{path.stat().st_size / 1024:.1f} KB",
+                }
+                lines = [f"{k}: {v}" for k, v in info.items() if v]
+                return ToolResult(ok=True, output="\n".join(lines))
 
-        if action == "info":
-            meta = doc.metadata
-            info = {
-                "pages": doc.page_count,
-                "title": meta.get("title", ""),
-                "author": meta.get("author", ""),
-                "subject": meta.get("subject", ""),
-                "creator": meta.get("creator", ""),
-                "producer": meta.get("producer", ""),
-                "file_size": f"{path.stat().st_size / 1024:.1f} KB",
-            }
-            doc.close()
-            lines = [f"{k}: {v}" for k, v in info.items() if v]
-            return ToolResult(ok=True, output="\n".join(lines))
+            elif action == "page":
+                page_num = int(args.get("page_number") or 1)
+                if page_num < 1 or page_num > doc.page_count:
+                    return ToolResult(ok=False, output="", error=f"Page {page_num} out of range (1-{doc.page_count}).")
+                page = doc[page_num - 1]
+                text = page.get_text()
+                return ToolResult(ok=True, output=f"--- Page {page_num} ---\n{text}")
 
-        elif action == "page":
-            page_num = args.get("page_number", 1)
-            if page_num < 1 or page_num > doc.page_count:
-                doc.close()
-                return ToolResult(ok=False, output="", error=f"Page {page_num} out of range (1-{doc.page_count}).")
-            page = doc[page_num - 1]
-            text = page.get_text()
+            else:  # read
+                max_pages = max(1, int(args.get("max_pages") or 50))
+                pages = min(doc.page_count, max_pages)
+                text_parts = []
+                for i in range(pages):
+                    page = doc[i]
+                    text_parts.append(f"--- Page {i+1} ---\n{page.get_text()}")
+                full = "\n\n".join(text_parts)
+                if len(full) > 50000:
+                    full = full[:50000] + "\n... [truncated]"
+                return ToolResult(ok=True, output=full)
+        finally:
             doc.close()
-            return ToolResult(ok=True, output=f"--- Page {page_num} ---\n{text}")
-
-        else:  # read
-            max_pages = args.get("max_pages", 50)
-            pages = min(doc.page_count, max_pages)
-            text_parts = []
-            for i in range(pages):
-                page = doc[i]
-                text_parts.append(f"--- Page {i+1} ---\n{page.get_text()}")
-            doc.close()
-            full = "\n\n".join(text_parts)
-            if len(full) > 50000:
-                full = full[:50000] + "\n... [truncated]"
-            return ToolResult(ok=True, output=full)
 
     def _extract_pdfminer(self, path: Path, action: str, args: dict) -> ToolResult:
         from pdfminer.high_level import extract_text

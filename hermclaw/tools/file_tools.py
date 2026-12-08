@@ -7,6 +7,7 @@ shelling out.  Every operation respects the configured filesystem_scope
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import os
 import re
@@ -81,15 +82,17 @@ class FileReadTool(ToolABC):
 
             start = args.get("start_line")
             end = args.get("end_line")
+            line_start = 0
             if start is not None or end is not None:
-                s = max(1, start or 1) - 1
-                e = min(total, end or total)
+                s = max(1, int(start or 1)) - 1
+                e = min(total, int(end or total))
                 lines = lines[s:e]
+                line_start = s
                 header = f"[{p}] lines {s+1}-{e} of {total}"
             else:
                 header = f"[{p}] {total} lines"
 
-            numbered = [f"{i+1}: {line}" for i, line in enumerate(lines, start=(start or 1) - 1)]
+            numbered = [f"{i+1}: {line}" for i, line in enumerate(lines, start=line_start)]
             return ToolResult(ok=True, output=f"{header}\n" + "\n".join(numbered))
         except PermissionError as exc:
             return ToolResult(ok=False, output="", error=str(exc))
@@ -239,31 +242,58 @@ class ListDirTool(ToolABC):
             if not p.is_dir():
                 return ToolResult(ok=False, output="", error=f"Not a directory: {p}")
 
-            pattern = args.get("pattern", "*")
-            recursive = args.get("recursive", False)
+            pattern = args.get("pattern") or "*"
+            recursive = bool(args.get("recursive", False))
 
-            entries = []
-            items = list(p.rglob(pattern)) if recursive else list(p.glob(pattern))
-            items.sort(key=lambda x: (not x.is_dir(), x.name.lower()))
-
-            for item in items[:200]:  # cap output
-                rel = item.relative_to(p)
-                if item.is_dir():
-                    child_count = sum(1 for _ in item.iterdir()) if item.is_dir() else 0
-                    entries.append(f"  [DIR] {rel}/ ({child_count} items)")
+            def _scan_dir() -> tuple[list[str], int]:
+                skip_dirs = {".git", "node_modules", "__pycache__", ".venv", ".mypy_cache", ".pytest_cache"}
+                collected: list[Path] = []
+                if not recursive:
+                    collected = sorted(p.glob(pattern), key=lambda x: (not x.is_dir(), x.name.lower()))
                 else:
-                    size = item.stat().st_size
-                    if size < 1024:
-                        size_str = f"{size}B"
-                    elif size < 1024 * 1024:
-                        size_str = f"{size/1024:.1f}KB"
+                    for dirpath, dirnames, filenames in os.walk(p):
+                        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+                        dp = Path(dirpath)
+                        for dname in dirnames:
+                            if fnmatch.fnmatch(dname, pattern):
+                                collected.append(dp / dname)
+                                if len(collected) >= 500:
+                                    break
+                        for fname in sorted(filenames):
+                            if fnmatch.fnmatch(fname, pattern):
+                                collected.append(dp / fname)
+                                if len(collected) >= 500:
+                                    break
+                        if len(collected) >= 500:
+                            break
+                total_seen = len(collected)
+                out_entries: list[str] = []
+                for item in collected[:200]:
+                    rel = item.relative_to(p)
+                    if item.is_dir():
+                        try:
+                            child_count = sum(1 for _ in item.iterdir())
+                        except OSError:
+                            child_count = 0
+                        out_entries.append(f"  [DIR] {rel}/ ({child_count} items)")
                     else:
-                        size_str = f"{size/1024/1024:.1f}MB"
-                    entries.append(f"  [FILE] {rel} ({size_str})")
+                        try:
+                            size = item.stat().st_size
+                        except OSError:
+                            size = 0
+                        if size < 1024:
+                            size_str = f"{size}B"
+                        elif size < 1024 * 1024:
+                            size_str = f"{size/1024:.1f}KB"
+                        else:
+                            size_str = f"{size/1024/1024:.1f}MB"
+                        out_entries.append(f"  [FILE] {rel} ({size_str})")
+                return out_entries, total_seen
 
+            entries, total_seen = await asyncio.to_thread(_scan_dir)
             header = f"[{p}] {len(entries)} items"
-            if len(items) > 200:
-                header += f" (showing 200 of {len(items)})"
+            if total_seen > 200:
+                header += f" (showing 200 of {total_seen}+)"
             return ToolResult(ok=True, output=header + "\n" + "\n".join(entries))
         except PermissionError as exc:
             return ToolResult(ok=False, output="", error=str(exc))
@@ -321,32 +351,47 @@ class GrepSearchTool(ToolABC):
             except re.error as exc:
                 return ToolResult(ok=False, output="", error=f"Invalid regex: {exc}")
 
-            matches = []
-            files = [p] if p.is_file() else list(p.rglob(include_glob or "*"))
+            def _search_files() -> list[str]:
+                skip_dirs = {".git", "node_modules", "__pycache__", ".venv", ".mypy_cache", ".pytest_cache"}
+                found: list[str] = []
 
-            # Binary detection heuristic
-            def _is_text(fp: Path) -> bool:
-                try:
-                    with open(fp, "rb") as f:
-                        chunk = f.read(1024)
-                        return b"\x00" not in chunk
-                except Exception:
-                    return False
+                def _is_text(fp: Path) -> bool:
+                    try:
+                        with open(fp, "rb") as f:
+                            return b"\x00" not in f.read(1024)
+                    except Exception:
+                        return False
 
-            for fp in files:
-                if not fp.is_file() or not _is_text(fp):
-                    continue
-                try:
-                    for i, line in enumerate(fp.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                def _scan_file(fp: Path) -> None:
+                    if len(found) >= 50 or not fp.is_file() or not _is_text(fp):
+                        return
+                    try:
+                        text_val = fp.read_text(encoding="utf-8", errors="replace")
+                    except Exception:
+                        return
+                    rel = fp.relative_to(p) if p.is_dir() else fp.name
+                    for i, line in enumerate(text_val.splitlines(), 1):
                         if pattern.search(line):
-                            rel = fp.relative_to(p) if p.is_dir() else fp.name
-                            matches.append(f"  {rel}:{i}: {line.rstrip()}")
-                            if len(matches) >= 50:
-                                break
-                except Exception:
-                    continue
-                if len(matches) >= 50:
-                    break
+                            found.append(f"  {rel}:{i}: {line.rstrip()}")
+                            if len(found) >= 50:
+                                return
+
+                if p.is_file():
+                    _scan_file(p)
+                    return found
+
+                glob_pat = include_glob or "*"
+                for dirpath, dirnames, filenames in os.walk(p):
+                    dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+                    dp = Path(dirpath)
+                    for fname in sorted(filenames):
+                        if fnmatch.fnmatch(fname, glob_pat):
+                            _scan_file(dp / fname)
+                            if len(found) >= 50:
+                                return found
+                return found
+
+            matches = await asyncio.to_thread(_search_files)
 
             if not matches:
                 return ToolResult(ok=True, output="No matches found.")

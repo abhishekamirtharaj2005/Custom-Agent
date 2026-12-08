@@ -302,7 +302,9 @@ class BrowserTool(ToolABC):
                 return ToolResult(ok=False, output="", error="'url' is required for navigate.")
             if not nav_url.startswith(("http://", "https://", "file://")):
                 nav_url = f"https://{nav_url}"
-            is_local_prev = nav_url.startswith(("http://localhost", "http://127.0.0.1"))
+            from hermclaw.security.url_safety import UnsafeURLError, is_loopback_http_url, validate_url
+
+            is_local_prev = is_loopback_http_url(nav_url)
             if self._web_policy is not None:
                 decision = self._web_policy.is_url_allowed(
                     nav_url, for_fetch=True, allow_local_preview=is_local_prev, check_ssrf=(not is_local_prev)
@@ -315,8 +317,6 @@ class BrowserTool(ToolABC):
                         metadata={"mode": decision.mode, "blocked": True},
                     )
             elif not is_local_prev:
-                from hermclaw.security.url_safety import UnsafeURLError, validate_url
-
                 try:
                     validate_url(nav_url, allow_private=False)
                 except UnsafeURLError as exc:
@@ -335,7 +335,7 @@ class BrowserTool(ToolABC):
                 await self._page.goto(nav_url, wait_until="domcontentloaded")
                 current_url = self._page.url
                 if current_url and current_url != nav_url:
-                    is_redir_local = current_url.startswith(("http://localhost", "http://127.0.0.1"))
+                    is_redir_local = is_loopback_http_url(current_url)
                     if self._web_policy is not None:
                         redirect_decision = self._web_policy.is_url_allowed(
                             current_url, for_fetch=True, allow_local_preview=is_redir_local, check_ssrf=(not is_redir_local)
@@ -384,6 +384,7 @@ class BrowserTool(ToolABC):
 
                 # Capture marked screenshot
                 save_path = args.get("path") or str(self._default_screenshot_path("marked_"))
+                Path(save_path).parent.mkdir(parents=True, exist_ok=True)
                 await self._page.screenshot(path=save_path, full_page=False)
 
                 # Format human & LLM readable element list

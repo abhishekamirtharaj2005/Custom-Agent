@@ -108,3 +108,9 @@ class AnthropicTransport(ProviderTransport):
             logger.warning("transport.retrying", provider="anthropic", attempt=attempt, backoff_s=round(backoff, 2))
             await asyncio.sleep(backoff)
         raise TransportError(f"Anthropic request failed after retries: {last_exc}")
+
+    async def aclose(self) -> None:
+        try:
+            await self._client.close()
+        except Exception:
+            pass

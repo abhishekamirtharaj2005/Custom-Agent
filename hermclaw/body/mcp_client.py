@@ -97,10 +97,15 @@ class McpToolAdapter(ToolABC):
             )
         safe_server = "".join(c if (c.isalnum() or c in "-_") else "_" for c in self.server_name)
         safe_tool = "".join(c if (c.isalnum() or c in "-_") else "_" for c in self._mcp_tool.name)
+        schema = (
+            getattr(self._mcp_tool, "input_schema", None)
+            or getattr(self._mcp_tool, "inputSchema", None)
+            or {"type": "object", "properties": {}}
+        )
         return ToolSpec(
             name=f"mcp__{safe_server}__{safe_tool}",
             description=safe_desc,
-            parameters=self._mcp_tool.input_schema or {"type": "object", "properties": {}},
+            parameters=schema,
             requires_approval_gate=True,
         )
 
@@ -147,35 +152,43 @@ class McpClientManager:
         return list(self._tools)
 
     async def _connect_one(self, server: Any) -> None:
-        if server.transport == "stdio":
-            if not server.command:
-                raise ValueError(f"MCP server {server.name!r}: transport=stdio requires 'command'")
-            from hermclaw.tools.backends.local import scoped_env
+        server_stack = AsyncExitStack()
+        try:
+            if server.transport == "stdio":
+                if not server.command or not str(server.command).strip():
+                    raise ValueError(f"MCP server {server.name!r}: transport=stdio requires 'command'")
+                from hermclaw.tools.backends.local import scoped_env
 
-            parts = _split_stdio_command(server.command)
-            params = StdioServerParameters(command=parts[0], args=parts[1:], env=scoped_env())
-            read, write = await self._exit_stack.enter_async_context(stdio_client(params))
-        elif server.transport == "sse":
-            if not server.url:
-                raise ValueError(f"MCP server {server.name!r}: transport=sse requires 'url'")
-            from urllib.parse import urlparse
-            from hermclaw.security.url_safety import validate_url
+                parts = _split_stdio_command(server.command)
+                if not parts:
+                    raise ValueError(f"MCP server {server.name!r}: empty stdio command")
+                params = StdioServerParameters(command=parts[0], args=parts[1:], env=scoped_env())
+                read, write = await server_stack.enter_async_context(stdio_client(params))
+            elif server.transport == "sse":
+                if not server.url:
+                    raise ValueError(f"MCP server {server.name!r}: transport=sse requires 'url'")
+                from urllib.parse import urlparse
+                from hermclaw.security.url_safety import validate_url
 
-            parsed = urlparse(server.url)
-            allow_loopback = (parsed.hostname or "").lower() in ("localhost", "127.0.0.1", "::1")
-            validate_url(server.url, allow_private=allow_loopback)
-            read, write = await self._exit_stack.enter_async_context(sse_client(server.url))
-        else:
-            raise ValueError(f"Unknown MCP transport for server {server.name!r}: {server.transport}")
+                parsed = urlparse(server.url)
+                allow_loopback = (parsed.hostname or "").lower() in ("localhost", "127.0.0.1", "::1")
+                validate_url(server.url, allow_private=allow_loopback)
+                read, write = await server_stack.enter_async_context(sse_client(server.url))
+            else:
+                raise ValueError(f"Unknown MCP transport for server {server.name!r}: {server.transport}")
 
-        session = await self._exit_stack.enter_async_context(ClientSession(read, write))
-        await session.initialize()
-        self._sessions[server.name] = session
+            session = await server_stack.enter_async_context(ClientSession(read, write))
+            await session.initialize()
+            tools_result = await session.list_tools()
 
-        tools_result = await session.list_tools()
-        for t in tools_result.tools:
-            self._tools.append(McpToolAdapter(session, t, server.name))
-        logger.info("mcp.connected", server=server.name, tool_count=len(tools_result.tools))
+            self._exit_stack.push_async_exit(server_stack.pop_all())
+            self._sessions[server.name] = session
+            for t in tools_result.tools:
+                self._tools.append(McpToolAdapter(session, t, server.name))
+            logger.info("mcp.connected", server=server.name, tool_count=len(tools_result.tools))
+        except Exception:
+            await server_stack.aclose()
+            raise
 
     def session(self, server_name: str) -> Optional[ClientSession]:
         return self._sessions.get(server_name)

@@ -638,3 +638,96 @@ async def test_alert_notifier_delivery_ssrf_cooldown_and_report_export(tmp_path:
         assert "'+1+1 dangerous formula" in csv_out
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_codebase_hardening_ssrf_mcp_patch_git_and_schema(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from hermclaw.body.mcp_server import MCPServer
+    from hermclaw.body.scheduler import HermclawScheduler, ProfileRuntime, parse_duration
+    from hermclaw.brain.transports.gemini import GeminiTransport
+    from hermclaw.security.url_safety import is_loopback_http_url
+    from hermclaw.tools.base import ToolSpec
+    from hermclaw.tools.git_tool import GitTool
+    from hermclaw.tools.patch_tool import apply_unified_diff
+
+    # 1. SSRF loopback prefix spoof check
+    assert is_loopback_http_url("http://127.0.0.1:8080/app") is True
+    assert is_loopback_http_url("http://[::1]:3000/") is True
+    assert is_loopback_http_url("http://localhost.evil.com/steal") is False
+    assert is_loopback_http_url("http://127.0.0.1.nip.io/steal") is False
+
+    store = SentinelStore(db_path=tmp_path / "sentinel.db", key_path=tmp_path / ".sentinel_key")
+    try:
+        gw = SentinelGateway(store=store, filesystem_scope=str(tmp_path), network_enabled=False)
+        ok_spoof, _ = gw.check_url_safety("http://localhost.evil.com/", allow_local_preview=True)
+        assert ok_spoof is False
+        ok_real, _ = gw.check_url_safety("http://127.0.0.1:8080/", allow_local_preview=True)
+        assert ok_real is True
+        perm_spoof = await gw.permissions.evaluate(
+            tool_name="browser",
+            args={"url": "http://localhost.evil.com/steal"},
+            parameters={"type": "object", "required": ["url"]},
+            context=ExecutionContext(agent_id="primary", principal_id="owner"),
+        )
+        assert perm_spoof.allowed is False
+    finally:
+        store.close()
+
+    # 2. MCPServer handles null params & notification frames per JSON-RPC 2.0
+    srv = MCPServer(SimpleNamespace(specs=lambda: []))
+    init_res = await srv.handle_message({"method": "initialize", "id": 1, "params": None})
+    assert init_res and "result" in init_res
+    assert await srv.handle_message({"method": "notifications/unknown", "params": None}) is None
+
+    # 3. PatchTool supports -0,0 creation hunks and CRLF comparison
+    created = apply_unified_diff("", "@@ -0,0 +1,2 @@\n+hello\n+world\n")
+    assert created == "hello\nworld\n"
+    crlf_patched = apply_unified_diff("alpha\r\nbeta\r\n", "@@ -1,2 +1,2 @@\n-alpha\n+alpha2\n beta\n")
+    assert "alpha2" in crlf_patched
+
+    # 4. Gemini schema sanitizer flattens list types & nested additionalProperties
+    decls = GeminiTransport._to_gemini_tools([
+        ToolSpec(
+            name="demo",
+            description="demo",
+            parameters={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "items_arg": {"type": ["array", "string"]},
+                },
+            },
+        )
+    ])
+    schema_out = decls[0]["functionDeclarations"][0]["parameters"]
+    assert "additionalProperties" not in schema_out
+    assert schema_out["properties"]["items_arg"]["type"] == "array"
+    assert "items" in schema_out["properties"]["items_arg"]
+
+    # 5. GitTool rejects flag injection on branch names
+    gt = GitTool(default_cwd=str(tmp_path))
+    branch_err = await gt.execute({"action": "branch", "branch_name": "--help"})
+    assert branch_err.ok is False
+
+    # 6. FileReadTool bounds start_line <= 0 properly
+    sample_f = tmp_path / "sample.txt"
+    sample_f.write_text("first\nsecond\n", encoding="utf-8")
+    fr = FileReadTool(filesystem_scope=str(tmp_path))
+    fr_res = await fr.execute({"path": str(sample_f), "start_line": 0})
+    assert fr_res.ok is True and "1: first" in fr_res.output
+
+    # 7. Scheduler validates duration & prunes disabled heartbeat / stale cron jobs
+    with pytest.raises(ValueError):
+        parse_duration("0s")
+    sched = HermclawScheduler()
+    pr = ProfileRuntime(profile="default", agent=None, channels={}, default_channel="cli", default_reply_to="")  # type: ignore[arg-type]
+    hb_on = SimpleNamespace(enabled=True, every="10m")
+    hb_off = SimpleNamespace(enabled=False, every="10m")
+    job_a = SimpleNamespace(id="job_a", cron="* * * * *", prompt="hi")
+    sched.register_profile(pr, hb_on, [job_a])
+    assert sched._scheduler.get_job("heartbeat:default") is not None
+    assert sched._scheduler.get_job("job_a") is not None
+    sched.register_profile(pr, hb_off, [])
+    assert sched._scheduler.get_job("heartbeat:default") is None
+    assert sched._scheduler.get_job("job_a") is None

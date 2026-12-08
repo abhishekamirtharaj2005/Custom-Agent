@@ -355,6 +355,7 @@ class SpotifyTool(ToolABC):
                         headers=headers,
                         params={"q": args.get("query", ""), "type": "track", "limit": 5},
                     )
+                    resp.raise_for_status()
                     tracks = resp.json().get("tracks", {}).get("items", [])
                     results = [f"🎵 {t['name']} — {t['artists'][0]['name']} ({t['uri']})" for t in tracks]
                     return ToolResult(ok=True, output="\n".join(results) or "No tracks found.")
@@ -363,6 +364,7 @@ class SpotifyTool(ToolABC):
                     resp = await client.get("https://api.spotify.com/v1/me/player/currently-playing", headers=headers)
                     if resp.status_code == 204:
                         return ToolResult(ok=True, output="Nothing currently playing.")
+                    resp.raise_for_status()
                     data = resp.json()
                     item = data.get("item", {})
                     return ToolResult(ok=True, output=f"🎵 {item.get('name', '')} — {item.get('artists', [{}])[0].get('name', '')}")
@@ -379,6 +381,7 @@ class SpotifyTool(ToolABC):
                         resp = await client.put(f"https://api.spotify.com{path}", headers=headers)
                     else:
                         resp = await client.post(f"https://api.spotify.com{path}", headers=headers)
+                    resp.raise_for_status()
                     return ToolResult(ok=True, output=f"Spotify: {action} ✅")
 
             return ToolResult(ok=False, output="", error=f"Unknown action: {action}")
@@ -437,6 +440,7 @@ class HomeAssistantTool(ToolABC):
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 if action == "list_entities":
                     resp = await client.get(f"{ha_url}/api/states", headers=headers)
+                    resp.raise_for_status()
                     entities = resp.json()
                     lines = [f"{e['entity_id']}: {e['state']}" for e in entities[:30]]
                     return ToolResult(ok=True, output="\n".join(lines))
@@ -446,6 +450,7 @@ class HomeAssistantTool(ToolABC):
                     if not safe_seg.match(entity_id):
                         return ToolResult(ok=False, output="", error=f"Invalid entity_id: {entity_id!r}")
                     resp = await client.get(f"{ha_url}/api/states/{entity_id}", headers=headers)
+                    resp.raise_for_status()
                     data = resp.json()
                     return ToolResult(ok=True, output=f"{entity_id}: {data.get('state', 'unknown')}")
 
@@ -458,6 +463,7 @@ class HomeAssistantTool(ToolABC):
                         f"{ha_url}/api/services/{domain}/{action}",
                         headers=headers, json={"entity_id": entity_id},
                     )
+                    resp.raise_for_status()
                     return ToolResult(ok=True, output=f"✅ {action} {entity_id}")
 
                 elif action == "call_service":
@@ -470,6 +476,7 @@ class HomeAssistantTool(ToolABC):
                         f"{ha_url}/api/services/{domain}/{service}",
                         headers=headers, json=data,
                     )
+                    resp.raise_for_status()
                     return ToolResult(ok=True, output=f"✅ Called {domain}.{service}")
 
             return ToolResult(ok=False, output="", error=f"Unknown action: {action}")
@@ -844,6 +851,8 @@ class SonosTool(ToolABC):
                     return ToolResult(ok=True, output="\n".join(lines), metadata={"simulated": False, "queue": titles})
                 elif action == "group":
                     coordinator_name = str(args.get("group_with") or "").strip()
+                    if not coordinator_name:
+                        return ToolResult(ok=False, output="", error="'group_with' speaker room name is required.")
                     speakers_all = discovered_cache or await discover_sonos_speakers(timeout=1.2)
                     coord = next((s for s in speakers_all if coordinator_name.lower() in s["room"].lower() and s.get("udn")), None)
                     if coord is None:

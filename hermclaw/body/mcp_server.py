@@ -51,7 +51,13 @@ class MCPServer:
         """Process a single JSON-RPC message and return the response."""
         method = message.get("method", "")
         msg_id = message.get("id")
-        params = message.get("params", {})
+        raw_params = message.get("params")
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        else:
+            return None if msg_id is None else self._error(msg_id, -32602, "Invalid params: expected object")
 
         if method == "initialize":
             return self._handle_initialize(msg_id, params)
@@ -69,6 +75,8 @@ class MCPServer:
         elif method == "ping":
             return self._success(msg_id, {})
         else:
+            if msg_id is None:
+                return None  # JSON-RPC 2.0 notifications must not receive responses
             return self._error(msg_id, -32601, f"Method not found: {method}")
 
     def _handle_initialize(self, msg_id: Any, params: dict) -> dict:
@@ -113,8 +121,9 @@ class MCPServer:
         """Execute a tool call through ToolDispatcher inside an untrusted external MCP context."""
         from hermclaw.sentinel.models import ExecutionContext, TrustLevel, use_execution_context
 
-        name = str(params.get("name", ""))
-        arguments = params.get("arguments", {})
+        name = str(params.get("name") or "")
+        raw_args = params.get("arguments")
+        arguments = raw_args if isinstance(raw_args, dict) else {}
         if not self._is_tool_exposed(name):
             return self._success(msg_id, {
                 "content": [{"type": "text", "text": f"Tool '{name}' is not exposed over external MCP server."}],

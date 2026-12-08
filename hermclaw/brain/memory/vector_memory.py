@@ -10,6 +10,7 @@ Falls back to keyword search (FTS5) if no embedding provider is available.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import sqlite3
@@ -85,6 +86,12 @@ class VectorMemory:
         self._embedding_model = "nomic-embed-text" if embedding_provider == "ollama" else "text-embedding-3-small"
         self._chat_model_name = chat_model_name  # fallback model for embeddings
         self._embed_warned = False  # only warn once about embedding failures
+        self._http_client: Optional[httpx.AsyncClient] = None
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(timeout=20.0)
+        return self._http_client
 
     def _ensure_provenance_columns(self) -> None:
         cols = {r["name"] for r in self._db.execute("PRAGMA table_info(memory_vectors)").fetchall()}
@@ -97,6 +104,13 @@ class VectorMemory:
         self._db.commit()
 
     def close(self) -> None:
+        if self._http_client is not None and not self._http_client.is_closed:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._http_client.aclose())
+            except RuntimeError:
+                pass
+            self._http_client = None
         self._db.close()
 
     async def _get_embedding(self, text: str) -> Optional[list[float]]:
@@ -113,16 +127,20 @@ class VectorMemory:
         return None
 
     async def _ollama_embed(self, text: str) -> list[float]:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            # Try /api/embeddings first (standard Ollama API)
-            for endpoint, payload_key, response_key in [
-                ("/api/embeddings", "prompt", "embedding"),
-                ("/api/embed", "input", "embeddings"),
-            ]:
+        client = self._get_http_client()
+        models = [self._embedding_model]
+        if self._chat_model_name and self._chat_model_name != self._embedding_model:
+            models.append(self._chat_model_name)
+        endpoints = (
+            ("/api/embeddings", "prompt", "embedding"),
+            ("/api/embed", "input", "embeddings"),
+        )
+        for model_name in models:
+            for endpoint, payload_key, response_key in endpoints:
                 try:
                     resp = await client.post(
                         f"http://localhost:11434{endpoint}",
-                        json={"model": self._embedding_model, payload_key: text},
+                        json={"model": model_name, payload_key: text},
                     )
                     if resp.status_code == 404:
                         continue
@@ -134,41 +152,22 @@ class VectorMemory:
                 except httpx.HTTPStatusError:
                     continue
 
-            # Last resort: try using the user's chat model for embeddings
-            for endpoint, payload_key, response_key in [
-                ("/api/embeddings", "prompt", "embedding"),
-                ("/api/embed", "input", "embeddings"),
-            ]:
-                try:
-                    resp = await client.post(
-                        f"http://localhost:11434{endpoint}",
-                        json={"model": self._chat_model_name, payload_key: text},
-                    )
-                    if resp.status_code == 404:
-                        continue
-                    resp.raise_for_status()
-                    data = resp.json()
-                    result = data.get(response_key, [])
-                    if isinstance(result, list) and result:
-                        return result if isinstance(result[0], float) else result[0]
-                except httpx.HTTPStatusError:
-                    continue
-
-            raise RuntimeError("No Ollama embedding endpoint available")
+        raise RuntimeError("No Ollama embedding endpoint available")
 
     async def _openai_embed(self, text: str) -> list[float]:
         import os
         api_key = os.environ.get("OPENAI_API_KEY", "")
         if not api_key:
             raise ValueError("OPENAI_API_KEY not set")
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                "https://api.openai.com/v1/embeddings",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={"model": self._embedding_model, "input": text},
-            )
-            resp.raise_for_status()
-            return resp.json()["data"][0]["embedding"]
+        client = self._get_http_client()
+        resp = await client.post(
+            "https://api.openai.com/v1/embeddings",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={"model": self._embedding_model, "input": text},
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        return resp.json()["data"][0]["embedding"]
 
     async def store(self, content: str, category: str = "general", metadata: Optional[dict] = None) -> str:
         """Store a memory with optional embedding, avoiding duplicates."""

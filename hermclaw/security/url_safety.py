@@ -100,6 +100,18 @@ def validate_url(url: str, *, allow_private: bool = False) -> str:
     return url
 
 
+def is_loopback_http_url(url: str) -> bool:
+    """Return True strictly for genuine http/https loopback hosts (never prefix-spoofed domains)."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except Exception:
+        return False
+    if (parsed.scheme or "").lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
 def is_safe_url(url: str, *, allow_private: bool = False) -> bool:
     """Non-throwing variant: returns True if URL passes validation."""
     try:

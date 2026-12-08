@@ -80,7 +80,7 @@ def apply_unified_diff(original: str, patch_text: str) -> str:
     # Apply hunks in reverse order to preserve line numbers
     offset = 0
     for hunk in hunks:
-        start = hunk["old_start"] - 1 + offset  # 0-indexed
+        start = max(0, (hunk["old_start"] - 1) if hunk["old_start"] > 0 else 0) + offset  # 0-indexed
         removed = []
         added = []
 
@@ -96,8 +96,8 @@ def apply_unified_diff(original: str, patch_text: str) -> str:
         # Verify the removed lines match
         actual = lines[start:start + len(removed)]
         for i, (expected, got) in enumerate(zip(removed, actual)):
-            exp_s = expected.rstrip("\n")
-            got_s = got.rstrip("\n")
+            exp_s = expected.rstrip("\r\n")
+            got_s = got.rstrip("\r\n")
             if exp_s != got_s:
                 raise ValueError(
                     f"Patch mismatch at line {start + i + 1}: "

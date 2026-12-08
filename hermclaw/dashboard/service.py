@@ -1991,16 +1991,11 @@ class DashboardService:
         runtime = await self.get_runtime()
         config_res = load_config(self.config_path)
         model_name = config_res.config.brain.model.model_name if config_res.config else "default"
-        sid = await runtime.memory_store.a_create_session(channel="web-dashboard", model=model_name)
-        if title:
-            paths = self.pm.ensure_profile(self.profile)
-            conn = sqlite3.connect(str(paths.state_db))
-            try:
-                conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, sid))
-                conn.commit()
-            finally:
-                conn.close()
-        return sid
+        return await runtime.memory_store.a_create_session(
+            channel="web-dashboard",
+            model=model_name,
+            title=title,
+        )
 
     def _build_turn_payload(self, session_id: str, turn_result: Any, elapsed: float) -> dict[str, Any]:
         tools_executed = []
@@ -2183,18 +2178,21 @@ class DashboardService:
 
     async def delete_session(self, session_id: str) -> bool:
         """Delete a session from state.db."""
+        from hermclaw.brain.memory.store import MemoryStore
+
+        rt = getattr(self, "_runtime", None)
+        if rt is not None and getattr(rt, "memory_store", None) is not None:
+            return await rt.memory_store.a_delete_session(session_id)
+
         paths = self.pm.ensure_profile(self.profile)
-        conn = sqlite3.connect(str(paths.state_db))
+        store = MemoryStore(paths.state_db)
         try:
-            conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-            conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-            conn.commit()
-            return True
+            return await store.a_delete_session(session_id)
         except Exception as exc:
             logger.error("session.delete_error", error=str(exc))
             return False
         finally:
-            conn.close()
+            store.close()
 
     # ------------------------------------------------------------------
     # Skills & Reflection

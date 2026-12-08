@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import colorsys
 import html
+import ipaddress
 import json
 import os
 import platform

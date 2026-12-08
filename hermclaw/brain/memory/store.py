@@ -156,6 +156,13 @@ class MemoryStore:
             self._conn.execute("UPDATE sessions SET ended_at = ? WHERE id = ?", (_now_iso(), session_id))
             self._conn.commit()
 
+    def delete_session(self, session_id: str) -> bool:
+        with self._lock:
+            self._conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            self._conn.commit()
+            return True
+
     def update_session_usage(self, session_id: str, token_delta: int = 0, cost_usd_delta: float = 0.0) -> None:
         with self._lock:
             self._conn.execute(
@@ -504,3 +511,6 @@ class MemoryStore:
 
     async def a_get_spend_snapshot(self) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_spend_snapshot)
+
+    async def a_delete_session(self, session_id: str) -> bool:
+        return await asyncio.to_thread(self.delete_session, session_id)

@@ -138,8 +138,29 @@ class GeminiTransport(ProviderTransport):
 
         return contents, system_instruction
 
-    @staticmethod
-    def _to_gemini_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
+    @classmethod
+    def _sanitize_schema(cls, schema: Any) -> Any:
+        if not isinstance(schema, dict):
+            return schema
+        out: dict[str, Any] = {}
+        for k, v in schema.items():
+            if k in ("additionalProperties", "$schema"):
+                continue
+            if k == "type" and isinstance(v, list):
+                non_null = [t for t in v if t != "null"]
+                out[k] = non_null[0] if non_null else "string"
+            elif k == "properties" and isinstance(v, dict):
+                out[k] = {pk: cls._sanitize_schema(pv) for pk, pv in v.items()}
+            elif k == "items" and isinstance(v, dict):
+                out[k] = cls._sanitize_schema(v)
+            else:
+                out[k] = v
+        if out.get("type") == "array" and "items" not in out:
+            out["items"] = {"type": "string"}
+        return out
+
+    @classmethod
+    def _to_gemini_tools(cls, tools: list[ToolSpec]) -> list[dict[str, Any]]:
         """Convert tool specs to Gemini function declarations."""
         declarations = []
         for t in tools:
@@ -148,9 +169,7 @@ class GeminiTransport(ProviderTransport):
                 "description": t.description,
             }
             if t.parameters:
-                params = dict(t.parameters)
-                params.pop("additionalProperties", None)
-                decl["parameters"] = params
+                decl["parameters"] = cls._sanitize_schema(t.parameters)
             declarations.append(decl)
         return [{"functionDeclarations": declarations}]
 

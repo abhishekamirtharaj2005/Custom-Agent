@@ -10,7 +10,7 @@ from typing import Any, Callable, Coroutine, Optional
 import structlog
 
 from hermclaw.security.audit import get_audit_logger
-from hermclaw.security.url_safety import UnsafeURLError, validate_url
+from hermclaw.security.url_safety import UnsafeURLError, is_loopback_http_url, validate_url
 from hermclaw.security.web_policy import WebSearchPolicy
 from hermclaw.sentinel.alerts import AlertNotifier, AlertSettings
 from hermclaw.sentinel.agent_isolation import AgentIsolationManager
@@ -196,6 +196,8 @@ class SentinelGateway:
         )
         key = f"{context.session_id or 'default'}:{context.agent_id}"
         self._active_turn_locks[key] = lock
+        while len(self._active_turn_locks) > 256:
+            self._active_turn_locks.pop(next(iter(self._active_turn_locks)))
         context.intent_lock_id = lock.lock_id
         self.store.append_audit_event(
             profile=context.profile,
@@ -281,7 +283,8 @@ class SentinelGateway:
     def check_url_safety(self, url: str, *, allow_local_preview: bool = False) -> tuple[bool, str]:
         """Validate outbound URL across WebSearchPolicy and SSRF guards."""
         wp = self.permissions.web_policy
-        if wp is not None and not allow_local_preview:
+        is_local_prev = allow_local_preview and is_loopback_http_url(url)
+        if wp is not None and not is_local_prev:
             dec = wp.is_url_allowed(
                 url,
                 for_fetch=True,
@@ -290,9 +293,9 @@ class SentinelGateway:
                 record_stats=False,
             )
             return dec.allowed, dec.reason
-        if not self.permissions.network_enabled and not allow_local_preview:
+        if not self.permissions.network_enabled and not is_local_prev:
             return False, "Network access is disabled (`tools.network_enabled: false`)."
-        if allow_local_preview and url.startswith(("http://localhost", "http://127.0.0.1")):
+        if is_local_prev:
             return True, ""
         try:
             validate_url(url, allow_private=False)
@@ -852,6 +855,8 @@ class SentinelGateway:
         self._turn_dna_chains.setdefault(turn_key, []).append(dna)
         if len(self._turn_dna_chains[turn_key]) > 20:
             self._turn_dna_chains[turn_key] = self._turn_dna_chains[turn_key][-20:]
+        while len(self._turn_dna_chains) > 256:
+            self._turn_dna_chains.pop(next(iter(self._turn_dna_chains)))
 
         risk_score = decision.risk_score
         risk_level = decision.risk_level

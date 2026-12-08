@@ -203,9 +203,15 @@ class Gateway:
             except (asyncio.CancelledError, Exception):
                 pass
         for adapter in list(self.channels.values()):
-            await adapter.stop()
+            try:
+                await adapter.stop()
+            except Exception as exc:
+                logger.warning("gateway.adapter_stop_failed", error=str(exc))
         for runtime in list(self.runtimes.values()):
-            await runtime.aclose()
+            try:
+                await runtime.aclose()
+            except Exception as exc:
+                logger.warning("gateway.runtime_close_failed", error=str(exc))
         self.scheduler.shutdown()
         logger.info("gateway.stopped")
 
@@ -240,8 +246,9 @@ class Gateway:
         enabled_before = _enabled_channel_names(previous.body.channels) if previous else set()
 
         for name in enabled_before - enabled_now:
-            await self.channels[name].stop()
-            del self.channels[name]
+            old_adapter = self.channels.pop(name, None)
+            if old_adapter is not None:
+                await old_adapter.stop()
 
         changed = set()
         if previous:
@@ -249,7 +256,9 @@ class Gateway:
                 if _channel_config_for(new_config.body.channels, name) != _channel_config_for(previous.body.channels, name):
                     changed.add(name)
         for name in changed:
-            await self.channels[name].stop()
+            changed_adapter = self.channels.pop(name, None)
+            if changed_adapter is not None:
+                await changed_adapter.stop()
 
         to_start = (enabled_now - enabled_before) | changed
         if not to_start:

@@ -49,7 +49,10 @@ def parse_duration(text: str) -> int:
     if not match:
         raise ValueError(f"Invalid duration {text!r} -- expected e.g. '30m', '2h', '45s', '1d'")
     value, unit = match.groups()
-    return int(value) * _UNIT_SECONDS[unit]
+    seconds = int(value) * _UNIT_SECONDS[unit]
+    if seconds <= 0:
+        raise ValueError(f"Duration must be positive, got {text!r}")
+    return seconds
 
 
 def resolve_heartbeat_interval_s(
@@ -95,6 +98,7 @@ class HermclawScheduler:
         self._scheduler = AsyncIOScheduler()
         self._profiles: dict[str, ProfileRuntime] = {}
         self._heartbeat_job_ids: dict[str, str] = {}
+        self._cron_job_ids: dict[str, set[str]] = {}
 
     def start(self) -> None:
         if not self._scheduler.running:
@@ -106,22 +110,39 @@ class HermclawScheduler:
 
     def register_profile(self, runtime: ProfileRuntime, heartbeat_config: Any, jobs: list[Any]) -> None:
         self._profiles[runtime.profile] = runtime
+        hb_id = f"heartbeat:{runtime.profile}"
 
         if heartbeat_config.enabled:
             interval_s = resolve_heartbeat_interval_s(heartbeat_config)
-            job_id = f"heartbeat:{runtime.profile}"
             self._scheduler.add_job(
                 self._run_heartbeat, "interval", seconds=interval_s,
-                args=[runtime.profile, heartbeat_config], id=job_id, replace_existing=True,
+                args=[runtime.profile, heartbeat_config], id=hb_id, replace_existing=True,
             )
-            self._heartbeat_job_ids[runtime.profile] = job_id
+            self._heartbeat_job_ids[runtime.profile] = hb_id
+        else:
+            old_hb = self._heartbeat_job_ids.pop(runtime.profile, None)
+            if old_hb:
+                try:
+                    self._scheduler.remove_job(old_hb)
+                except Exception:
+                    pass
 
+        new_cron_ids: set[str] = set()
         for i, job_cfg in enumerate(jobs):
             job_id = job_cfg.id or f"job:{runtime.profile}:{i}"
+            new_cron_ids.add(job_id)
             self._scheduler.add_job(
                 self._run_scheduled_job, CronTrigger.from_crontab(job_cfg.cron),
                 args=[runtime.profile, job_cfg], id=job_id, replace_existing=True,
             )
+
+        stale_cron = self._cron_job_ids.get(runtime.profile, set()) - new_cron_ids
+        for stale_id in stale_cron:
+            try:
+                self._scheduler.remove_job(stale_id)
+            except Exception:
+                pass
+        self._cron_job_ids[runtime.profile] = new_cron_ids
 
     def update_heartbeat_interval(self, profile: str, new_every: str) -> None:
         """Hot-reload support (C.1.2/C.1.4): a config edit that only
@@ -137,6 +158,11 @@ class HermclawScheduler:
         if job_id:
             try:
                 self._scheduler.remove_job(job_id)
+            except Exception:
+                pass
+        for cron_id in self._cron_job_ids.pop(profile, set()):
+            try:
+                self._scheduler.remove_job(cron_id)
             except Exception:
                 pass
         self._profiles.pop(profile, None)
@@ -177,5 +203,12 @@ class HermclawScheduler:
         channel = runtime.channels.get(runtime.default_channel)
         if channel is None:
             logger.warning("scheduler.no_delivery_channel", profile=runtime.profile, default_channel=runtime.default_channel)
+            return
+        if not runtime.default_reply_to and runtime.default_channel in ("telegram", "discord", "slack"):
+            logger.info(
+                "scheduler.no_reply_target",
+                profile=runtime.profile,
+                channel=runtime.default_channel,
+            )
             return
         await channel.send(OutgoingMessage(text=text, reply_to=runtime.default_reply_to))

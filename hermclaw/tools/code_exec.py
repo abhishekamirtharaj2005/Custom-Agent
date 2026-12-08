@@ -79,7 +79,8 @@ class CodeSandboxTool(ToolABC):
         script.write_text(code, encoding="utf-8")
         # Try node first
         result = await self._exec(["node", str(script)], workdir)
-        if result.ok or "not recognized" not in (result.error or ""):
+        err_low = (result.error or "").lower()
+        if result.ok or ("runtime not found" not in err_low and "not recognized" not in err_low):
             return result
         # Try deno as fallback
         return await self._exec(["deno", "run", "--allow-read", str(script)], workdir)
@@ -133,6 +134,7 @@ class CodeSandboxTool(ToolABC):
         except asyncio.TimeoutError:
             try:
                 proc.kill()
+                await proc.wait()
             except Exception:
                 pass
             return ToolResult(ok=False, output="", error=f"Code execution timed out after {self._timeout}s")

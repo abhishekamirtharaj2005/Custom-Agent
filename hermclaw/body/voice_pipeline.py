@@ -368,6 +368,20 @@ class TranscriptionResult:
     error: Optional[str] = None
 
 
+_WHISPER_MODEL_CACHE: dict[tuple[str, str], Any] = {}
+
+
+def _get_whisper_model(model_name: str, compute_type: str = "int8") -> Any:
+    from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+
+    key = (model_name, compute_type)
+    model = _WHISPER_MODEL_CACHE.get(key)
+    if model is None:
+        model = WhisperModel(model_name, compute_type=compute_type)
+        _WHISPER_MODEL_CACHE[key] = model
+    return model
+
+
 class AudioTranscriber:
     """Multi-backend Speech-to-Text transcriber supporting local and cloud Whisper."""
 
@@ -439,14 +453,12 @@ class AudioTranscriber:
 
     @staticmethod
     def _run_faster_whisper(audio_bytes: bytes, suffix: str, language: Optional[str]) -> str:
-        from faster_whisper import WhisperModel  # type: ignore[import-not-found]
-
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
             tf.write(audio_bytes)
             temp_path = Path(tf.name)
         try:
             model_name = os.environ.get("HERMCLAW_WHISPER_MODEL", "base")
-            model = WhisperModel(model_name, compute_type="int8")
+            model = _get_whisper_model(model_name, compute_type="int8")
             segments, _info = model.transcribe(str(temp_path), language=language or None)
             return " ".join(seg.text.strip() for seg in segments).strip()
         finally:
@@ -494,7 +506,15 @@ class AudioTranscriber:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
+                try:
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
+                except asyncio.TimeoutError:
+                    try:
+                        proc.kill()
+                        await proc.wait()
+                    except Exception:
+                        pass
+                    return TranscriptionResult(ok=False, backend="whisper-cli", error="whisper-cli timed out")
                 if proc.returncode != 0:
                     return TranscriptionResult(ok=False, backend="whisper-cli", error=stderr.decode(errors="replace")[:300])
                 txt_path = audio_file.with_suffix(".txt")
@@ -546,7 +566,12 @@ async def synthesize_speech_bytes(
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
             )
-            await asyncio.wait_for(proc.communicate(), timeout=30)
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=30)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise
             if proc.returncode == 0 and wav_path.exists() and wav_path.stat().st_size > 44:
                 return wav_path.read_bytes(), "audio/wav"
         finally:
@@ -656,6 +681,7 @@ class VoicePlayer:
             except Exception:
                 try:
                     self._proc.kill()
+                    await self._proc.wait()
                 except Exception:
                     pass
         self._proc = None
