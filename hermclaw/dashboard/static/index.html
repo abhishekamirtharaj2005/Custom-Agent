@@ -924,6 +924,38 @@
           </form>
         </div>
 
+        <!-- Auto-Start on Laptop Boot Card -->
+        <div class="ai-engine-config-card" id="card-autostart-settings" style="margin-bottom: 1.5rem;">
+          <div class="ai-engine-header" style="flex-wrap: wrap; gap: 0.75rem;">
+            <div class="ai-engine-title-wrap">
+              <span class="ai-engine-icon" style="background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.35); border-radius: 10px; width: 40px; height: 40px; display:flex; align-items:center; justify-content:center; font-size:1.25rem;">
+                🚀
+              </span>
+              <div>
+                <h3 class="ai-engine-title">Start Automatically When Laptop Turns On</h3>
+                <span class="engine-field-desc">Launch Hermclaw silently in the background when you sign in so the Web Dashboard, Telegram/channels, Scheduler, and SENTINEL start automatically.</span>
+              </div>
+            </div>
+            <div class="ai-engine-header-actions" style="display:flex; gap:0.65rem; align-items:center; flex-wrap:wrap;">
+              <span class="badge" id="autostart-status-badge">AUTO-START: CHECKING</span>
+              <div class="segmented-control" id="autostart-toggle-group" role="group" aria-label="Auto-Start Toggle">
+                <button type="button" class="segment-btn active" id="btn-autostart-off" data-autostart-enabled="false">OFF</button>
+                <button type="button" class="segment-btn" id="btn-autostart-on" data-autostart-enabled="true">ON (Start on Boot)</button>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap; margin-top:0.85rem;">
+            <div style="display:flex; align-items:center; gap:0.55rem; flex-wrap:wrap;">
+              <label class="engine-field-label" for="autostart-mode-select" style="margin:0;">Startup Mode:</label>
+              <select id="autostart-mode-select" class="form-control" style="width:auto; min-width:250px;">
+                <option value="dashboard">Dashboard + Channels (Background, port 18790 — Recommended)</option>
+                <option value="serve">Headless Gateway Only (hermclaw serve, port 18789)</option>
+              </select>
+            </div>
+            <div class="text-dim text-xs font-mono" id="autostart-meta-summary">Checking OS startup configuration...</div>
+          </div>
+        </div>
+
         <!-- Messaging Channels & Connectors Card (Telegram, WhatsApp, Discord, Slack...) -->
         <div class="ai-engine-config-card" id="card-channels-settings" style="margin-bottom: 1.5rem;">
           <div class="ai-engine-header">

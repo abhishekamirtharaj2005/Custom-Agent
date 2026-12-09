@@ -943,3 +943,21 @@ def test_sentinel_telegram_verify_and_detect_chat_id(tmp_path: Path, monkeypatch
         assert j["bot_username"] == "hermclaw_test_bot"
         assert j["detected_chat_id"] == "777888999"
         assert j["detected_sender"] == "owner_tg"
+
+
+def test_uvicorn_websocket_library_loaded_and_fallback_poller(tmp_path: Path, monkeypatch) -> None:
+    import importlib
+    import uvicorn
+
+    ws_mod = importlib.import_module("websockets")
+    assert ws_mod is not None
+
+    app, _svc, token = _setup_app(tmp_path, monkeypatch)
+    cfg = uvicorn.Config(app, ws="auto", log_level="warning")
+    cfg.load()
+    assert cfg.ws_protocol_class is not None
+
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    js_res = client.get("/static/js/sentinel.js")
+    assert js_res.status_code == 200
+    assert "ensureApprovalFallbackPoller" in js_res.text

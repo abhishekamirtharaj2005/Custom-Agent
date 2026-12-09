@@ -1239,7 +1239,10 @@ def dashboard_command(
     boot_url = f"{url}/#token={dash_token}"
     console.print(f"\n[bold cyan]🦞 HermClaw Web Dashboard[/bold cyan] is launching!")
     console.print(f"URL: [green]{url}[/green]")
-    console.print(f"Operator Token: [yellow]{dash_token}[/yellow] [dim](also saved in ~/.hermclaw/.env)[/dim]")
+    if os.environ.get("HERMCLAW_AUTOSTART_QUIET") == "1":
+        console.print("Operator Token: [dim](stored safely in ~/.hermclaw/.env)[/dim]")
+    else:
+        console.print(f"Operator Token: [yellow]{dash_token}[/yellow] [dim](also saved in ~/.hermclaw/.env)[/dim]")
     console.print(f"Profile: [cyan]{profile}[/cyan]  |  Config: [dim]{config_path}[/dim]")
     console.print("Press [bold red]Ctrl+C[/bold red] to stop.\n")
 
@@ -1331,6 +1334,45 @@ def install_cli_command(
         console.print("[green]✓ Already on PATH — `hermclaw` works from any folder right now.[/green]")
     else:
         console.print(f"[yellow]Add {info['bin_dir']} to your PATH to invoke `hermclaw` globally.[/yellow]")
+
+
+@app.command("autostart")
+def autostart_command(
+    ctx: typer.Context,
+    action: str = typer.Argument("status", help="Action: enable | disable | status"),
+    mode: str = typer.Option("dashboard", "--mode", help="Startup target: dashboard (default) or serve"),
+) -> None:
+    """Enable, disable, or check auto-start when your computer turns on."""
+    from hermclaw.autostart import get_autostart_status, set_autostart_enabled
+
+    clean_action = action.strip().lower()
+    if clean_action not in ("enable", "on", "disable", "off", "status"):
+        console.print("[red]Action must be enable, disable, or status.[/red]")
+        raise typer.Exit(1)
+
+    if clean_action == "status":
+        info = get_autostart_status()
+    else:
+        enabled = clean_action in ("enable", "on")
+        try:
+            info = set_autostart_enabled(
+                enabled,
+                mode=mode,
+                profile=ctx.obj["profile"],
+                config_path=ctx.obj["config_path"],
+            )
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1) from exc
+
+    if ctx.obj["json"]:
+        console.print_json(data=info)
+        return
+    state_label = "[green]ON ✓[/green]" if info["enabled"] else "[yellow]OFF[/yellow]"
+    console.print(f"Auto-Start on Boot: {state_label}  ([dim]{info['mechanism']}[/dim])")
+    if info.get("command"):
+        console.print(f"  Mode: [cyan]{info['mode']}[/cyan]")
+        console.print(f"  Command: [dim]{info['command']}[/dim]")
 
 
 def main_entrypoint() -> None:

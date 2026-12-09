@@ -154,6 +154,7 @@
   // Live WebSocket Telemetry Stream
   // ========================================================================
   function connectSentinelSocket() {
+    ensureApprovalFallbackPoller();
     if (sentinelState.ws && (sentinelState.ws.readyState === WebSocket.OPEN || sentinelState.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -186,6 +187,25 @@
         }
       };
     } catch (_) {}
+  }
+
+  let approvalFallbackTimer = null;
+  function ensureApprovalFallbackPoller() {
+    if (approvalFallbackTimer) return;
+    approvalFallbackTimer = setInterval(async () => {
+      if (!sentinelState.authenticated) return;
+      if (sentinelState.ws && sentinelState.ws.readyState === WebSocket.OPEN) return;
+      if (sentinelState.activeModalApprovalId) return;
+      try {
+        const res = await fetch('/api/sentinel/approvals?status=pending&limit=3');
+        if (!res.ok) return;
+        const rows = await res.json();
+        if (Array.isArray(rows) && rows.length > 0 && !sentinelState.activeModalApprovalId) {
+          showApprovalModal(rows[0]);
+          refreshSentinelStatus();
+        }
+      } catch (_) {}
+    }, 3000);
   }
 
   function handleSentinelEvent(msg) {

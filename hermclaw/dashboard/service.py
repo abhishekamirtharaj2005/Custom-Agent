@@ -1021,6 +1021,25 @@ class DashboardService:
             return rt.agent.model_router.summary()
         return probe.summary()
 
+    def get_autostart_settings(self) -> dict[str, Any]:
+        """Return OS login/boot auto-start configuration for Hermclaw."""
+        from hermclaw.autostart import get_autostart_status
+
+        return get_autostart_status()
+
+    def set_autostart_settings(self, *, enabled: bool, mode: str = "dashboard") -> dict[str, Any]:
+        """Enable or disable Hermclaw auto-start on OS login/boot."""
+        from hermclaw.autostart import set_autostart_enabled
+
+        info = set_autostart_enabled(
+            enabled=bool(enabled),
+            mode=mode,
+            profile=self.profile,
+            config_path=self.config_path,
+        )
+        logger.info("dashboard.autostart_updated", enabled=info["enabled"], mode=info.get("mode"))
+        return info
+
     def get_websearch_settings(self) -> dict[str, Any]:
         """Return active Websearch Safety settings, fixed safe domains, and stats."""
         from hermclaw.security.web_policy import WebSearchPolicy

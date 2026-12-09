@@ -5,11 +5,13 @@ Exposes the REST API and serves the Single-Page Application (SPA) frontend.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from contextlib import asynccontextmanager
 import mimetypes
 import os
 from pathlib import Path
+import sys
 from typing import Any, Optional
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
@@ -95,6 +97,11 @@ class WebSearchSettingsSaveRequest(BaseModel):
     allowed_domains: list[str] | str | None = None
     blocked_domains: list[str] | str | None = None
     enforce_on_fetch: Optional[bool] = None
+
+
+class AutoStartSaveRequest(BaseModel):
+    enabled: bool
+    mode: Optional[str] = "dashboard"
 
 
 class WebSearchTestRequest(BaseModel):
@@ -184,6 +191,27 @@ def create_dashboard_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
+        if sys.platform == "win32":
+            try:
+                loop = asyncio.get_running_loop()
+                orig_handler = loop.get_exception_handler()
+
+                def _win_proactor_filter(lp: asyncio.AbstractEventLoop, ctx: dict[str, Any]) -> None:
+                    exc = ctx.get("exception")
+                    msg = str(ctx.get("message") or "")
+                    if (
+                        isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError))
+                        and "_call_connection_lost" in msg
+                    ):
+                        return
+                    if orig_handler is not None:
+                        orig_handler(lp, ctx)
+                    else:
+                        lp.default_exception_handler(ctx)
+
+                loop.set_exception_handler(_win_proactor_filter)
+            except Exception:
+                pass
         application.state.sentinel_lifespan_active = True
         try:
             sen = get_or_create_sentinel(svc, hub)
@@ -346,6 +374,17 @@ def create_dashboard_app(
     @app.get("/api/settings/websearch")
     async def get_websearch_settings() -> dict[str, Any]:
         return svc.get_websearch_settings()
+
+    @app.get("/api/settings/autostart")
+    async def get_autostart_settings() -> dict[str, Any]:
+        return svc.get_autostart_settings()
+
+    @app.post("/api/settings/autostart")
+    async def save_autostart_settings(req: AutoStartSaveRequest) -> dict[str, Any]:
+        try:
+            return svc.set_autostart_settings(enabled=req.enabled, mode=req.mode or "dashboard")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
     # Messaging Channels & Connectors API (Telegram, WhatsApp, Discord, Slack...)

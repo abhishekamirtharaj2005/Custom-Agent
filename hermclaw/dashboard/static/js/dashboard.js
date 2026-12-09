@@ -139,7 +139,7 @@ function switchTab(tabId) {
   else if (tabId === 'artifacts') loadArtifactsList();
   else if (tabId === 'pet') { loadPet(); loadAchievements(); }
   else if (tabId === 'sentinel') { if (typeof window.loadSentinelDashboard === 'function') window.loadSentinelDashboard(); }
-  else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); loadWebsearchSettings(); loadChannelsSettings(); }
+  else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); loadAutostartSettings(); loadWebsearchSettings(); loadChannelsSettings(); }
 }
 
 // Toast Notifications
@@ -3005,8 +3005,93 @@ function setupDiagnosticsHandlers() {
   loadSavedModels();
   setupWebsearchHandlers();
   loadWebsearchSettings();
+  document.getElementById('autostart-toggle-group')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-autostart-enabled]');
+    if (!btn) return;
+    const enabled = btn.dataset.autostartEnabled === 'true';
+    const mode = document.getElementById('autostart-mode-select')?.value || 'dashboard';
+    saveAutostartSettings(enabled, mode);
+  });
+  document.getElementById('autostart-mode-select')?.addEventListener('change', (e) => {
+    const onBtn = document.getElementById('btn-autostart-on');
+    if (onBtn && onBtn.classList.contains('active')) {
+      saveAutostartSettings(true, e.target.value || 'dashboard');
+    }
+  });
+  loadAutostartSettings();
   document.getElementById('btn-channels-refresh')?.addEventListener('click', loadChannelsSettings);
   loadChannelsSettings();
+}
+
+// ==========================================================================
+// 9.0 Auto-Start on Boot Settings
+// ==========================================================================
+
+function renderAutostartSettingsUI(data) {
+  const enabled = Boolean(data?.enabled);
+  const mode = data?.mode || 'dashboard';
+  const badge = document.getElementById('autostart-status-badge');
+  const offBtn = document.getElementById('btn-autostart-off');
+  const onBtn = document.getElementById('btn-autostart-on');
+  const modeSel = document.getElementById('autostart-mode-select');
+  const meta = document.getElementById('autostart-meta-summary');
+
+  if (badge) {
+    badge.textContent = enabled ? 'AUTO-START: ON ✓' : 'AUTO-START: OFF';
+    badge.classList.toggle('ready', enabled);
+  }
+  if (offBtn) offBtn.classList.toggle('active', !enabled);
+  if (onBtn) onBtn.classList.toggle('active', enabled);
+  if (modeSel) modeSel.value = mode;
+  if (meta) {
+    const mech = data?.mechanism || 'OS Startup';
+    if (data?.warning) {
+      meta.textContent = `⚠️ ${data.warning}`;
+      meta.style.color = '#fbbf24';
+    } else {
+      meta.style.color = '';
+      meta.textContent = enabled
+        ? `${mech} • Log: ${data?.log_path || '~/.hermclaw/logs/autostart.log'}`
+        : `${mech} • Currently disabled`;
+    }
+  }
+}
+
+async function loadAutostartSettings() {
+  try {
+    const res = await fetch('/api/settings/autostart');
+    if (!res.ok) return;
+    const data = await res.json();
+    renderAutostartSettingsUI(data);
+  } catch (_) {}
+}
+
+async function saveAutostartSettings(enabled, mode = 'dashboard') {
+  try {
+    const res = await fetch('/api/settings/autostart', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: Boolean(enabled), mode }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || `Failed to update auto-start (${res.status})`, 'error');
+      return;
+    }
+    renderAutostartSettingsUI(data);
+    if (data.warning) {
+      showToast(`⚠️ ${data.warning}`, 'warning');
+    } else {
+      showToast(
+        data.enabled
+          ? '🚀 Auto-start turned ON — Hermclaw will start when your laptop boots!'
+          : 'Auto-start turned OFF.',
+        data.enabled ? 'success' : 'info',
+      );
+    }
+  } catch (err) {
+    showToast(`Failed to update auto-start: ${err.message}`, 'error');
+  }
 }
 
 // ==========================================================================

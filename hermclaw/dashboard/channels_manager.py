@@ -793,7 +793,17 @@ class ChannelBridgeManager:
                         if f.get("required", True)
                     )
                     if has_reqs:
-                        await self.connect_channel(cid, cfg)
+                        delays = (5.0, 12.0, 25.0)
+                        res = await self.connect_channel(cid, cfg)
+                        for delay in delays:
+                            if res.get("ok"):
+                                break
+                            err_low = str(res.get("error") or "").lower()
+                            if not any(k in err_low for k in ("reach", "timeout", "connect", "network", "dns", "temporar")):
+                                break
+                            logger.info("dashboard.channel_autostart_retry", channel=cid, delay_s=delay)
+                            await asyncio.sleep(delay)
+                            res = await self.connect_channel(cid, cfg)
 
         self._auto_start_task = asyncio.create_task(_runner(), name="dashboard-channels-autostart")
 
