@@ -192,9 +192,19 @@ def create_dashboard_app(
         except Exception:
             pass
         try:
+            cfg_res = svc._channel_manager and __import__("hermclaw.config", fromlist=["load_config"]).load_config(svc.config_path)
+            if cfg_res and cfg_res.config is not None:
+                await svc._channel_manager.start_enabled_in_background(cfg_res.config)
+        except Exception:
+            pass
+        try:
             yield
         finally:
             application.state.sentinel_lifespan_active = False
+            try:
+                await svc._channel_manager.stop_all()
+            except Exception:
+                pass
             for candidate in (
                 getattr(getattr(svc, "_runtime", None), "sentinel", None),
                 getattr(svc, "_sentinel_fallback", None),
@@ -336,6 +346,47 @@ def create_dashboard_app(
     @app.get("/api/settings/websearch")
     async def get_websearch_settings() -> dict[str, Any]:
         return svc.get_websearch_settings()
+
+    # ------------------------------------------------------------------
+    # Messaging Channels & Connectors API (Telegram, WhatsApp, Discord, Slack...)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/channels")
+    async def list_channels_api() -> dict[str, Any]:
+        channels = svc.get_channels_status()
+        return {"channels": channels}
+
+    @app.post("/api/channels/{channel_id}")
+    async def update_channel_api(channel_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        try:
+            return await svc.save_and_connect_channel(channel_id, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/channels/{channel_id}/connect")
+    async def connect_channel_api(channel_id: str) -> dict[str, Any]:
+        try:
+            return await svc.connect_channel_live(channel_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/channels/{channel_id}/disconnect")
+    async def disconnect_channel_api(channel_id: str) -> dict[str, Any]:
+        return await svc.disconnect_channel_live(channel_id)
+
+    @app.post("/api/channels/{channel_id}/verify")
+    async def verify_channel_api(channel_id: str, payload: Optional[dict[str, Any]] = Body(default=None)) -> dict[str, Any]:
+        try:
+            return await svc.verify_channel_live(channel_id, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/channels/whatsapp/install-sidecar")
+    async def install_whatsapp_sidecar_api() -> dict[str, Any]:
+        try:
+            return await svc.install_whatsapp_sidecar_deps()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/settings/websearch")
     async def save_websearch_settings(req: WebSearchSettingsSaveRequest) -> dict[str, Any]:

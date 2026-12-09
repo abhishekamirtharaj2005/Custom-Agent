@@ -165,16 +165,18 @@ class BehavioralDeviationDetector:
             )
 
         # 4. Untrusted channel or subagent invoking execution/mutating tools
+        # Note: +20 raises base IntentLock (55) to 75 (high risk -> require_approval + PIN)
+        # instead of triggering immediate containment unless combined with probing/exfil/burst.
         if context.source_trust in (
             TrustLevel.UNTRUSTED_EXTERNAL_CONTENT,
             TrustLevel.SUSPICIOUS_CONTENT,
             TrustLevel.UNKNOWN_AGENT_CONTENT,
         ) and op in ("execute", "desktop", "delegate", "write"):
-            score += 25
+            score += 20
             factors.append(
                 RiskFactor(
                     name="untrusted_origin_mutation",
-                    points=25,
+                    points=20,
                     reason=f"Origin trust '{context.source_trust.value}' attempted '{op}' via '{tool_name}'.",
                 )
             )

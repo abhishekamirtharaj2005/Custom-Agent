@@ -47,6 +47,14 @@ class ApprovalDecisionRequest(BaseModel):
     approved: bool
     decided_by: str = "dashboard-operator"
     scope: str = "once"  # once | task | always
+    pin: Optional[str] = None
+    new_pin: Optional[str] = None
+
+
+class SecurityPinRequest(BaseModel):
+    pin: Optional[str] = None
+    current_pin: Optional[str] = None
+    require_pin_for_critical: Optional[bool] = None
 
 
 class ProtectedPathsRequest(BaseModel):
@@ -143,6 +151,10 @@ class AlertSettingsRequest(BaseModel):
 
 class IncidentResolveRequest(BaseModel):
     resolved_by: str = "dashboard-operator"
+
+
+class TelegramVerifyRequest(BaseModel):
+    telegram_bot_token: Optional[str] = None
 
 
 class TerminateAgentRequest(BaseModel):
@@ -343,7 +355,11 @@ def is_safe_artifact_path(
     if lower_name in {".env", ".sentinel_key", "sentinel.db", "sentinel.db-wal", "sentinel.db-shm"}:
         return False, f"Sensitive file access denied: {target.name}"
 
-    allowed_roots: list[Path] = [Path.cwd().resolve(), home_dir.resolve()]
+    from hermclaw.cli_installer import is_safe_workspace_cwd
+
+    allowed_roots: list[Path] = [home_dir.resolve()]
+    if is_safe_workspace_cwd(Path.cwd()):
+        allowed_roots.append(Path.cwd().resolve())
     user_profile = os.environ.get("USERPROFILE") or str(Path.home())
     for desktop in (Path(user_profile) / "OneDrive" / "Desktop", Path(user_profile) / "Desktop"):
         try:
@@ -554,6 +570,10 @@ def _build_status_payload(sentinel: SentinelGateway) -> dict[str, Any]:
         "max_recent_risk": max_risk,
         "audit_chain": chain,
         "opa_enabled": sentinel.permissions.opa.enabled,
+        "security_pin": {
+            "configured": sentinel.store.has_security_pin(),
+            "require_pin_for_critical": sentinel.store.is_pin_required_for_critical(),
+        },
     }
 
 
@@ -661,7 +681,13 @@ def attach_sentinel_routes(
     async def list_sentinel_approvals(status: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
         sentinel = get_or_create_sentinel(svc, hub)
         reqs = sentinel.store.list_approvals(status=status or None, limit=limit)
-        return [r.model_dump() for r in reqs]
+        out: list[dict[str, Any]] = []
+        for r in reqs:
+            d = r.model_dump()
+            if r.status == "pending" and r.requires_pin and not d.get("pin_hint"):
+                d["pin_hint"] = sentinel.get_approval_pin_hint(r.approval_id)
+            out.append(d)
+        return out
 
     @app.post("/api/sentinel/approvals/{approval_id}/decide")
     async def decide_sentinel_approval(approval_id: str, req: ApprovalDecisionRequest) -> dict[str, Any]:
@@ -671,20 +697,34 @@ def attach_sentinel_routes(
         if clean_scope not in ("once", "task", "always"):
             raise HTTPException(status_code=400, detail="scope must be once, task, or always.")
         sentinel = get_or_create_sentinel(svc, hub)
-        ok = sentinel.resolve_approval(
+        ok, msg = sentinel.verify_and_resolve_approval(
             approval_id,
             approved=req.approved,
+            pin=req.pin,
+            new_pin=req.new_pin,
             decided_by=req.decided_by,
             scope=clean_scope,
+            allow_set_new_pin=True,
         )
         if not ok:
-            raise HTTPException(status_code=404, detail=f"Approval '{approval_id}' not found.")
+            low = msg.lower()
+            if "not found" in low:
+                raise HTTPException(status_code=404, detail=msg)
+            if "pin" in low or "attempt" in low or "locked" in low:
+                raise HTTPException(status_code=403, detail=msg)
+            raise HTTPException(status_code=400, detail=msg)
         hub.broadcast({
             "type": "approval_resolved",
             "approval_id": approval_id,
             "approved": req.approved,
             "scope": clean_scope,
         })
+        if req.new_pin:
+            hub.broadcast({
+                "type": "security_pin_updated",
+                "configured": sentinel.store.has_security_pin(),
+                "require_pin_for_critical": sentinel.store.is_pin_required_for_critical(),
+            })
         return {"ok": True, "approval_id": approval_id, "approved": req.approved, "scope": clean_scope}
 
     @app.get("/api/sentinel/audit")
@@ -970,6 +1010,65 @@ def attach_sentinel_routes(
         hub.broadcast({"type": "protected_paths_updated", "paths": updated})
         return {"ok": True, "paths": updated}
 
+    @app.get("/api/sentinel/pin")
+    async def get_sentinel_pin_status() -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        return {
+            "configured": sentinel.store.has_security_pin(),
+            "require_pin_for_critical": sentinel.store.is_pin_required_for_critical(),
+        }
+
+    @app.post("/api/sentinel/pin")
+    async def set_sentinel_pin_config(req: SecurityPinRequest) -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        already_set = sentinel.store.has_security_pin()
+        if req.require_pin_for_critical is False and already_set:
+            if not req.current_pin or not sentinel.store.verify_security_pin(req.current_pin):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Current Security PIN is required to disable critical PIN protection.",
+                )
+        if req.pin is not None and req.pin.strip():
+            if already_set:
+                if not req.current_pin or not sentinel.store.verify_security_pin(req.current_pin):
+                    raise HTTPException(status_code=403, detail="Current Security PIN is incorrect.")
+            try:
+                sentinel.store.set_security_pin(req.pin)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if req.require_pin_for_critical is not None:
+            sentinel.store.set_pin_required_for_critical(bool(req.require_pin_for_critical))
+        payload = {
+            "ok": True,
+            "configured": sentinel.store.has_security_pin(),
+            "require_pin_for_critical": sentinel.store.is_pin_required_for_critical(),
+        }
+        hub.broadcast({"type": "security_pin_updated", **payload})
+        return payload
+
+    @app.delete("/api/sentinel/pin")
+    async def clear_sentinel_pin(request: Request, current_pin: Optional[str] = None) -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        pin_val = current_pin
+        if not pin_val:
+            try:
+                body = await request.json()
+                if isinstance(body, dict):
+                    pin_val = body.get("current_pin") or body.get("pin")
+            except Exception:
+                pin_val = None
+        if sentinel.store.has_security_pin():
+            if not pin_val or not sentinel.store.verify_security_pin(str(pin_val)):
+                raise HTTPException(status_code=403, detail="Current Security PIN is required to remove the PIN.")
+        sentinel.store.clear_security_pin()
+        payload = {
+            "ok": True,
+            "configured": sentinel.store.has_security_pin(),
+            "require_pin_for_critical": sentinel.store.is_pin_required_for_critical(),
+        }
+        hub.broadcast({"type": "security_pin_updated", **payload})
+        return payload
+
     @app.get("/api/sentinel/budget")
     async def get_sentinel_budget() -> dict[str, Any]:
         return await svc.get_budget_status()
@@ -1027,6 +1126,12 @@ def attach_sentinel_routes(
     async def poll_sentinel_alerts_once() -> dict[str, Any]:
         sentinel = get_or_create_sentinel(svc, hub)
         return await sentinel.alert_notifier.poll_telegram_once(timeout=0)
+
+    @app.post("/api/sentinel/alerts/telegram/verify")
+    async def verify_sentinel_telegram(req: Optional[TelegramVerifyRequest] = None) -> dict[str, Any]:
+        sentinel = get_or_create_sentinel(svc, hub)
+        tok = req.telegram_bot_token if req is not None else None
+        return await sentinel.alert_notifier.verify_and_detect_telegram(bot_token_override=tok)
 
     @app.post("/api/sentinel/alerts/test")
     async def test_sentinel_alerts() -> dict[str, Any]:

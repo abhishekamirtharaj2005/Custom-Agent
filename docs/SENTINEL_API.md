@@ -62,6 +62,7 @@ Every `/api/*` endpoint (except `/api/auth/status`, `/api/auth/session`, `/api/a
 | `GET /api/sentinel/alerts` | — | Returns phone/chat alert preferences and non-secret channel readiness flags |
 | `POST /api/sentinel/alerts` | `{"enabled": true, "remote_control_enabled": true, "telegram_chat_id": "...", "discord_webhook_url": "https://..."}` | Saves alert & 2-way control rules to `hermclaw.yaml`, syncs background polling, and stores credentials strictly in `<HERMCLAW_HOME>/.env` (`0o600`) |
 | `POST /api/sentinel/alerts/poll-once` | — | Fetches and executes pending 2-way Telegram phone button taps / commands immediately |
+| `POST /api/sentinel/alerts/telegram/verify` | `{"telegram_bot_token": "..."}` (optional) | Tests Telegram Bot API connectivity (`getMe`) and auto-detects recent `chat_id` via `getUpdates` |
 | `POST /api/sentinel/alerts/test` | — | Sends an explicit test alert across configured phone/chat alert endpoints |
 | `GET /api/sentinel/audit/verify` | ... | — |
 | `GET /api/sentinel/report` | `?format=json\|csv&limit=500` | Downloads HMAC-signed JSON security report or formula-safe CSV audit export |

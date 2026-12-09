@@ -139,13 +139,24 @@ async def test_telegram_channel_lifecycle() -> None:
         id = 555
 
     class FakeMsg:
-        text = "hi from telegram"
+        def __init__(self, txt):
+            self.text = txt
+            self.replied = []
+
+        async def reply_text(self, txt):
+            self.replied.append(txt)
 
     class FakeUpdate:
-        message = FakeMsg()
-        effective_chat = FakeChat()
+        def __init__(self, txt):
+            self.message = FakeMsg(txt)
+            self.effective_chat = FakeChat()
 
-    await callback(FakeUpdate(), None)
+    start_upd = FakeUpdate("/start")
+    await callback(start_upd, None)
+    assert start_upd.message.replied and "Connected" in start_upd.message.replied[0]
+    assert received == []
+
+    await callback(FakeUpdate("hi from telegram"), None)
     await channel.send(OutgoingMessage(text="reply", reply_to="555"))
     await channel.stop()
 
@@ -345,6 +356,43 @@ async def test_whatsapp_channel_lifecycle() -> None:
     sent_payload = json.loads(fake_proc.stdin.written[0].decode())
     assert sent_payload["method"] == "send"
     assert sent_payload["params"] == {"to": "123@s.whatsapp.net", "text": "reply"}
+
+    await channel.stop()
+    assert channel.health().connected is False
+
+
+class _FakeBotWithActions(_FakeBot):
+    def __init__(self):
+        super().__init__()
+        self.actions = []
+
+    async def send_chat_action(self, chat_id, action):
+        self.actions.append((chat_id, action))
+
+
+class _FakeTelegramAppWithActions(_FakeTelegramApp):
+    def __init__(self):
+        super().__init__()
+        self.bot = _FakeBotWithActions()
+
+
+async def test_telegram_channel_chunking_typing_and_conflict_health() -> None:
+    fake_app = _FakeTelegramAppWithActions()
+    channel = TelegramChannel(bot_token="fake-token", application=fake_app)
+
+    await channel.start()
+    long_text = ("A" * 4050) + "\n" + ("B" * 950)
+    await channel.send(OutgoingMessage(text=long_text, reply_to="@public_group"))
+    assert len(fake_app.bot.sent) == 2
+    assert all(cid == "@public_group" and len(txt) <= 4096 for cid, txt in fake_app.bot.sent)
+
+    await channel.send_typing("12345")
+    assert fake_app.bot.actions == [(12345, "typing")]
+
+    channel._polling_error_callback(RuntimeError("Conflict: terminated by other getUpdates request"))
+    h = channel.health()
+    assert h.connected is False
+    assert "409" in h.detail
 
     await channel.stop()
     assert channel.health().connected is False

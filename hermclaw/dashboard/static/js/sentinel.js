@@ -14,6 +14,9 @@
     ws: null,
     wsReconnectDelayMs: 1500,
     activeModalApprovalId: null,
+    activeModalApproval: null,
+    pinConfigured: false,
+    requirePinForCritical: true,
     authModalOpen: false,
     auditEvents: [],
     pendingDiffRestore: null,
@@ -210,6 +213,11 @@
       toast(`Approval mode set to ${String(msg.mode || '').toUpperCase()}.`, msg.enabled ? 'success' : 'info');
     } else if (msg.type === 'preset_applied' || msg.type === 'protected_paths_updated') {
       if (window.state?.currentTab === 'sentinel') loadApprovalsPane();
+    } else if (msg.type === 'security_pin_updated') {
+      sentinelState.pinConfigured = Boolean(msg.configured);
+      sentinelState.requirePinForCritical = msg.require_pin_for_critical !== false;
+      renderSecurityPinState();
+      return;
     } else if (msg.type === 'process_stopped' || msg.type === 'sandbox_network_updated') {
       if (window.state?.currentTab === 'sentinel') loadAgentsAndRecoveryPane();
     } else if (msg.type === 'budget_alert') {
@@ -373,6 +381,38 @@
         ? `${data.audit_chain?.count ?? 0} hash-chained records`
         : `Broken IDs: ${(data.audit_chain?.broken_ids || []).join(', ')}`;
     }
+    if (data.security_pin && typeof data.security_pin === 'object') {
+      sentinelState.pinConfigured = Boolean(data.security_pin.configured);
+      sentinelState.requirePinForCritical = data.security_pin.require_pin_for_critical !== false;
+      renderSecurityPinState();
+    }
+  }
+
+  function renderSecurityPinState() {
+    const badge = document.getElementById('sentinel-pin-status-badge');
+    const curWrap = document.getElementById('sentinel-pin-current-wrap');
+    const clearBtn = document.getElementById('btn-sentinel-pin-clear');
+    const critBox = document.getElementById('sentinel-pin-critical-checkbox');
+    const saveBtn = document.getElementById('btn-sentinel-pin-save');
+    if (badge) {
+      badge.textContent = sentinelState.pinConfigured ? 'PIN: SET ✓' : 'PIN: NOT SET';
+      badge.classList.toggle('ready', sentinelState.pinConfigured);
+    }
+    if (curWrap) curWrap.classList.toggle('hidden', !sentinelState.pinConfigured);
+    if (clearBtn) clearBtn.classList.toggle('hidden', !sentinelState.pinConfigured);
+    if (critBox) critBox.checked = sentinelState.requirePinForCritical;
+    if (saveBtn) saveBtn.textContent = sentinelState.pinConfigured ? '🔐 Change PIN' : '🔐 Save Security PIN';
+  }
+
+  async function loadSecurityPinUI() {
+    try {
+      const res = await fetch('/api/sentinel/pin');
+      if (!res.ok) return;
+      const data = await res.json();
+      sentinelState.pinConfigured = Boolean(data.configured);
+      sentinelState.requirePinForCritical = data.require_pin_for_critical !== false;
+      renderSecurityPinState();
+    } catch (_) {}
   }
 
   // ========================================================================
@@ -381,12 +421,19 @@
   function showApprovalModal(ap) {
     if (!ap || !ap.approval_id) return;
     sentinelState.activeModalApprovalId = ap.approval_id;
+    sentinelState.activeModalApproval = ap;
     const toolEl = document.getElementById('modal-ap-tool');
     const riskEl = document.getElementById('modal-ap-risk');
     const revEl = document.getElementById('modal-ap-rev');
     const reasonEl = document.getElementById('modal-ap-reason');
     const targetEl = document.getElementById('modal-ap-target');
     const diffEl = document.getElementById('modal-ap-diff');
+    const pinSec = document.getElementById('modal-ap-pin-section');
+    const pinInput = document.getElementById('modal-ap-pin-input');
+    const pinHint = document.getElementById('modal-ap-pin-hint');
+    const pinErr = document.getElementById('modal-ap-pin-error');
+    const savePinBtn = document.getElementById('btn-modal-ap-save-pin');
+    const alwaysBtn = document.getElementById('btn-modal-ap-always');
 
     if (toolEl) toolEl.textContent = `${ap.tool_name} (${ap.action || 'exec'})`;
     if (riskEl) riskEl.textContent = `Risk: ${ap.risk_score ?? 0}`;
@@ -401,31 +448,78 @@
         diffEl.classList.add('hidden');
       }
     }
+    const needsPin = Boolean(ap.requires_pin);
+    if (pinInput) pinInput.value = '';
+    if (pinErr) {
+      pinErr.textContent = '';
+      pinErr.classList.add('hidden');
+    }
+    if (pinSec) pinSec.classList.toggle('hidden', !needsPin);
+    if (alwaysBtn) {
+      const hideAlways = needsPin && ['system_power', 'process_kill', 'system_control', 'destructive_action'].includes(String(ap.pin_category || ''));
+      alwaysBtn.classList.toggle('hidden', hideAlways);
+    }
+    if (needsPin && pinHint) {
+      if (!sentinelState.pinConfigured && ap.pin_hint) {
+        pinHint.innerHTML = `No personal Security PIN set yet. Enter one-time confirmation code <strong class="font-mono">${esc(ap.pin_hint)}</strong>, or enter your own 4–8 digit PIN and click <strong>Save New PIN &amp; Allow</strong>.`;
+        pinHint.classList.remove('hidden');
+        if (savePinBtn) savePinBtn.classList.remove('hidden');
+      } else if (!sentinelState.pinConfigured) {
+        pinHint.textContent = 'Set a 4–8 digit Security PIN below and click "Save New PIN & Allow", or configure it in SENTINEL Security PIN Lock.';
+        pinHint.classList.remove('hidden');
+        if (savePinBtn) savePinBtn.classList.remove('hidden');
+      } else {
+        pinHint.classList.add('hidden');
+        if (savePinBtn) savePinBtn.classList.add('hidden');
+      }
+    }
     document.getElementById('modal-sentinel-approval')?.classList.remove('hidden');
+    if (needsPin && pinInput) setTimeout(() => pinInput.focus(), 40);
   }
 
-  async function submitApprovalDecision(approvalId, approved, scope = 'once') {
+  async function submitApprovalDecision(approvalId, approved, scope = 'once', opts = {}) {
     if (!approvalId) return;
+    const isModalTarget = sentinelState.activeModalApprovalId === approvalId;
+    const modalPin = isModalTarget ? (document.getElementById('modal-ap-pin-input')?.value?.trim() || '') : '';
+    const cardPin = document.getElementById(`ap-pin-${approvalId}`)?.value?.trim() || '';
+    const suppliedPin = opts.pin !== undefined ? opts.pin : (modalPin || cardPin || undefined);
+    const bodyPayload = { approved, scope, decided_by: 'dashboard-operator' };
+    if (suppliedPin) bodyPayload.pin = suppliedPin;
+    if (opts.newPin) bodyPayload.new_pin = opts.newPin;
+
+    const pinErrEl = isModalTarget ? document.getElementById('modal-ap-pin-error') : null;
+    if (pinErrEl) pinErrEl.classList.add('hidden');
+
     try {
       const res = await fetch(`/api/sentinel/approvals/${encodeURIComponent(approvalId)}/decide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved, scope, decided_by: 'dashboard-operator' }),
+        body: JSON.stringify(bodyPayload),
       });
       if (res.ok) {
         let msgText = 'Operation denied.';
         if (approved) {
-          if (scope === 'task') msgText = '✓ Authorized for this entire task.';
+          if (opts.newPin) msgText = '🔐 Security PIN saved & operation authorized!';
+          else if (scope === 'task') msgText = '✓ Authorized for this entire task.';
           else if (scope === 'always') msgText = '⭐ Rule saved — always allowed for matching target.';
           else msgText = '✓ Operation authorized once.';
         }
         toast(msgText, approved ? 'success' : 'error');
-        if (sentinelState.activeModalApprovalId === approvalId) {
+        if (isModalTarget) {
           document.getElementById('modal-sentinel-approval')?.classList.add('hidden');
           sentinelState.activeModalApprovalId = null;
+          sentinelState.activeModalApproval = null;
         }
         await loadApprovalsPane();
         await refreshSentinelStatus();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        const errMsg = err.detail || `Failed (${res.status})`;
+        if (pinErrEl) {
+          pinErrEl.textContent = errMsg;
+          pinErrEl.classList.remove('hidden');
+        }
+        toast(errMsg, 'error');
       }
     } catch (err) {
       toast(`Failed to decide approval: ${err.message}`, 'error');
@@ -568,6 +662,7 @@
   async function loadApprovalsPane() {
     loadSafetyPresets();
     loadProtectedPaths();
+    loadSecurityPinUI();
     loadThresholdsUI();
     const el = document.getElementById('sentinel-approvals-list');
     if (!el) return;
@@ -580,12 +675,22 @@
       }
       el.innerHTML = rows.map(r => {
         const isPending = r.status === 'pending';
+        const needsPin = Boolean(r.requires_pin);
+        const pinInput = (isPending && needsPin)
+          ? `<input type="password" id="ap-pin-${esc(r.approval_id)}" class="engine-input font-mono" inputmode="numeric" placeholder="PIN" style="width:110px;padding:0.25rem 0.45rem;font-size:0.8rem;">`
+          : '';
+        const hintHtml = (isPending && needsPin && r.pin_hint)
+          ? `<div class="text-xs" style="color:#fbbf24;margin-top:0.25rem;">🔐 One-time code: <strong class="font-mono">${esc(r.pin_hint)}</strong></div>`
+          : '';
+        const alwaysBtn = needsPin ? '' : `<button type="button" class="btn btn-xs btn-primary" data-sec-action="approve" data-scope="always" data-id="${esc(r.approval_id)}">⭐ Always</button>`;
         const actions = isPending
-          ? `<button type="button" class="btn btn-xs btn-outline" data-sec-action="approve" data-scope="once" data-id="${esc(r.approval_id)}">✓ Once</button>
+          ? `${pinInput}
+             <button type="button" class="btn btn-xs btn-outline" data-sec-action="approve" data-scope="once" data-id="${esc(r.approval_id)}">${needsPin ? '🔓 Verify & Allow' : '✓ Once'}</button>
              <button type="button" class="btn btn-xs btn-outline" data-sec-action="approve" data-scope="task" data-id="${esc(r.approval_id)}">🔁 Task</button>
-             <button type="button" class="btn btn-xs btn-primary" data-sec-action="approve" data-scope="always" data-id="${esc(r.approval_id)}">⭐ Always</button>
+             ${alwaysBtn}
              <button type="button" class="btn btn-xs sentinel-kill-btn" data-sec-action="deny" data-id="${esc(r.approval_id)}">✕ Deny</button>`
           : `<span class="badge">${esc(String(r.status || '').toUpperCase())} (${esc(r.decided_by || 'policy')})</span>`;
+        const pinBadge = needsPin ? '<span class="badge" style="border-color:#f59e0b;color:#fbbf24;">🔐 PIN</span>' : '';
         const diffBlock = r.diff_preview
           ? `<pre class="code-shell-pre" style="margin-top:0.45rem;max-height:130px;">${esc(r.diff_preview)}</pre>`
           : '';
@@ -595,12 +700,14 @@
               <div>
                 <strong>${esc(r.tool_name)}</strong>
                 <span class="text-dim text-sm">(${esc(r.action)})</span>
+                ${pinBadge}
                 ${riskBadge(r.risk_score, r.risk_score >= 60 ? 'high' : 'suspicious')}
                 <span class="text-dim text-sm font-mono">${esc(r.agent_id)} • ${formatTs(r.created_at)}</span>
               </div>
               <div class="workflow-item-actions">${actions}</div>
             </div>
             <div class="text-sm" style="margin-top:0.35rem;">${esc(r.reason)}</div>
+            ${hintHtml}
             ${r.target_resource ? `<div class="text-dim text-sm font-mono">Resource: ${esc(r.target_resource)}</div>` : ''}
             ${diffBlock}
           </div>
@@ -958,8 +1065,20 @@
       if (minEl) minEl.value = String(a.min_risk_score ?? 60);
 
       const ch = a.channels || {};
+      const tgEl = document.getElementById('alerts-badge-telegram');
+      if (tgEl) {
+        if (ch.telegram) {
+          tgEl.textContent = 'Telegram: Ready ✓';
+          tgEl.classList.add('ready');
+        } else if (a.telegram_token_set) {
+          tgEl.textContent = 'Telegram: Need Chat ID';
+          tgEl.classList.remove('ready');
+        } else {
+          tgEl.textContent = 'Telegram: Off';
+          tgEl.classList.remove('ready');
+        }
+      }
       const badgeMap = [
-        ['alerts-badge-telegram', 'Telegram', ch.telegram],
         ['alerts-badge-discord', 'Discord', ch.discord],
         ['alerts-badge-slack', 'Slack', ch.slack],
         ['alerts-badge-custom', 'Custom', ch.custom],
@@ -974,9 +1093,17 @@
       const remoteBadge = document.getElementById('alerts-badge-remote');
       if (remoteBadge) {
         const remoteReady = Boolean(a.remote_control_ready);
-        const pollNote = a.polling_active ? 'Listening' : (remoteReady ? 'Ready' : 'Off');
+        const pollNote = a.last_poll_error
+          ? 'Poll Error'
+          : (a.polling_active ? 'Listening' : (remoteReady ? 'Ready' : 'Off'));
         remoteBadge.textContent = `2-Way Control: ${pollNote}`;
-        remoteBadge.classList.toggle('ready', remoteReady);
+        remoteBadge.title = a.last_poll_error || '';
+        remoteBadge.classList.toggle('ready', remoteReady && !a.last_poll_error);
+      }
+      const statusBox = document.getElementById('alerts-tg-verify-status');
+      if (statusBox && a.last_poll_error) {
+        statusBox.classList.remove('hidden');
+        statusBox.textContent = `⚠️ Last Telegram poll issue: ${a.last_poll_error}`;
       }
     } catch (_) {}
   }
@@ -1335,6 +1462,58 @@
     document.getElementById('btn-modal-ap-task')?.addEventListener('click', () => submitApprovalDecision(sentinelState.activeModalApprovalId, true, 'task'));
     document.getElementById('btn-modal-ap-always')?.addEventListener('click', () => submitApprovalDecision(sentinelState.activeModalApprovalId, true, 'always'));
     document.getElementById('btn-modal-ap-deny')?.addEventListener('click', () => submitApprovalDecision(sentinelState.activeModalApprovalId, false, 'once'));
+    document.getElementById('btn-modal-ap-save-pin')?.addEventListener('click', () => {
+      const entered = document.getElementById('modal-ap-pin-input')?.value?.trim() || '';
+      submitApprovalDecision(sentinelState.activeModalApprovalId, true, 'once', { newPin: entered });
+    });
+
+    document.getElementById('form-sentinel-pin')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const cur = document.getElementById('sentinel-pin-current-input')?.value?.trim() || '';
+      const nxt = document.getElementById('sentinel-pin-new-input')?.value?.trim() || '';
+      const crit = Boolean(document.getElementById('sentinel-pin-critical-checkbox')?.checked);
+      const res = await fetch('/api/sentinel/pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pin: nxt || undefined,
+          current_pin: cur || undefined,
+          require_pin_for_critical: crit,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        toast('🔐 Security PIN settings saved!', 'success');
+        const cEl = document.getElementById('sentinel-pin-current-input');
+        const nEl = document.getElementById('sentinel-pin-new-input');
+        if (cEl) cEl.value = '';
+        if (nEl) nEl.value = '';
+        sentinelState.pinConfigured = Boolean(data.configured);
+        sentinelState.requirePinForCritical = data.require_pin_for_critical !== false;
+        renderSecurityPinState();
+      } else {
+        toast(data.detail || `Failed (${res.status})`, 'error');
+      }
+    });
+
+    document.getElementById('btn-sentinel-pin-clear')?.addEventListener('click', async () => {
+      const cur = document.getElementById('sentinel-pin-current-input')?.value?.trim() || '';
+      const res = await fetch('/api/sentinel/pin', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_pin: cur || undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        toast('Security PIN removed.', 'info');
+        const cEl = document.getElementById('sentinel-pin-current-input');
+        if (cEl) cEl.value = '';
+        sentinelState.pinConfigured = false;
+        renderSecurityPinState();
+      } else {
+        toast(data.detail || `Failed (${res.status})`, 'error');
+      }
+    });
 
     document.getElementById('btn-sentinel-refresh-procs')?.addEventListener('click', () => loadAgentsAndRecoveryPane());
     document.getElementById('sentinel-sandbox-net-controls')?.addEventListener('click', (e) => {
@@ -1470,6 +1649,33 @@
       } else {
         const err = await res.json().catch(() => ({}));
         toast(`Failed to save phone alerts: ${err.detail || res.status}`, 'error');
+      }
+    });
+
+    document.getElementById('btn-alerts-tg-verify')?.addEventListener('click', async () => {
+      const tok = document.getElementById('alerts-tg-token-input')?.value?.trim() || undefined;
+      const box = document.getElementById('alerts-tg-verify-status');
+      if (box) {
+        box.classList.remove('hidden');
+        box.textContent = '🔎 Contacting Telegram Bot API...';
+      }
+      const res = await fetch('/api/sentinel/alerts/telegram/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(tok ? { telegram_bot_token: tok } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        const chatInput = document.getElementById('alerts-tg-chat-input');
+        if (chatInput && !chatInput.value.trim() && data.detected_chat_id) {
+          chatInput.value = String(data.detected_chat_id);
+        }
+        if (box) box.textContent = data.message || `Connected to @${data.bot_username || 'bot'}`;
+        toast(data.detected_chat_id ? `✅ Bot verified & Chat ID filled (${data.detected_chat_id}) — click Save!` : (data.message || 'Bot verified!'), 'success');
+      } else {
+        const errMsg = data.error || data.detail || 'Could not verify Telegram bot token.';
+        if (box) box.textContent = `❌ ${errMsg}`;
+        toast(errMsg, 'error');
       }
     });
 

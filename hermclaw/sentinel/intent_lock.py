@@ -328,6 +328,12 @@ class IntentLockEngine:
         for prohib in lock.prohibited_operations:
             pat = _PROHIBITED_DETECTORS.get(prohib)
             if pat and pat.search(combined):
+                if prohib in ("modify_system_settings", "install_software"):
+                    return (
+                        False,
+                        "require_approval",
+                        f"Sensitive operation '{prohib}' requires explicit human approval / Security PIN.",
+                    )
                 return (
                     False,
                     "deny",

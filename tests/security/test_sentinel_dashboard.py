@@ -881,3 +881,65 @@ def test_sentinel_remote_control_alerts_toggle_and_poll_once(tmp_path: Path, mon
         assert off_res.status_code == 200
         assert off_res.json()["remote_control_enabled"] is False
         assert off_res.json()["polling_active"] is False
+
+
+def test_sentinel_telegram_verify_and_detect_chat_id(tmp_path: Path, monkeypatch) -> None:
+    """Verify /api/sentinel/alerts/telegram/verify confirms bot username & detects Chat ID from recent updates."""
+    from contextlib import asynccontextmanager
+
+    app, svc, token = _setup_app(tmp_path, monkeypatch)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, data: dict) -> None:
+            self._data = data
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._data
+
+    class _MockHttp:
+        async def post(self, url: str, json=None):
+            method = url.rsplit("/", 1)[-1]
+            if method == "getMe":
+                return _Resp({"ok": True, "result": {"id": 99, "username": "hermclaw_test_bot"}})
+            if method == "getWebhookInfo":
+                return _Resp({"ok": True, "result": {"url": ""}})
+            if method == "getUpdates":
+                return _Resp({
+                    "ok": True,
+                    "result": [
+                        {
+                            "update_id": 1,
+                            "message": {
+                                "chat": {"id": 777888999, "username": "owner_tg"},
+                                "text": "/start",
+                            },
+                        }
+                    ],
+                })
+            return _Resp({"ok": True, "result": {}})
+
+    @asynccontextmanager
+    async def _factory():
+        yield _MockHttp()
+
+    with TestClient(app) as client:
+        client.headers.update(headers)
+        sen = get_or_create_sentinel(svc, svc._sentinel_hub)
+        sen.alert_notifier._client_factory = _factory
+
+        res = client.post(
+            "/api/sentinel/alerts/telegram/verify",
+            json={"telegram_bot_token": "12345:fake-token"},
+        )
+        assert res.status_code == 200
+        j = res.json()
+        assert j["ok"] is True
+        assert j["bot_username"] == "hermclaw_test_bot"
+        assert j["detected_chat_id"] == "777888999"
+        assert j["detected_sender"] == "owner_tg"

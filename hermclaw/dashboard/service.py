@@ -73,6 +73,9 @@ class DashboardService:
         self._sentinel_hub: Optional[Any] = None
         self._started_at = time.time()
         self._ensure_env_loaded()
+        from hermclaw.dashboard.channels_manager import ChannelBridgeManager
+
+        self._channel_manager = ChannelBridgeManager(self)
 
     def _ensure_env_loaded(self) -> None:
         """Load variables from ~/.hermclaw/.env into os.environ if not already present."""
@@ -835,7 +838,7 @@ class DashboardService:
         return info, new_cfg, transport, prov_norm, display_provider
 
     async def switch_model(self, model_name: str, provider: Optional[str] = None) -> dict[str, Any]:
-        """Switch the active LLM model and reconfigure runtime transport."""
+        """Switch the active LLM model, reconfigure runtime transport, and persist brain.model."""
         runtime = await self.get_runtime()
         info, new_cfg, transport, _prov_norm, display_provider = self._build_model_transport(
             model_name, provider=provider
@@ -845,6 +848,34 @@ class DashboardService:
         runtime.agent.model_config = new_cfg
         self._current_model = info.name
         self._current_provider = display_provider
+
+        if self.config_path is not None and self.config_path.exists():
+            try:
+                from ruamel.yaml.comments import CommentedMap
+
+                def _mutate_model(raw: Any) -> None:
+                    brain = raw.get("brain")
+                    if not isinstance(brain, dict):
+                        brain = CommentedMap()
+                        raw["brain"] = brain
+                    existing_model = brain.get("model")
+                    model_map = CommentedMap()
+                    model_map["provider"] = new_cfg.provider
+                    model_map["model_name"] = new_cfg.model_name
+                    model_map["api_key_env"] = new_cfg.api_key_env
+                    model_map["api_base_env"] = new_cfg.api_base_env
+                    model_map["context_window"] = int(new_cfg.context_window)
+                    if isinstance(existing_model, dict) and "fallbacks" in existing_model:
+                        model_map["fallbacks"] = list(existing_model.get("fallbacks") or [])
+                    else:
+                        model_map["fallbacks"] = []
+                    if hasattr(brain, "ca") and hasattr(brain.ca, "items"):
+                        brain.ca.items.pop("model", None)
+                    brain["model"] = model_map
+
+                self._mutate_and_save_config(_mutate_model)
+            except Exception as exc:
+                logger.warning("dashboard.model_persist_failed", model=info.name, error=str(exc))
 
         logger.info("dashboard.model_switched", model=info.name, provider=self._current_provider)
         return {
@@ -2069,6 +2100,21 @@ class DashboardService:
                 help_tip = "\n\n💡 *Tip: Please verify your Google Gemini API key in Doctor & Settings -> AI Engine Config.*"
         return f"⚠️ **Agent Error:** {err_msg}{help_tip}"
 
+    def _build_dashboard_execution_context(self, session_id: str) -> Any:
+        from hermclaw.sentinel.models import ExecutionContext, TrustLevel
+
+        return ExecutionContext(
+            principal_id="owner:local",
+            agent_id="primary",
+            profile=self.profile,
+            session_id=session_id,
+            task_id=f"dash_{session_id[:8]}_{int(time.time() * 1000) % 100000}",
+            channel="web-dashboard",
+            source_trust=TrustLevel.USER_AUTHORIZED,
+            interactive_approver=True,
+            surface="dashboard",
+        )
+
     async def send_message(
         self,
         session_id: str,
@@ -2083,7 +2129,15 @@ class DashboardService:
 
         start_time = time.time()
         try:
-            turn_result = await runtime.agent.run_turn(session_id, message)
+            import inspect
+            from hermclaw.sentinel.models import use_execution_context
+
+            dash_ctx = self._build_dashboard_execution_context(session_id)
+            run_kwargs: dict[str, Any] = {}
+            if "execution_context" in inspect.signature(runtime.agent.run_turn).parameters:
+                run_kwargs["execution_context"] = dash_ctx
+            with use_execution_context(dash_ctx):
+                turn_result = await runtime.agent.run_turn(session_id, message, **run_kwargs)
             elapsed = round(time.time() - start_time, 2)
             return self._build_turn_payload(session_id, turn_result, elapsed)
         except Exception as exc:
@@ -2157,7 +2211,15 @@ class DashboardService:
                     if has_tool_hook:
                         runtime.agent.on_tool_event = _on_tool_event
                     try:
-                        turn_result = await runtime.agent.run_turn(session_id, message, stream=True)
+                        import inspect
+                        from hermclaw.sentinel.models import use_execution_context
+
+                        dash_ctx = self._build_dashboard_execution_context(session_id)
+                        run_kwargs: dict[str, Any] = {"stream": True}
+                        if "execution_context" in inspect.signature(runtime.agent.run_turn).parameters:
+                            run_kwargs["execution_context"] = dash_ctx
+                        with use_execution_context(dash_ctx):
+                            turn_result = await runtime.agent.run_turn(session_id, message, **run_kwargs)
                     finally:
                         if has_hook:
                             transport.on_stream_chunk = prev_cb
@@ -2909,13 +2971,16 @@ class DashboardService:
             except Exception:
                 pass
 
+        from hermclaw.cli_installer import is_safe_workspace_cwd
+
         user_profile = os.environ.get("USERPROFILE") or str(Path.home())
         search_roots = [
             (Path(user_profile) / "OneDrive" / "Desktop", "OneDrive Desktop"),
             (Path(user_profile) / "Desktop", "Desktop"),
-            (Path.cwd(), "Workspace"),
             (hermclaw_home(), "Hermclaw Home"),
         ]
+        if is_safe_workspace_cwd(Path.cwd()):
+            search_roots.insert(2, (Path.cwd(), "Workspace"))
 
         for base, label in search_roots:
             if not base.is_dir():
@@ -3812,6 +3877,196 @@ class DashboardService:
             "individual_responses": result.individual_responses,
             "skipped_models": skipped,
         }
+
+    # ------------------------------------------------------------------
+    # Messaging Channels & Connectors (Telegram, WhatsApp, Discord, Slack, etc.)
+    # ------------------------------------------------------------------
+
+    def get_channels_status(self) -> list[dict[str, Any]]:
+        from hermclaw.config import ChannelsConfig
+
+        res = load_config(self.config_path)
+        ch_cfg = res.config.body.channels if res.config is not None else ChannelsConfig()
+        return self._channel_manager.get_channels_snapshot(ch_cfg)
+
+    async def save_and_connect_channel(self, channel_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        from hermclaw.config import ChannelsConfig
+        from hermclaw.dashboard.channels_manager import SPEC_BY_ID
+        from hermclaw.security.url_safety import UnsafeURLError, validate_url
+
+        cid = str(channel_id or "").strip().lower()
+        if cid not in SPEC_BY_ID:
+            raise ValueError(f"Unsupported channel '{cid}'.")
+        spec = SPEC_BY_ID[cid]
+
+        res = load_config(self.config_path)
+        current_channels = res.config.body.channels.model_dump() if res.config is not None else ChannelsConfig().model_dump()
+        ch_dict = dict(current_channels.get(cid) or {})
+
+        # 1. Non-secret config options persisted in hermclaw.yaml
+        if "enabled" in payload and payload["enabled"] is not None:
+            ch_dict["enabled"] = bool(payload["enabled"])
+        for opt in spec.get("options", []):
+            ok_key = opt["key"]
+            if ok_key in payload:
+                val = payload[ok_key]
+                if opt.get("type") == "bool":
+                    ch_dict[ok_key] = bool(val)
+                else:
+                    clean_v = str(val).strip() if val is not None and str(val).strip() else None
+                    if ok_key == "webhook_url" and clean_v:
+                        if not clean_v.lower().startswith("https://"):
+                            raise ValueError("Channel webhook_url must start with https://.")
+                        try:
+                            validate_url(clean_v, allow_private=False)
+                        except UnsafeURLError as exc:
+                            raise ValueError(str(exc)) from exc
+                    ch_dict[ok_key] = clean_v
+
+        # Validate target section cleanly before persisting
+        merged_all = dict(current_channels)
+        merged_all[cid] = ch_dict
+        validated_channels = ChannelsConfig.model_validate(merged_all)
+        clean_ch = getattr(validated_channels, cid).model_dump()
+
+        # 2. Save secrets / credentials strictly in ~/.hermclaw/.env (never YAML)
+        secrets_payload = payload.get("secrets") if isinstance(payload.get("secrets"), dict) else {}
+        clear_keys = set(payload.get("clear_secrets") or [])
+        env_to_save: dict[str, str] = {}
+        env_to_clear: list[str] = []
+
+        for f in spec.get("secrets", []):
+            fkey = f["key"]
+            env_var = str(clean_ch.get(f["env_attr"]) or f["env_attr"].upper())
+            if fkey in clear_keys or payload.get(f"clear_{fkey}"):
+                env_to_clear.append(env_var)
+                continue
+            raw_val = secrets_payload.get(fkey, payload.get(fkey))
+            if raw_val is not None and str(raw_val).strip():
+                clean_secret = str(raw_val).strip()
+                if fkey in ("webhook_url", "homeserver", "server_url") and clean_secret.lower().startswith("http://"):
+                    if fkey == "webhook_url":
+                        raise ValueError(f"{f['label']} must use https://.")
+                env_to_save[env_var] = clean_secret
+
+        self._remove_env_keys(env_to_clear)
+        if env_to_save:
+            ok_env, msg_env = self.save_api_keys(env_to_save)
+            if not ok_env:
+                raise ValueError(msg_env)
+
+        def _mutate(raw: Any) -> None:
+            from ruamel.yaml.comments import CommentedMap
+
+            body_sec = raw.get("body")
+            if not isinstance(body_sec, dict):
+                body_sec = CommentedMap()
+                raw["body"] = body_sec
+            ch_sec = body_sec.get("channels")
+            if not isinstance(ch_sec, dict):
+                ch_sec = CommentedMap()
+                body_sec["channels"] = ch_sec
+            entry_sec = CommentedMap(clean_ch)
+            for owner, k in ((ch_sec, cid), (body_sec, "channels"), (raw, "body")):
+                if hasattr(owner, "ca") and hasattr(owner.ca, "items"):
+                    owner.ca.items.pop(k, None)
+            ch_sec[cid] = entry_sec
+
+        validated_full = self._mutate_and_save_config(_mutate)
+
+        connect_res: Optional[dict[str, Any]] = None
+        should_connect = bool(payload.get("connect", False))
+        if not clean_ch.get("enabled", False):
+            await self._channel_manager.disconnect_channel(cid)
+        elif should_connect:
+            connect_res = await self._channel_manager.connect_channel(cid, validated_full)
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            sen.store.append_audit_event(
+                profile=self.profile,
+                agent_id="system",
+                principal_id="dashboard-operator",
+                requested_action="update_channel_config",
+                target_resource=f"body.channels.{cid}",
+                authorization_result="allow",
+                risk_score=15,
+                risk_level="low",
+                policy_applied="operator_config",
+                execution_outcome="success",
+                details={"channel": cid, "enabled": clean_ch.get("enabled", False)},
+            )
+        except Exception:
+            pass
+
+        channels = self._channel_manager.get_channels_snapshot(validated_full.body.channels)
+        target_ch = next((c for c in channels if c["id"] == cid), None)
+        return {
+            "ok": True if connect_res is None else bool(connect_res.get("ok")),
+            "error": None if connect_res is None else connect_res.get("error"),
+            "channel": target_ch,
+            "channels": channels,
+        }
+
+    async def connect_channel_live(self, channel_id: str) -> dict[str, Any]:
+        cid = str(channel_id or "").strip().lower()
+        res = load_config(self.config_path)
+        if res.config is None:
+            raise ValueError("Configuration could not be loaded.")
+        out = await self._channel_manager.connect_channel(cid, res.config)
+        channels = self.get_channels_status()
+        target_ch = next((c for c in channels if c["id"] == cid), None)
+        return {**out, "channel": target_ch, "channels": channels}
+
+    async def disconnect_channel_live(self, channel_id: str) -> dict[str, Any]:
+        cid = str(channel_id or "").strip().lower()
+        await self._channel_manager.disconnect_channel(cid)
+        channels = self.get_channels_status()
+        target_ch = next((c for c in channels if c["id"] == cid), None)
+        return {"ok": True, "channel": target_ch, "channels": channels}
+
+    async def verify_channel_live(self, channel_id: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        from hermclaw.dashboard.channels_manager import SPEC_BY_ID
+
+        cid = str(channel_id or "").strip().lower()
+        if cid not in SPEC_BY_ID:
+            raise ValueError(f"Unknown channel '{cid}'.")
+        body = payload or {}
+        if cid == "telegram":
+            tok = str(body.get("bot_token") or "").strip() or self._channel_manager._resolve_secret("TELEGRAM_BOT_TOKEN")
+            if not tok:
+                return {"ok": False, "error": "Enter your @BotFather Bot Token first."}
+            return await self._channel_manager.verify_telegram_token(tok)
+        channels = self.get_channels_status()
+        ch = next((c for c in channels if c["id"] == cid), None)
+        if ch and ch["deps_ok"] and ch["creds_ready"]:
+            return {"ok": True, "message": f"{ch['name']} credentials and package look ready!"}
+        missing = []
+        if ch and not ch["deps_ok"]:
+            missing.append(ch["deps_detail"])
+        if ch and not ch["creds_ready"]:
+            missing.append("Missing required credentials")
+        return {"ok": False, "error": "; ".join(missing) or "Not ready"}
+
+    async def install_whatsapp_sidecar_deps(self) -> dict[str, Any]:
+        """Install npm packages inside hermclaw/body/channels/whatsapp_sidecar when explicitly requested."""
+        npm_bin = shutil.which("npm")
+        if not npm_bin:
+            raise ValueError("Node.js / npm is not installed on PATH.")
+        sidecar_dir = Path(__file__).resolve().parent.parent / "body" / "channels" / "whatsapp_sidecar"
+        proc = await asyncio.create_subprocess_exec(
+            npm_bin, "install", "--no-audit", "--no-fund",
+            cwd=str(sidecar_dir),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+        if proc.returncode != 0:
+            err = (stderr or stdout).decode("utf-8", errors="replace").strip()[-400:]
+            raise RuntimeError(f"npm install failed: {err}")
+        return {"ok": True, "channels": self.get_channels_status()}
 
 
 

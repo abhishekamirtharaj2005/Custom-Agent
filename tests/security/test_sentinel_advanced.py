@@ -304,6 +304,8 @@ async def test_reversible_action_snapshots_diff_preview_and_verified_rollback(tm
 @pytest.mark.asyncio
 async def test_gateway_ws_auth_and_allowlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, anthropic_key_env) -> None:
     monkeypatch.setenv("HERMCLAW_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMCLAW_GATEWAY_TOKEN", "")
+    monkeypatch.delenv("HERMCLAW_GATEWAY_TOKEN", raising=False)
     load_config()
     cfg_path = default_config_path()
     cfg_text = cfg_path.read_text().replace("cli:\n      enabled: true", "cli:\n      enabled: false")

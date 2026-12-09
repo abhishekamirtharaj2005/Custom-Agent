@@ -145,6 +145,9 @@ class ApprovalRequest(BaseModel):
     risk_score: int = 0
     diff_preview: Optional[str] = None
     reversible: bool = False
+    requires_pin: bool = False
+    pin_category: Optional[str] = None
+    pin_hint: Optional[str] = None
     status: Literal["pending", "approved", "denied", "expired"] = "pending"
     decided_by: Optional[str] = None
     created_at: float = Field(default_factory=time.time)

@@ -832,7 +832,7 @@ def install(settings: dict):
         else:
             print(f"  {C.GREEN}✓{C.RESET} Local model {model_name} is ready")
 
-    # 6. Verify config and import
+    # 6. Verify config and install global CLI launcher
     print()
     try:
         from hermclaw.config import load_config
@@ -843,6 +843,13 @@ def install(settings: dict):
             print(f"  {C.YELLOW}⚠ Config verification warnings: {res.errors}{C.RESET}")
     except Exception as exc:
         print(f"  {C.YELLOW}⚠ Verification notice: {exc}{C.RESET}")
+
+    try:
+        from hermclaw.cli_installer import install_global_cli
+        cli_info = install_global_cli()
+        print(f"  {C.GREEN}✓{C.RESET} Global CLI installed: {cli_info['bin_dir']}")
+    except Exception as exc:
+        print(f"  {C.YELLOW}⚠ Could not install global CLI automatically: {exc}{C.RESET}")
 
     # ── Summary & Success ────────────────────────────────────────────────
     print(f"\n{C.BOLD}{'─' * 65}{C.RESET}")

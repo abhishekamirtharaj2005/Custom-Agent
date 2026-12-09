@@ -34,6 +34,13 @@ from hermclaw.sentinel.permissions import (
     extract_all_strings,
     is_protected_path,
 )
+from hermclaw.sentinel.pin_auth import (
+    PinAttemptTracker,
+    generate_one_time_pin,
+    hash_pin,
+    inspect_pin_protected_action,
+    verify_pin_hash,
+)
 from hermclaw.sentinel.recovery import ReversibleActionEngine
 from hermclaw.sentinel.store import SentinelStore, sanitize_for_log
 from hermclaw.sentinel.trust_dna import TrustDNAEngine
@@ -112,6 +119,10 @@ class SentinelGateway:
         self._task_grants: dict[str, set[tuple[str, str]]] = {}
         self._active_turn_locks: dict[str, IntentLock] = {}
         self._turn_dna_chains: dict[str, list[TrustDNA]] = {}
+        self._task_approval_notifiers: dict[str, Callable[[ApprovalRequest], Coroutine[Any, Any, None]]] = {}
+        self._otp_challenges: dict[str, str] = {}
+        self._otp_display_hints: dict[str, str] = {}
+        self._pin_tracker = PinAttemptTracker()
         self._policy_epoch: int = 1
         self.event_listener: Optional[Callable[[dict[str, Any]], Any]] = None
 
@@ -304,6 +315,133 @@ class SentinelGateway:
         except UnsafeURLError as exc:
             return False, str(exc)
 
+    def register_task_approval_notifier(
+        self,
+        task_id: Optional[str],
+        notifier: Callable[[ApprovalRequest], Coroutine[Any, Any, None]],
+    ) -> None:
+        if task_id:
+            self._task_approval_notifiers[task_id] = notifier
+
+    def unregister_task_approval_notifier(self, task_id: Optional[str]) -> None:
+        if task_id:
+            self._task_approval_notifiers.pop(task_id, None)
+
+    def get_approval_pin_hint(self, approval_id: str) -> Optional[str]:
+        return self._otp_display_hints.get(approval_id)
+
+    def verify_approval_pin(
+        self,
+        approval_id: str,
+        *,
+        pin: Optional[str] = None,
+        new_pin: Optional[str] = None,
+        scope: str = "global",
+        allow_set_new_pin: bool = False,
+    ) -> tuple[bool, str]:
+        """Verify Security PIN (saved PBKDF2 PIN or transient one-time confirmation PIN)."""
+        locked, wait_s = self._pin_tracker.check_locked(scope)
+        if locked:
+            return (False, f"Too many wrong Security PIN attempts. Please wait {wait_s}s and try again.")
+
+        candidate = str(pin if pin is not None else "").strip()
+        if self.store.has_security_pin():
+            if not candidate:
+                return (False, "Security PIN is required to proceed.")
+            if self.store.verify_security_pin(candidate):
+                self._pin_tracker.reset(scope)
+                return (True, "Security PIN verified.")
+            rem, lock_s = self._pin_tracker.record_failure(scope)
+            if lock_s > 0:
+                return (False, f"Incorrect Security PIN. Locked for {lock_s}s after repeated failures.")
+            return (False, f"Incorrect Security PIN ({rem} attempt(s) remaining).")
+
+        if new_pin and allow_set_new_pin:
+            try:
+                self.store.set_security_pin(str(new_pin))
+                self._pin_tracker.reset(scope)
+                return (True, "Security PIN saved and verified.")
+            except ValueError as exc:
+                return (False, str(exc))
+
+        otp_hash = self._otp_challenges.get(approval_id)
+        if otp_hash and candidate:
+            if verify_pin_hash(candidate, otp_hash):
+                self._pin_tracker.reset(scope)
+                return (True, "One-time confirmation PIN verified.")
+            rem, lock_s = self._pin_tracker.record_failure(scope)
+            if lock_s > 0:
+                return (False, f"Incorrect confirmation PIN. Locked for {lock_s}s after repeated failures.")
+            return (False, f"Incorrect confirmation PIN ({rem} attempt(s) remaining).")
+
+        return (
+            False,
+            "Security PIN is required. Set a PIN in Dashboard → SENTINEL or enter the one-time confirmation code.",
+        )
+
+    def verify_and_resolve_approval(
+        self,
+        approval_id: str,
+        *,
+        approved: bool,
+        pin: Optional[str] = None,
+        new_pin: Optional[str] = None,
+        decided_by: str = "operator",
+        scope: str = "once",
+        allow_set_new_pin: bool = False,
+    ) -> tuple[bool, str]:
+        """Verify Security PIN when required, then resolve pending ApprovalRequest."""
+        reqs = self.store.list_approvals(status=None, limit=500)
+        target = next((r for r in reqs if r.approval_id == approval_id), None)
+        if target is None:
+            return (False, f"Approval '{approval_id}' not found.")
+        if target.status != "pending":
+            return (False, f"Approval {approval_id} is already {target.status}.")
+
+        if not approved:
+            ok = self.resolve_approval(approval_id, approved=False, decided_by=decided_by, scope="once")
+            self._otp_challenges.pop(approval_id, None)
+            self._otp_display_hints.pop(approval_id, None)
+            return (ok, "Denied." if ok else "Could not deny approval.")
+
+        if target.requires_pin:
+            pin_scope = decided_by or "global"
+            pin_ok, pin_msg = self.verify_approval_pin(
+                approval_id,
+                pin=pin,
+                new_pin=new_pin,
+                scope=pin_scope,
+                allow_set_new_pin=allow_set_new_pin,
+            )
+            if not pin_ok:
+                self.store.append_audit_event(
+                    profile="default",
+                    agent_id=target.agent_id,
+                    principal_id=decided_by,
+                    task_id=target.task_id,
+                    tool_name=target.tool_name,
+                    requested_action="pin_verification_failed",
+                    target_resource=approval_id,
+                    authorization_result="deny",
+                    risk_score=max(target.risk_score, 65),
+                    risk_level="high",
+                    policy_applied=f"pin_step_up:{target.pin_category or 'critical'}",
+                    approval_id=approval_id,
+                    execution_outcome="blocked",
+                    details={"reason": pin_msg},
+                )
+                return (False, pin_msg)
+
+        clean_scope = scope if scope in ("once", "task", "always") else "once"
+        if target.requires_pin and clean_scope == "always" and target.pin_category in (
+            "system_power", "process_kill", "system_control", "destructive_action"
+        ):
+            clean_scope = "once"
+        ok = self.resolve_approval(approval_id, approved=True, decided_by=decided_by, scope=clean_scope)
+        self._otp_challenges.pop(approval_id, None)
+        self._otp_display_hints.pop(approval_id, None)
+        return (ok, "Approved." if ok else "Could not resolve approval.")
+
     async def request_human_approval(
         self,
         *,
@@ -312,6 +450,8 @@ class SentinelGateway:
         decision: GatewayDecision,
         args: dict[str, Any],
         legacy_confirm_callback: Optional[Callable[[str, dict[str, Any]], Any]] = None,
+        requires_pin: bool = False,
+        pin_category: Optional[str] = None,
     ) -> tuple[bool, Optional[str]]:
         """Persist ApprovalRequest and obtain explicit human authorization (fail closed if none)."""
         diff_preview = None
@@ -334,30 +474,70 @@ class SentinelGateway:
             risk_score=decision.risk_score,
             diff_preview=diff_preview,
             reversible=is_rev,
+            requires_pin=bool(requires_pin),
+            pin_category=pin_category,
             expires_at=time.time() + self.approval_timeout_seconds,
         )
-        self.store.save_approval_request(req)
-        self._emit_event({"type": "approval_required", "approval": req.model_dump()})
+        otp_code: Optional[str] = None
+        if req.requires_pin and not self.store.has_security_pin():
+            otp_code = generate_one_time_pin(6)
+            self._otp_challenges[req.approval_id] = hash_pin(otp_code)
+            self._otp_display_hints[req.approval_id] = otp_code
 
-        # Non-interactive background/untrusted surfaces must never self-approve
+        self.store.save_approval_request(req)
+        req_payload = req.model_dump()
+        if otp_code:
+            req_payload["pin_hint"] = otp_code
+
+        # Non-interactive background surfaces must never self-approve
         if context.is_background or context.channel in ("scheduler", "heartbeat"):
+            self._emit_event({"type": "approval_required", "approval": req_payload})
+            self._otp_challenges.pop(req.approval_id, None)
+            self._otp_display_hints.pop(req.approval_id, None)
             req.status = "denied"
             req.decided_by = "policy:non_interactive_deny"
             req.decided_at = time.time()
             self.store.save_approval_request(req)
             return False, req.approval_id
 
+        # Deliver PIN / confirmation prompt cleanly: external alert notifier stays free of OTP hint,
+        # while operator WebSocket UI / interactive approver receives full modal details.
+        if getattr(self, "alert_notifier", None) is not None:
+            try:
+                safe_req = req.model_dump()
+                safe_req["pin_hint"] = None
+                self.alert_notifier.dispatch_event({"type": "approval_required", "approval": safe_req})
+            except Exception:
+                pass
+        if self.event_listener is not None:
+            try:
+                self.event_listener({"type": "approval_required", "approval": req_payload})
+            except Exception:
+                pass
+
+        task_notifier = self._task_approval_notifiers.get(context.task_id) if context.task_id else None
+        if task_notifier is not None:
+            try:
+                await task_notifier(req)
+            except Exception as exc:
+                logger.warning("sentinel.task_approval_notifier_failed", error=str(exc))
+
         # Wait on configured SENTINEL interactive approver OR legacy confirm_callback
         if self._interactive_approver is not None:
+            req_for_local = req.model_copy(update={"pin_hint": otp_code}) if otp_code else req
             try:
                 approved = bool(await asyncio.wait_for(
-                    self._interactive_approver(req), timeout=self.approval_timeout_seconds
+                    self._interactive_approver(req_for_local), timeout=self.approval_timeout_seconds
                 ))
             except asyncio.TimeoutError:
+                self._otp_challenges.pop(req.approval_id, None)
+                self._otp_display_hints.pop(req.approval_id, None)
                 req.status = "expired"
                 req.decided_at = time.time()
                 self.store.save_approval_request(req)
                 return False, req.approval_id
+            self._otp_challenges.pop(req.approval_id, None)
+            self._otp_display_hints.pop(req.approval_id, None)
             req.status = "approved" if approved else "denied"
             req.decided_by = context.principal_id
             req.decided_at = time.time()
@@ -366,23 +546,27 @@ class SentinelGateway:
 
         if legacy_confirm_callback is not None:
             approved = bool(await legacy_confirm_callback(tool_name, args))
+            self._otp_challenges.pop(req.approval_id, None)
+            self._otp_display_hints.pop(req.approval_id, None)
             req.status = "approved" if approved else "denied"
             req.decided_by = context.principal_id
             req.decided_at = time.time()
             self.store.save_approval_request(req)
             return approved, req.approval_id
 
-        # No interactive approver wired: check if UI WebSocket / REST waiter resolved future
+        # No interactive approver wired: check if UI WebSocket / REST / Channel waiter resolved future
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[bool] = loop.create_future()
         self._pending_futures[req.approval_id] = fut
         try:
-            # Fail closed immediately unless a live listener or 2-way phone approver can prompt a human
+            # Fail closed immediately unless a live UI listener, 2-way phone approver, or active channel task can prompt
             can_remote = bool(
                 getattr(self, "alert_notifier", None) is not None
                 and self.alert_notifier.can_receive_remote_approvals()
             )
-            if self.event_listener is None and not can_remote:
+            if self.event_listener is None and not can_remote and task_notifier is None:
+                self._otp_challenges.pop(req.approval_id, None)
+                self._otp_display_hints.pop(req.approval_id, None)
                 req.status = "denied"
                 req.decided_by = "system:no_approver"
                 req.decided_at = time.time()
@@ -404,6 +588,8 @@ class SentinelGateway:
             return False, req.approval_id
         finally:
             self._pending_futures.pop(req.approval_id, None)
+            self._otp_challenges.pop(req.approval_id, None)
+            self._otp_display_hints.pop(req.approval_id, None)
 
     @staticmethod
     def _derive_always_resource_pattern(target_resource: str, action: str) -> str:
@@ -531,12 +717,63 @@ class SentinelGateway:
         """Run full SENTINEL pre-execution gate outside the LLM."""
         ctx = context or self._default_context()
 
-        # 0. Emergency Controller check (wired in Phase 4 / active if present)
+        # 0. Emergency Controller check
+        pin_already_verified = False
         if self.emergency_controller is not None:
             emg_block = self.emergency_controller.check_tool_allowed(tool_name)
             if emg_block is not None:
-                self._record_block(ctx, tool_name, emg_block)
-                return emg_block
+                st = self.emergency_controller.get_state()
+                can_interactive_unlock = (
+                    st.get("mode") == "contained"
+                    and not ctx.is_background
+                    and (
+                        self._interactive_approver is not None
+                        or self.event_listener is not None
+                        or bool(ctx.task_id and ctx.task_id in self._task_approval_notifiers)
+                    )
+                )
+                if can_interactive_unlock:
+                    unlock_dec = emg_block.model_copy(
+                        update={
+                            "decision": "require_approval",
+                            "reason": (
+                                f"SENTINEL Containment Mode is active ({st.get('reason') or 'security pause'}). "
+                                f"Verify Security PIN to resume & allow '{tool_name}'."
+                            ),
+                            "operation": classify_operation(tool_name, args),
+                        }
+                    )
+                    approved, ap_id = await self.request_human_approval(
+                        context=ctx,
+                        tool_name=tool_name,
+                        decision=unlock_dec,
+                        args=args,
+                        legacy_confirm_callback=legacy_confirm_callback,
+                        requires_pin=True,
+                        pin_category="containment_unlock",
+                    )
+                    if approved:
+                        actor = ctx.principal_id
+                        if ap_id:
+                            recs = self.store.list_approvals(status=None, limit=50)
+                            hit = next((r for r in recs if r.approval_id == ap_id), None)
+                            if hit and hit.decided_by:
+                                actor = hit.decided_by
+                        if actor.startswith(("agent:", "llm:", "sub_", "tool:")):
+                            actor = "operator:pin"
+                        self.emergency_controller.resume(
+                            authorized_by=actor,
+                            reason="Unlocked via Security PIN verification",
+                            restore_network=True,
+                        )
+                        if self.behavior_detector is not None:
+                            self.behavior_detector.clear_windows()
+                        self.bump_policy_epoch()
+                        pin_already_verified = True
+                        emg_block = None
+                if emg_block is not None:
+                    self._record_block(ctx, tool_name, emg_block)
+                    return emg_block
 
         # 0.5 Zero-Trust Agent Isolation: enforce per-subagent allowed tool boundaries
         if self.agent_isolation is not None and ctx.agent_id and ctx.agent_id != "primary":
@@ -647,19 +884,55 @@ class SentinelGateway:
                     risk_factors=decision.risk_factors,
                 )
 
+        # 3.6 Security PIN Protection for OS power, shutdown, process kill & critical system ops
+        arg_text_for_pin = "\n".join(extract_all_strings(args))
+        pin_required_action, pin_tags, pin_reason = inspect_pin_protected_action(
+            tool_name, args, arg_text_for_pin
+        )
+        pin_policy_on = self.store.is_pin_required_for_critical()
+        pin_required = bool(not pin_already_verified and pin_policy_on and (pin_required_action or decision.risk_score >= 60))
+        pin_category = (
+            pin_tags[0].split(":", 1)[0]
+            if pin_tags
+            else ("high_risk" if pin_required else None)
+        )
+        if pin_required_action and pin_policy_on and not pin_already_verified:
+            new_score = max(decision.risk_score, 65)
+            decision = decision.model_copy(
+                update={
+                    "allowed": False,
+                    "decision": "require_approval",
+                    "reason": pin_reason if decision.decision == "allow" else f"{pin_reason} ({decision.reason})",
+                    "policy_applied": f"{decision.policy_applied}+pin_step_up",
+                    "risk_score": new_score,
+                    "risk_level": "critical" if new_score >= 80 else "high",
+                }
+            )
+
         # 3.8 Task-scoped grant or explicit operator PermissionRule("allow") below risk 60
         is_trusted_actor = ctx.source_trust in (TrustLevel.USER_AUTHORIZED, TrustLevel.SYSTEM_POLICY)
         explicit_allow_rule = (
             decision.policy_applied.startswith("rule:")
             and decision.decision == "allow"
             and decision.risk_score < 60
+            and not (pin_required_action and pin_policy_on)
         )
         task_grant_hit = (
             is_trusted_actor
             and not taint_escalated
+            and not (pin_required_action and pin_policy_on)
             and decision.risk_score < 60
             and self.has_task_grant(ctx, tool_name, decision.target_resource)
         )
+        if pin_already_verified and not taint_escalated and decision.decision in ("allow", "require_approval"):
+            return decision.model_copy(
+                update={
+                    "allowed": True,
+                    "decision": "allow",
+                    "reason": "Permitted after Security PIN verification.",
+                    "policy_applied": f"{decision.policy_applied}+pin_unlock",
+                }
+            )
         if task_grant_hit:
             return decision.model_copy(
                 update={
@@ -688,11 +961,12 @@ class SentinelGateway:
 
         if needs_human:
             # Explicit 'off' mode skips interactive prompt ONLY when NOT triggered by
-            # an IntentLock boundary, high risk (>= 60), or untrusted external channel
+            # an IntentLock boundary, high risk (>= 60), Security PIN action, or untrusted channel
             allow_off_skip = (
                 approval_mode == "off"
                 and decision.risk_score < 60
                 and not decision.policy_applied.startswith("intent_lock:")
+                and not (pin_required_action and pin_policy_on)
                 and ctx.source_trust in (TrustLevel.USER_AUTHORIZED, TrustLevel.SYSTEM_POLICY)
             )
             if not allow_off_skip:
@@ -702,6 +976,8 @@ class SentinelGateway:
                     decision=decision,
                     args=args,
                     legacy_confirm_callback=legacy_confirm_callback,
+                    requires_pin=pin_required,
+                    pin_category=pin_category,
                 )
                 if not approved:
                     deny_dec = GatewayDecision(

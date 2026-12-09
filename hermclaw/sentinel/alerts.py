@@ -173,6 +173,7 @@ class AlertNotifier:
             "remote_control_enabled": bool(s.remote_control_enabled),
             "min_risk_score": int(s.min_risk_score),
             "telegram_chat_id": targets["telegram_chat_id"] or "",
+            "telegram_token_set": bool(targets["telegram_bot_token"]),
             "channels": {
                 "telegram": bool(targets["telegram_bot_token"] and targets["telegram_chat_id"]),
                 "discord": bool(targets["discord_webhook_url"]),
@@ -247,6 +248,8 @@ class AlertNotifier:
             if risk is not None:
                 lines.append(f"Risk score: {risk}/100")
             lines.append(f"Why: {reason}")
+            if ap.get("requires_pin"):
+                lines.append(f"🔐 Security PIN Required — confirm via: /approve {ap_id} <PIN>")
             if ap_id:
                 lines.append(f"Approval ID: {ap_id}")
                 if not s.remote_control_enabled:
@@ -269,6 +272,15 @@ class AlertNotifier:
             ap = event.get("approval") if isinstance(event.get("approval"), dict) else event
             ap_id = str(ap.get("approval_id") or "").strip()
             if ap_id and len(ap_id) <= 50:
+                if ap.get("requires_pin"):
+                    return {
+                        "inline_keyboard": [
+                            [
+                                {"text": "✕ Deny", "callback_data": f"ap:deny:{ap_id}"},
+                                {"text": "📊 Status", "callback_data": "cmd:status"},
+                            ]
+                        ]
+                    }
                 return {
                     "inline_keyboard": [
                         [
@@ -402,17 +414,34 @@ class AlertNotifier:
         async def _run_with_client(client: Any) -> None:
             if targets["telegram_bot_token"] and targets["telegram_chat_id"]:
                 try:
+                    from hermclaw.body.channels.telegram_network import (
+                        chunk_telegram_message,
+                        normalize_telegram_chat_id,
+                    )
+
                     tg_url = f"https://api.telegram.org/bot{targets['telegram_bot_token']}/sendMessage"
-                    tg_payload: dict[str, Any] = {
-                        "chat_id": targets["telegram_chat_id"],
-                        "text": text_body,
-                    }
-                    if reply_markup:
-                        tg_payload["reply_markup"] = reply_markup
-                    await self._post_json(client, tg_url, tg_payload)
+                    tg_chat_id = normalize_telegram_chat_id(targets["telegram_chat_id"])
+                    chunks = chunk_telegram_message(text_body, max_len=4096)
+                    for idx, chunk in enumerate(chunks):
+                        tg_payload: dict[str, Any] = {
+                            "chat_id": tg_chat_id,
+                            "text": chunk,
+                        }
+                        if reply_markup and idx == len(chunks) - 1:
+                            tg_payload["reply_markup"] = reply_markup
+                        await self._post_json(client, tg_url, tg_payload)
                     delivered.append("telegram")
                 except Exception as exc:
-                    errors["telegram"] = "Failed to deliver Telegram alert"
+                    err_detail = f"{type(exc).__name__}"
+                    resp_obj = getattr(exc, "response", None)
+                    if resp_obj is not None:
+                        try:
+                            j = resp_obj.json()
+                            if isinstance(j, dict) and j.get("description"):
+                                err_detail = str(sanitize_for_log(str(j["description"])))[:140]
+                        except Exception:
+                            err_detail = f"HTTP {getattr(resp_obj, 'status_code', '?')}"
+                    errors["telegram"] = f"Telegram delivery failed ({err_detail})"
                     logger.warning("sentinel.alert_telegram_failed", error=type(exc).__name__)
 
             if targets["discord_webhook_url"]:
@@ -475,12 +504,23 @@ class AlertNotifier:
         if self._client_factory is not None:
             async with self._client_factory() as client:
                 await _run_with_client(client)
+        elif targets["telegram_bot_token"] and targets["telegram_chat_id"]:
+            from hermclaw.body.channels.telegram_network import build_telegram_httpx_async_client
+
+            async with await build_telegram_httpx_async_client(timeout=25.0) as client:
+                await _run_with_client(client)
         else:
-            async with httpx.AsyncClient(timeout=6.0) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=15.0)) as client:
                 await _run_with_client(client)
 
         if not delivered and not errors:
-            errors["none"] = "No phone/chat alert channel configured yet."
+            if targets["telegram_bot_token"] and not targets["telegram_chat_id"]:
+                errors["telegram"] = (
+                    "Telegram bot token is saved, but Telegram Chat ID is empty. "
+                    "Send /start to your bot in Telegram and click 'Verify Bot & Detect Chat ID'."
+                )
+            else:
+                errors["none"] = "No phone/chat alert channel configured yet."
 
         summary = {
             "ok": bool(delivered),
@@ -510,7 +550,7 @@ class AlertNotifier:
         method: str,
         payload: dict[str, Any],
         *,
-        timeout: float = 10.0,
+        timeout: float = 25.0,
     ) -> dict[str, Any]:
         url = f"https://api.telegram.org/bot{bot_token}/{method}"
 
@@ -532,8 +572,110 @@ class AlertNotifier:
         if self._client_factory is not None:
             async with self._client_factory() as client:
                 return await _do(client)
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        from hermclaw.body.channels.telegram_network import build_telegram_httpx_async_client
+
+        t_val = max(25.0, float(timeout))
+        async with await build_telegram_httpx_async_client(timeout=t_val) as client:
             return await _do(client)
+
+    async def verify_and_detect_telegram(
+        self,
+        *,
+        bot_token_override: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Verify Telegram Bot Token live via getMe and auto-detect recent Chat ID via getUpdates."""
+        targets = self._resolve_targets()
+        token = str(bot_token_override or targets["telegram_bot_token"] or "").strip()
+        if not token:
+            return {
+                "ok": False,
+                "error": "No Telegram Bot Token found. Paste your BotFather token first.",
+            }
+        try:
+            me_res = await self._tg_api_call(token, "getMe", {})
+        except Exception as exc:
+            err_msg = f"Could not reach Telegram ({type(exc).__name__})"
+            resp_obj = getattr(exc, "response", None)
+            if resp_obj is not None and getattr(resp_obj, "status_code", None) == 401:
+                err_msg = "Invalid Telegram Bot Token (401 Unauthorized — check your BotFather token)."
+            return {"ok": False, "error": err_msg}
+
+        if not me_res.get("ok"):
+            return {
+                "ok": False,
+                "error": str(sanitize_for_log(str(me_res.get("description") or "Telegram getMe failed")))[:180],
+            }
+        bot_info = me_res.get("result") or {}
+        bot_username = str(bot_info.get("username") or "").strip()
+
+        webhook_url = ""
+        try:
+            wh_res = await self._tg_api_call(token, "getWebhookInfo", {})
+            if wh_res.get("ok"):
+                webhook_url = str((wh_res.get("result") or {}).get("url") or "").strip()
+        except Exception:
+            pass
+
+        detected_chat_id: Optional[str] = None
+        detected_sender = ""
+        conflict = False
+        if not webhook_url:
+            try:
+                upd_res = await self._tg_api_call(
+                    token,
+                    "getUpdates",
+                    {"limit": 20, "timeout": 0, "allowed_updates": ["message", "callback_query"]},
+                )
+                if upd_res.get("error_code") == 409:
+                    conflict = True
+                elif upd_res.get("ok"):
+                    for upd in reversed(upd_res.get("result") or []):
+                        if not isinstance(upd, dict):
+                            continue
+                        msg = upd.get("message") or (upd.get("callback_query") or {}).get("message") or {}
+                        chat = msg.get("chat") or {}
+                        cid = chat.get("id")
+                        if cid is not None:
+                            detected_chat_id = str(cid)
+                            detected_sender = str(chat.get("username") or chat.get("first_name") or "").strip()
+                            break
+            except Exception:
+                pass
+
+        configured_chat = str(targets["telegram_chat_id"] or "").strip()
+        effective_chat = configured_chat or (detected_chat_id or "")
+        if conflict:
+            note = (
+                f"Bot @{bot_username} token is valid, but another Telegram poller (for example `hermclaw serve` "
+                "or another bot process) is currently using this same bot token (HTTP 409 Conflict)."
+            )
+        elif webhook_url:
+            note = (
+                f"Bot @{bot_username} token is valid, but a Telegram webhook is active ({webhook_url}), "
+                "so polling updates cannot be received until the webhook is cleared."
+            )
+        elif detected_chat_id:
+            who = f" (@{detected_sender})" if detected_sender else ""
+            note = f"Connected to @{bot_username}! Detected your Chat ID: {detected_chat_id}{who}."
+        elif configured_chat:
+            note = f"Connected to @{bot_username}! Using saved Chat ID: {configured_chat}."
+        else:
+            note = (
+                f"Bot @{bot_username} token works! Next: open @{bot_username} in Telegram, tap Start (/start), "
+                "then click Verify Bot & Detect Chat ID again to auto-fill your Chat ID."
+            )
+
+        return {
+            "ok": True,
+            "bot_username": bot_username,
+            "configured_chat_id": configured_chat,
+            "detected_chat_id": detected_chat_id,
+            "detected_sender": detected_sender,
+            "effective_chat_id": effective_chat,
+            "webhook_url": webhook_url,
+            "conflict": conflict,
+            "message": note,
+        }
 
     async def _get_spend_summary(self, gateway: Any) -> Optional[dict[str, Any]]:
         with self._lock:
@@ -628,6 +770,7 @@ class AlertNotifier:
         approved: bool,
         decided_by: str,
         scope: str = "once",
+        pin: Optional[str] = None,
     ) -> tuple[bool, str, Optional[str]]:
         if gateway is None:
             return (False, "SENTINEL gateway is not attached.", None)
@@ -651,14 +794,26 @@ class AlertNotifier:
                 target.approval_id,
             )
         clean_scope = scope if scope in ("once", "task", "always") else "once"
-        ok = gateway.resolve_approval(
-            target.approval_id,
-            approved=approved,
-            decided_by=decided_by,
-            scope=clean_scope,
-        )
-        if not ok:
-            return (False, f"Could not resolve approval {target.approval_id}.", target.approval_id)
+        if approved and getattr(target, "requires_pin", False) and hasattr(gateway, "verify_and_resolve_approval"):
+            ok, vmsg = gateway.verify_and_resolve_approval(
+                target.approval_id,
+                approved=True,
+                pin=pin,
+                decided_by=decided_by,
+                scope=clean_scope,
+                allow_set_new_pin=False,
+            )
+            if not ok:
+                return (False, f"🔐 {vmsg}\nUse: /approve {target.approval_id} <PIN>", target.approval_id)
+        else:
+            ok = gateway.resolve_approval(
+                target.approval_id,
+                approved=approved,
+                decided_by=decided_by,
+                scope=clean_scope,
+            )
+            if not ok:
+                return (False, f"Could not resolve approval {target.approval_id}.", target.approval_id)
         self._emit_gateway_ui_event(
             gateway,
             {
@@ -847,7 +1002,8 @@ class AlertNotifier:
             tokens = text.split()
             raw_cmd = tokens[0].lower().split("@", 1)[0]
             arg1 = tokens[1] if len(tokens) > 1 else ""
-            arg2 = tokens[2].lower() if len(tokens) > 2 else "once"
+            arg2 = tokens[2] if len(tokens) > 2 else ""
+            arg3 = tokens[3] if len(tokens) > 3 else ""
 
             reply_text = ""
             extra_cards: list[tuple[str, dict[str, Any]]] = []
@@ -888,9 +1044,16 @@ class AlertNotifier:
                             }
                             extra_cards.append((card, markup))
             elif raw_cmd == "/approve":
-                scope = arg2 if arg2 in ("once", "task", "always") else "once"
+                low2 = arg2.lower()
+                low3 = arg3.lower()
+                if low2 in ("once", "task", "always"):
+                    scope = low2
+                    pin_arg = arg3 or None
+                else:
+                    pin_arg = arg2 or None
+                    scope = low3 if low3 in ("once", "task", "always") else "once"
                 cmd_ok, reply_text, _ = self._resolve_remote_approval(
-                    gateway, arg1, approved=True, decided_by=actor, scope=scope
+                    gateway, arg1, approved=True, decided_by=actor, scope=scope, pin=pin_arg
                 )
             elif raw_cmd == "/deny":
                 cmd_ok, reply_text, _ = self._resolve_remote_approval(

@@ -131,11 +131,19 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     risk_score INTEGER NOT NULL,
     diff_preview TEXT,
     reversible INTEGER NOT NULL DEFAULT 0,
+    requires_pin INTEGER NOT NULL DEFAULT 0,
+    pin_category TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     decided_by TEXT,
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL,
     decided_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS security_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS security_incidents (
@@ -270,8 +278,22 @@ class SentinelStore:
         self._db = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SENTINEL_SCHEMA)
+        self._migrate_schema()
         self._ensure_emergency_row()
         _apply_owner_only_perms(self.db_path)
+
+    def _migrate_schema(self) -> None:
+        migrations = (
+            "ALTER TABLE approval_requests ADD COLUMN requires_pin INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE approval_requests ADD COLUMN pin_category TEXT",
+        )
+        with self._lock:
+            for ddl in migrations:
+                try:
+                    self._db.execute(ddl)
+                except sqlite3.OperationalError:
+                    pass
+            self._db.commit()
 
     def _load_or_create_key(self) -> bytes:
         with self._lock:
@@ -783,9 +805,9 @@ class SentinelStore:
             self._db.execute(
                 "INSERT INTO approval_requests ("
                 "approval_id, task_id, agent_id, tool_name, action, target_resource, "
-                "args_summary_json, reason, risk_score, diff_preview, reversible, status, "
-                "decided_by, created_at, expires_at, decided_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "args_summary_json, reason, risk_score, diff_preview, reversible, "
+                "requires_pin, pin_category, status, decided_by, created_at, expires_at, decided_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(approval_id) DO UPDATE SET "
                 "status=excluded.status, decided_by=excluded.decided_by, decided_at=excluded.decided_at",
                 (
@@ -800,6 +822,8 @@ class SentinelStore:
                     req.risk_score,
                     req.diff_preview,
                     1 if req.reversible else 0,
+                    1 if req.requires_pin else 0,
+                    req.pin_category,
                     req.status,
                     req.decided_by,
                     req.created_at,
@@ -819,27 +843,97 @@ class SentinelStore:
         params.append(max(1, min(limit, 500)))
         with self._lock:
             rows = self._db.execute(sql, params).fetchall()
-        return [
-            ApprovalRequest(
-                approval_id=r["approval_id"],
-                task_id=r["task_id"] or "",
-                agent_id=r["agent_id"],
-                tool_name=r["tool_name"],
-                action=r["action"],
-                target_resource=r["target_resource"] or "",
-                args_summary=json.loads(r["args_summary_json"] or "{}"),
-                reason=r["reason"],
-                risk_score=r["risk_score"],
-                diff_preview=r["diff_preview"],
-                reversible=bool(r["reversible"]),
-                status=r["status"],
-                decided_by=r["decided_by"],
-                created_at=r["created_at"],
-                expires_at=r["expires_at"],
-                decided_at=r["decided_at"],
+        out: list[ApprovalRequest] = []
+        for r in rows:
+            keys = r.keys()
+            out.append(
+                ApprovalRequest(
+                    approval_id=r["approval_id"],
+                    task_id=r["task_id"] or "",
+                    agent_id=r["agent_id"],
+                    tool_name=r["tool_name"],
+                    action=r["action"],
+                    target_resource=r["target_resource"] or "",
+                    args_summary=json.loads(r["args_summary_json"] or "{}"),
+                    reason=r["reason"],
+                    risk_score=r["risk_score"],
+                    diff_preview=r["diff_preview"],
+                    reversible=bool(r["reversible"]),
+                    requires_pin=bool(r["requires_pin"]) if "requires_pin" in keys else False,
+                    pin_category=r["pin_category"] if "pin_category" in keys else None,
+                    status=r["status"],
+                    decided_by=r["decided_by"],
+                    created_at=r["created_at"],
+                    expires_at=r["expires_at"],
+                    decided_at=r["decided_at"],
+                )
             )
-            for r in rows
-        ]
+        return out
+
+    # ------------------------------------------------------------------
+    # Security PIN & Operator Settings Helpers
+    # ------------------------------------------------------------------
+
+    def get_security_setting(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT value_json FROM security_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except Exception:
+            return default
+
+    def set_security_setting(self, key: str, value: Any) -> None:
+        with self._lock:
+            if value is None:
+                self._db.execute("DELETE FROM security_settings WHERE key = ?", (key,))
+            else:
+                self._db.execute(
+                    "INSERT INTO security_settings (key, value_json, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+                    (key, json.dumps(value), time.time()),
+                )
+            self._db.commit()
+
+    def has_security_pin(self) -> bool:
+        stored = self.get_security_setting("pin_hash")
+        if isinstance(stored, str) and stored.startswith("pbkdf2_sha256$"):
+            return True
+        env_pin = str(os.environ.get("HERMCLAW_SECURITY_PIN") or "").strip()
+        return len(env_pin) >= 4
+
+    def set_security_pin(self, pin: str) -> None:
+        from hermclaw.sentinel.pin_auth import hash_pin
+
+        self.set_security_setting("pin_hash", hash_pin(pin))
+
+    def clear_security_pin(self) -> None:
+        self.set_security_setting("pin_hash", None)
+
+    def verify_security_pin(self, pin: str) -> bool:
+        from hermclaw.sentinel.pin_auth import verify_pin_hash
+
+        candidate = str(pin if pin is not None else "").strip()
+        if not candidate:
+            return False
+        stored = self.get_security_setting("pin_hash")
+        if isinstance(stored, str) and stored.startswith("pbkdf2_sha256$"):
+            return verify_pin_hash(candidate, stored)
+        env_pin = str(os.environ.get("HERMCLAW_SECURITY_PIN") or "").strip()
+        if len(env_pin) >= 4:
+            return hmac.compare_digest(candidate, env_pin)
+        return False
+
+    def is_pin_required_for_critical(self) -> bool:
+        val = self.get_security_setting("require_pin_for_critical", True)
+        return bool(True if val is None else val)
+
+    def set_pin_required_for_critical(self, enabled: bool) -> None:
+        self.set_security_setting("require_pin_for_critical", bool(enabled))
 
     # ------------------------------------------------------------------
     # Security Incidents Helpers

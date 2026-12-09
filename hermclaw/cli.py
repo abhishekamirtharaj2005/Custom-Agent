@@ -129,6 +129,58 @@ def chat(ctx: typer.Context) -> None:
     _run(_chat_impl(ctx.obj["config_path"], ctx.obj["profile"]))
 
 
+async def _cli_sentinel_approver(sentinel: Any, req: Any) -> bool:
+    """Interactive terminal approver supporting Security PIN step-up & confirmation codes."""
+    loop = asyncio.get_running_loop()
+    cmd_hint = ""
+    if isinstance(getattr(req, "args_summary", None), dict):
+        cmd_hint = str(
+            req.args_summary.get("command")
+            or req.args_summary.get("path")
+            or getattr(req, "target_resource", "")
+            or ""
+        )
+
+    def _ask() -> bool:
+        import getpass
+
+        console.print(f"\n[bold yellow]🛡️ SENTINEL Verification Required[/bold yellow] [{req.approval_id}]")
+        console.print(f"  Tool: [cyan]{req.tool_name}[/cyan] ({req.action})")
+        if cmd_hint:
+            console.print(f"  Target: [white]{cmd_hint}[/white]")
+        console.print(f"  Reason: {req.reason}")
+
+        if not getattr(req, "requires_pin", False):
+            resp = input("Allow this call? [y/N]: ").strip().lower()
+            return resp in ("y", "yes")
+
+        has_custom = sentinel.store.has_security_pin()
+        if not has_custom and getattr(req, "pin_hint", None):
+            console.print(
+                f"  [bold]One-time Confirmation PIN:[/bold] [green]{req.pin_hint}[/green] "
+                "[dim](or run /pin in chat to save a permanent Security PIN)[/dim]"
+            )
+        for attempt in range(3):
+            prompt_lbl = "Enter Security PIN (or press Enter to cancel): " if has_custom else "Enter confirmation PIN (or press Enter to cancel): "
+            try:
+                entered = getpass.getpass(prompt_lbl) if sys.stdin.isatty() else input(prompt_lbl)
+            except (EOFError, KeyboardInterrupt):
+                return False
+            entered = entered.strip()
+            if not entered:
+                return False
+            ok, msg = sentinel.verify_approval_pin(
+                req.approval_id, pin=entered, scope="cli:local", allow_set_new_pin=False
+            )
+            if ok:
+                console.print("[green]🔓 PIN verified — proceeding.[/green]")
+                return True
+            console.print(f"[red]⚠️ {msg}[/red]")
+        return False
+
+    return bool(await loop.run_in_executor(None, _ask))
+
+
 async def _chat_impl(config_path: Path, profile: str) -> None:
     from hermclaw.brain.model_catalog import CostTracker, ModelCatalog
     from hermclaw.brain.post_processing import sanitize_response
@@ -136,6 +188,10 @@ async def _chat_impl(config_path: Path, profile: str) -> None:
 
     result = _load_or_die(config_path)
     runtime = await build_agent_runtime(profile, result.config)
+    if getattr(runtime, "sentinel", None) is not None and sys.stdin.isatty():
+        runtime.sentinel.set_interactive_approver(
+            lambda req: _cli_sentinel_approver(runtime.sentinel, req)
+        )
 
     catalog = ModelCatalog()
     cost_tracker = CostTracker()
@@ -145,7 +201,7 @@ async def _chat_impl(config_path: Path, profile: str) -> None:
     console.print(f"[cyan]{get_banner('small')}[/cyan]")
     console.print(f"[bold]Hermclaw[/bold] -- profile: [cyan]{profile}[/cyan], model: {model_name}")
     console.print("Type a message and press Enter. Ctrl-D or Ctrl-C to exit.")
-    console.print("[dim]Commands: /model <name>, /models, /cost, /exit[/dim]\n")
+    console.print("[dim]Commands: /model <name>, /models, /pin [new_pin], /cost, /exit[/dim]\n")
 
     session_id = await runtime.memory_store.a_create_session(channel="cli", model=model_name)
 
@@ -177,6 +233,29 @@ async def _chat_impl(config_path: Path, profile: str) -> None:
 
             if stripped.lower() == "/cost":
                 console.print(f"[dim]{cost_tracker.summary()}[/dim]")
+                continue
+
+            if stripped.lower() == "/pin" or stripped.lower().startswith("/pin "):
+                sen = getattr(runtime, "sentinel", None)
+                if sen is None:
+                    console.print("[red]SENTINEL store is not available.[/red]")
+                    continue
+                new_val = stripped[4:].strip()
+                if not new_val:
+                    status_txt = "Configured" if sen.store.has_security_pin() else "Not configured yet"
+                    console.print(f"[cyan]Security PIN status:[/cyan] {status_txt}. Use `/pin <4-16_chars>` to set it.")
+                else:
+                    try:
+                        if sen.store.has_security_pin():
+                            import getpass
+                            cur = (getpass.getpass("Current Security PIN: ") if sys.stdin.isatty() else input("Current Security PIN: ")).strip()
+                            if not sen.store.verify_security_pin(cur):
+                                console.print("[red]Current Security PIN is incorrect.[/red]")
+                                continue
+                        sen.store.set_security_pin(new_val)
+                        console.print("[green]🔐 Security PIN updated cleanly.[/green]")
+                    except ValueError as exc:
+                        console.print(f"[red]{exc}[/red]")
                 continue
 
             if stripped.lower().startswith("/model "):
@@ -272,6 +351,10 @@ async def _run_impl(config_path: Path, profile: str, prompt: str) -> None:
 
     result = _load_or_die(config_path)
     runtime = await build_agent_runtime(profile, result.config)
+    if getattr(runtime, "sentinel", None) is not None and sys.stdin.isatty():
+        runtime.sentinel.set_interactive_approver(
+            lambda req: _cli_sentinel_approver(runtime.sentinel, req)
+        )
 
     session_id = await runtime.memory_store.a_create_session(
         channel="cli-oneshot", model=result.config.brain.model.model_name
@@ -1223,6 +1306,31 @@ def telemetry_command(
                 f"{row['avg_latency_ms']:.1f}ms",
             )
         console.print(table)
+
+
+@app.command("install-cli")
+def install_cli_command(
+    ctx: typer.Context,
+    bin_dir: Optional[Path] = typer.Option(None, "--bin-dir", help="Target directory for global launcher (default: ~/.local/bin)"),
+    no_path: bool = typer.Option(False, "--no-path", help="Skip updating Windows User PATH"),
+) -> None:
+    """Install a global `hermclaw` command runnable from CMD/PowerShell in any directory."""
+    from hermclaw.cli_installer import install_global_cli
+
+    info = install_global_cli(bin_dir=bin_dir, update_path=not no_path)
+    if ctx.obj["json"]:
+        console.print_json(data=info)
+        return
+    console.print(f"[green]✓ Installed global Hermclaw CLI launcher into:[/green] [cyan]{info['bin_dir']}[/cyan]")
+    for f in info["installed"]:
+        console.print(f"  • {f}")
+    console.print(f"  [dim]Python runtime:[/dim] {info['python_executable']}")
+    if info["path_updated"]:
+        console.print("[yellow]Added to User PATH. Open a new CMD/PowerShell window if needed.[/yellow]")
+    elif info["on_current_path"]:
+        console.print("[green]✓ Already on PATH — `hermclaw` works from any folder right now.[/green]")
+    else:
+        console.print(f"[yellow]Add {info['bin_dir']} to your PATH to invoke `hermclaw` globally.[/yellow]")
 
 
 def main_entrypoint() -> None:

@@ -15,12 +15,17 @@ __pycache__/
 
 # Testing
 .pytest_cache/
+.hypothesis/
 .coverage
 .coverage.*
 coverage.xml
 htmlcov/
 .tox/
 .nox/
+pytestdebug.log
+playwright-report/
+test-results/
+.playwright-mcp/
 
 # Type checking / linting
 .mypy_cache/
@@ -46,15 +51,27 @@ pip-wheel-metadata/
 *.db-wal
 *.db-shm
 *.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 
 # Hermclaw user data (runtime profile data & local config backups, never commit)
 .hermclaw/
+.hermclaw-state/
 .hermclaw-worktrees/
+.local/
 worktrees/
 saved_models.json
 clawbert_status.json
+schedules.json
+agent_outputs/
+mcp_oauth/
 hermclaw.yaml
 hermclaw.yaml.lkg
+hermclaw.yaml.backup
+hermclaw.yaml.backup.*
+hermclaw.yaml.bak
 hermclaw.yaml.rejected.*
 hermclaw_ss_*.png
 marked_*.png
@@ -73,6 +90,9 @@ package-lock.json
 
 # WhatsApp auth state
 .wa-auth/
+.wwebjs_auth/
+hermclaw/body/channels/whatsapp_sidecar/auth_info/
+hermclaw/body/channels/whatsapp_sidecar/.wa-auth/
 
 # OS files
 .DS_Store
@@ -97,6 +117,10 @@ ehthumbs.db
 .env.production
 .sentinel_key
 .sentinel_key.*
+.sentinel_pin
+.sentinel_pin.*
+*.pem
+*.key
 
 # SENTINEL runtime state & snapshots -- NEVER commit these
 sentinel_snapshots/
@@ -125,4 +149,6 @@ HERMCLAW_COLLEGE_PROJECT_REPORT.md
 *.bak.*
 *.tmp
 *.temp
+*.orig
+*.rej
 

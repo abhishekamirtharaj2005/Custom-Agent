@@ -924,6 +924,38 @@
           </form>
         </div>
 
+        <!-- Messaging Channels & Connectors Card (Telegram, WhatsApp, Discord, Slack...) -->
+        <div class="ai-engine-config-card" id="card-channels-settings" style="margin-bottom: 1.5rem;">
+          <div class="ai-engine-header">
+            <div class="ai-engine-title-wrap">
+              <span class="ai-engine-icon" style="background: rgba(16,185,129,0.14); border: 1px solid rgba(16,185,129,0.35); border-radius: 10px; width: 40px; height: 40px; display:flex; align-items:center; justify-content:center; font-size:1.25rem;">
+                🔌
+              </span>
+              <div>
+                <h3 class="ai-engine-title">Messaging Channels &amp; Connectors (Telegram, WhatsApp, Discord, Slack)</h3>
+                <span class="engine-field-desc">Connect external chat apps so you can talk with Hermclaw from your phone or team workspace. Secrets stay strictly inside <code>~/.hermclaw/.env</code>.</span>
+              </div>
+            </div>
+            <div class="ai-engine-header-actions" style="display:flex; gap:0.5rem; align-items:center;">
+              <span class="badge" id="channels-connected-badge">0 connected</span>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-channels-refresh">🔄 Refresh Status</button>
+            </div>
+          </div>
+
+          <div style="margin-top:0.75rem; padding:0.65rem 0.85rem; border-radius:8px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.22); font-size:0.82rem; color:rgba(255,255,255,0.85); line-height:1.45;">
+            <strong style="color:#38bdf8;">Quick Start:</strong> Click <strong>📖 How to connect</strong> inside any card below to follow step-by-step instructions, paste your credentials (saved safely in <code>.env</code>), and hit <strong>🔌 Save &amp; Connect</strong>. Hermclaw stays connected while the Dashboard or <code>hermclaw serve</code> runs.
+          </div>
+
+          <div id="channels-popular-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 1rem; margin-top: 1rem;">
+            <div class="empty-state-card">Loading messaging channels...</div>
+          </div>
+
+          <details class="ws-details-box" id="channels-more-details" style="margin-top: 1rem;">
+            <summary>More Connectors (Microsoft Teams, Signal, Matrix, Google Chat, Feishu, Mattermost, Twilio SMS, Webhook)</summary>
+            <div id="channels-more-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0.9rem; margin-top: 0.85rem;"></div>
+          </details>
+        </div>
+
         <!-- Websearch Safety & Access Control Card -->
         <div class="ai-engine-config-card websearch-config-card" id="card-websearch-settings">
           <div class="ai-engine-header">
@@ -1594,6 +1626,31 @@
             </div>
           </div>
 
+          <!-- Security PIN Lock Card -->
+          <div class="full-width-card" id="card-sentinel-pin" style="margin-top: 1.15rem;">
+            <div class="card-header" style="flex-wrap: wrap; gap: 0.75rem;">
+              <div>
+                <h3 class="card-title">🔑 Security PIN Step-Up Verification</h3>
+                <span class="card-hint">Instead of blocking laptop shutdown, restart, force-kill, or critical system commands, SENTINEL pauses and asks for your PIN to proceed</span>
+              </div>
+              <span class="badge" id="sentinel-pin-status-badge">PIN: CHECKING</span>
+            </div>
+            <form id="form-sentinel-pin" style="display:flex; flex-direction:column; gap:0.75rem;">
+              <div style="display:flex; gap:0.65rem; flex-wrap:wrap; align-items:center;">
+                <div id="sentinel-pin-current-wrap" class="hidden">
+                  <input type="password" id="sentinel-pin-current-input" class="engine-input font-mono" placeholder="Current PIN" autocomplete="current-password" style="max-width:170px;">
+                </div>
+                <input type="password" id="sentinel-pin-new-input" class="engine-input font-mono" inputmode="numeric" placeholder="New 4–8 digit PIN" autocomplete="new-password" style="max-width:210px;">
+                <button type="submit" class="btn btn-sm btn-primary" id="btn-sentinel-pin-save">🔐 Save Security PIN</button>
+                <button type="button" class="btn btn-sm btn-outline hidden" id="btn-sentinel-pin-clear">Remove PIN</button>
+              </div>
+              <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.86rem; cursor:pointer;">
+                <input type="checkbox" id="sentinel-pin-critical-checkbox" checked>
+                <span>Require Security PIN for laptop shutdown/restart, process kill &amp; critical system commands (even when Approval Mode is OFF)</span>
+              </label>
+            </form>
+          </div>
+
           <div class="full-width-card" style="margin-top: 1.15rem;">
             <div class="card-header" style="flex-wrap: wrap; gap: 0.75rem;">
               <div>
@@ -1949,9 +2006,9 @@
                   <span>2-Way Phone Control (Telegram 1-tap Allow/Deny + /status, /kill, /resume)</span>
                 </label>
               </div>
-              <div style="margin-bottom:0.85rem; padding:0.55rem 0.75rem; border-radius:8px; background:rgba(56,189,248,0.06); border:1px solid rgba(56,189,248,0.18); font-size:0.8rem; color:rgba(255,255,255,0.78);" id="alerts-remote-commands-hint">
-                <strong style="color:#e2e8f0;">Telegram Phone Commands:</strong>
-                <code>/status</code> &bull; <code>/pending</code> &bull; <code>/approve &lt;id&gt;</code> &bull; <code>/deny &lt;id&gt;</code> &bull; <code>/budget</code> &bull; <code>/contain</code> &bull; <code>/kill</code> &bull; <code>/resume</code> &mdash; Only your matching Telegram Chat ID can approve or run commands.
+            <div style="margin-bottom:0.85rem; padding:0.65rem 0.8rem; border-radius:8px; background:rgba(56,189,248,0.06); border:1px solid rgba(56,189,248,0.18); font-size:0.8rem; color:rgba(255,255,255,0.82); line-height:1.45;" id="alerts-remote-commands-hint">
+                <div><strong style="color:#38bdf8;">How to Connect Telegram Phone Alerts &amp; 2-Way Control:</strong> 1) Create a bot via <code>@BotFather</code> (<code>/newbot</code>) and paste its Bot Token below. &bull; 2) Open your bot in Telegram and tap <strong>Start</strong> (<code>/start</code>). &bull; 3) Click <strong>🔎 Verify Bot &amp; Detect Chat ID</strong> to auto-fill your Chat ID, then click <strong>💾 Save</strong>.</div>
+                <div style="margin-top:0.35rem;"><strong style="color:#e2e8f0;">Telegram Phone Commands:</strong> <code>/status</code> &bull; <code>/pending</code> &bull; <code>/approve &lt;id&gt;</code> &bull; <code>/deny &lt;id&gt;</code> &bull; <code>/budget</code> &bull; <code>/contain</code> &bull; <code>/kill</code> &bull; <code>/resume</code> &mdash; Only your matching Telegram Chat ID can approve or run commands.</div>
               </div>
               <div class="budget-form-grid">
                 <div>
@@ -1981,9 +2038,11 @@
               </div>
               <div style="margin-top: 0.9rem; display:flex; gap:0.65rem; flex-wrap:wrap;">
                 <button type="submit" class="btn btn-sm btn-primary">💾 Save Phone Alert Settings</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btn-alerts-tg-verify">🔎 Verify Bot &amp; Detect Chat ID</button>
                 <button type="button" class="btn btn-sm btn-outline" id="btn-alerts-send-test">🔔 Send Test Message</button>
                 <button type="button" class="btn btn-sm btn-outline" id="btn-alerts-poll-once">🔄 Check Phone Replies</button>
               </div>
+              <div id="alerts-tg-verify-status" class="hidden" style="margin-top:0.65rem; padding:0.55rem 0.75rem; border-radius:8px; font-size:0.82rem; background:rgba(15,23,42,0.55); border:1px solid rgba(255,255,255,0.12);"></div>
             </form>
           </div>
         </div>
@@ -2183,6 +2242,15 @@
         <p style="margin-top: 0.65rem;" id="modal-ap-reason">Operation requires explicit authorization.</p>
         <div class="text-sm text-dim font-mono" style="margin-top: 0.35rem;" id="modal-ap-target"></div>
         <pre class="code-shell-pre hidden" id="modal-ap-diff" style="max-height: 220px; margin-top: 0.65rem;"></pre>
+        <div id="modal-ap-pin-section" class="hidden" style="margin-top: 0.85rem; padding: 0.85rem; border-radius: 10px; border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.08);">
+          <div style="font-weight: 600; color: #fbbf24; margin-bottom: 0.35rem;">🔐 Security PIN Required to Proceed</div>
+          <div class="text-sm text-dim hidden" id="modal-ap-pin-hint" style="margin-bottom: 0.5rem;"></div>
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <input type="password" id="modal-ap-pin-input" class="engine-input font-mono" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter Security PIN..." style="flex:1; min-width:170px;">
+            <button type="button" class="btn btn-sm btn-outline hidden" id="btn-modal-ap-save-pin">🔑 Save New PIN &amp; Allow</button>
+          </div>
+          <div class="text-sm hidden" id="modal-ap-pin-error" style="color: #f87171; margin-top: 0.4rem;"></div>
+        </div>
       </div>
       <div class="modal-footer" style="flex-wrap: wrap; gap: 0.5rem;">
         <button type="button" class="btn sentinel-kill-btn" id="btn-modal-ap-deny">✕ Deny</button>
@@ -2215,7 +2283,7 @@
   <div id="toast-container" class="toast-stack"></div>
 
   <!-- Core Dashboard Application Script & SENTINEL Security Controller -->
-  <script src="/static/js/dashboard.js?v=3.7.0"></script>
-  <script src="/static/js/sentinel.js?v=1.7.0"></script>
+  <script src="/static/js/dashboard.js?v=3.9.0"></script>
+  <script src="/static/js/sentinel.js?v=1.8.0"></script>
 </body>
 </html>

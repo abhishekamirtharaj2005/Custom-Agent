@@ -10,6 +10,14 @@ from hermclaw.security.secrets import resolve_env_ref
 
 __all__ = ["ProviderTransport", "TransportError", "build_transport", "MissingCredentialsError"]
 
+_DEFAULT_OPENAI_COMPAT_BASES: dict[str, str] = {
+    "OPENROUTER_API_BASE": "https://openrouter.ai/api/v1",
+    "NVIDIA_API_BASE": "https://integrate.api.nvidia.com/v1",
+    "GROQ_API_BASE": "https://api.groq.com/openai/v1",
+    "DEEPSEEK_API_BASE": "https://api.deepseek.com/v1",
+    "OPENAI_API_BASE": "https://api.openai.com/v1",
+}
+
 
 class MissingCredentialsError(Exception):
     """Raised with an actionable message, never a bare stack trace --
@@ -35,6 +43,8 @@ def build_transport(model_config) -> ProviderTransport:  # ModelConfig, kept unt
     if provider == "openai_compat":
         api_key = resolve_env_ref(model_config.api_key_env)
         api_base = resolve_env_ref(model_config.api_base_env) if model_config.api_base_env else None
+        if not api_base and model_config.api_base_env:
+            api_base = _DEFAULT_OPENAI_COMPAT_BASES.get(model_config.api_base_env.strip().upper())
         if not api_base:
             # Default to local Ollama if no api_base is configured
             api_base = "http://localhost:11434/v1"

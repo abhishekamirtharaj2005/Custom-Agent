@@ -139,7 +139,7 @@ function switchTab(tabId) {
   else if (tabId === 'artifacts') loadArtifactsList();
   else if (tabId === 'pet') { loadPet(); loadAchievements(); }
   else if (tabId === 'sentinel') { if (typeof window.loadSentinelDashboard === 'function') window.loadSentinelDashboard(); }
-  else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); loadWebsearchSettings(); }
+  else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); loadWebsearchSettings(); loadChannelsSettings(); }
 }
 
 // Toast Notifications
@@ -2957,6 +2957,7 @@ function setupDiagnosticsHandlers() {
       if (data.accepted) {
         showToast('Configuration updated and reloaded!', 'success');
         loadWebsearchSettings();
+        loadChannelsSettings();
         loadDiagnostics();
       } else {
         showToast(`Config error: ${data.errors.join('; ')}`, 'error');
@@ -2999,11 +3000,173 @@ function setupDiagnosticsHandlers() {
     });
   });
 
-  // Initial load of AI engine config, websearch safety, and saved models
+  // Initial load of AI engine config, websearch safety, saved models, and channels
   loadEngineConfig();
   loadSavedModels();
   setupWebsearchHandlers();
   loadWebsearchSettings();
+  document.getElementById('btn-channels-refresh')?.addEventListener('click', loadChannelsSettings);
+  loadChannelsSettings();
+}
+
+// ==========================================================================
+// 9a. Messaging Channels & Connectors Manager
+// ==========================================================================
+
+async function loadChannelsSettings() {
+  try {
+    const res = await fetch('/api/channels');
+    if (!res.ok) return;
+    const data = await res.json();
+    renderChannelsSettings(data.channels || []);
+  } catch (_) {}
+}
+
+function renderChannelCardHtml(ch) {
+  const statusMap = {
+    connected: { cls: 'badge ready', label: 'Connected ✓' },
+    awaiting_qr: { cls: 'badge', label: 'Scan QR Code 📱', style: 'border-color:#f59e0b; color:#fbbf24;' },
+    connecting: { cls: 'badge', label: 'Connecting...' },
+    error: { cls: 'badge', label: 'Error ✕', style: 'border-color:#ef4444; color:#f87171;' },
+    stopped: { cls: 'badge', label: ch.enabled ? 'Saved (Off)' : 'Off' },
+  };
+  const st = statusMap[ch.live_status] || statusMap.stopped;
+  const botTag = ch.meta?.bot_username ? ` <span class="font-mono text-sm" style="color:#38bdf8;">@${escapeHtml(ch.meta.bot_username)}</span>` : '';
+  const depsRow = ch.deps_ok
+    ? `<span style="font-size:0.75rem; color:#4ade80;">✓ ${escapeHtml(ch.deps_detail)}</span>`
+    : `<div style="font-size:0.76rem; color:#fbbf24; margin-top:0.25rem;">⚠️ ${escapeHtml(ch.deps_detail)}${ch.id === 'whatsapp' ? ` <button type="button" class="btn btn-xs btn-outline" data-action="ch-install-wa" style="margin-left:0.35rem;">📦 Install Sidecar</button>` : ''}</div>`;
+
+  const fieldsHtml = (ch.fields || []).map((f) => {
+    const inputType = f.is_secret ? 'password' : 'text';
+    const previewNote = f.configured
+      ? `<span style="color:#4ade80; font-size:0.73rem;">Saved: <code>${escapeHtml(f.preview)}</code></span>`
+      : `<span style="color:rgba(255,255,255,0.5); font-size:0.73rem;">Env: <code>${escapeHtml(f.env_var)}</code></span>`;
+    return `
+      <div style="margin-top:0.5rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem;">
+          <label class="input-label" style="margin-bottom:0.15rem; font-size:0.78rem;">${escapeHtml(f.label)}</label>
+          ${previewNote}
+        </div>
+        <input type="${inputType}" class="form-control font-mono" data-ch-secret="${escapeHtml(ch.id)}:${escapeHtml(f.key)}" placeholder="${escapeHtml(f.configured ? 'Leave blank to keep saved' : (f.placeholder || ''))}" autocomplete="off" style="padding:0.35rem 0.55rem; font-size:0.82rem;">
+      </div>
+    `;
+  }).join('');
+
+  const optsHtml = (ch.options || []).map((opt) => {
+    const val = (ch.option_values || {})[opt.key];
+    if (opt.type === 'select') {
+      const opts = (opt.choices || []).map(c => `<option value="${escapeHtml(c)}" ${val === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('');
+      return `
+        <div style="margin-top:0.5rem;">
+          <label class="input-label" style="margin-bottom:0.15rem; font-size:0.78rem;">${escapeHtml(opt.label)}</label>
+          <select class="form-control" data-ch-option="${escapeHtml(ch.id)}:${escapeHtml(opt.key)}" style="padding:0.3rem 0.5rem; font-size:0.82rem;">${opts}</select>
+        </div>
+      `;
+    }
+    if (opt.type === 'bool') {
+      return `
+        <label style="display:flex; align-items:center; gap:0.4rem; margin-top:0.5rem; font-size:0.8rem; cursor:pointer;">
+          <input type="checkbox" data-ch-option-bool="${escapeHtml(ch.id)}:${escapeHtml(opt.key)}" ${val !== false ? 'checked' : ''}>
+          <span>${escapeHtml(opt.label)}</span>
+        </label>
+      `;
+    }
+    return `
+      <div style="margin-top:0.5rem;">
+        <label class="input-label" style="margin-bottom:0.15rem; font-size:0.78rem;">${escapeHtml(opt.label)}</label>
+        <input type="text" class="form-control font-mono" data-ch-option="${escapeHtml(ch.id)}:${escapeHtml(opt.key)}" value="${escapeHtml(val || '')}" placeholder="${escapeHtml(opt.placeholder || '')}" style="padding:0.35rem 0.55rem; font-size:0.82rem;">
+      </div>
+    `;
+  }).join('');
+
+  const qrBox = ch.qr_data
+    ? `<div style="margin-top:0.55rem; padding:0.5rem; border-radius:6px; background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.35); font-size:0.76rem;">
+         <strong>WhatsApp Link Code Ready:</strong> Open WhatsApp → Linked Devices. Sidecar QR payload:<br>
+         <code style="word-break:break-all; font-size:0.72rem;">${escapeHtml(ch.qr_data.slice(0, 120))}</code>
+       </div>`
+    : '';
+
+  const errBox = ch.live_status === 'error'
+    ? `<div style="margin-top:0.45rem; padding:0.4rem 0.55rem; border-radius:6px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.32); font-size:0.76rem; color:#fca5a5;">${escapeHtml(ch.live_detail)}</div>`
+    : '';
+
+  const steps = Array.isArray(ch.setup_steps) ? ch.setup_steps : [];
+  const guideBox = steps.length
+    ? `<details style="margin-top:0.55rem; padding:0.45rem 0.6rem; border-radius:6px; background:rgba(15,23,42,0.55); border:1px solid rgba(255,255,255,0.09); font-size:0.78rem;">
+         <summary style="cursor:pointer; font-weight:600; color:#7dd3fc;">📖 How to connect ${escapeHtml(ch.name)} (Step-by-Step)</summary>
+         <ol style="margin:0.45rem 0 0.2rem 1.15rem; padding:0; line-height:1.45; color:rgba(255,255,255,0.85);">
+           ${steps.map(s => `<li style="margin-bottom:0.2rem;">${escapeHtml(s)}</li>`).join('')}
+         </ol>
+         ${ch.setup_note ? `<div style="margin-top:0.35rem; font-size:0.74rem; color:#fbbf24;">💡 ${escapeHtml(ch.setup_note)}</div>` : ''}
+       </details>`
+    : '';
+
+  return `
+    <div class="col-card" style="padding:0.9rem;" data-channel-card="${escapeHtml(ch.id)}">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem;">
+        <div>
+          <div style="font-weight:700; font-size:0.96rem;">${escapeHtml(ch.icon)} ${escapeHtml(ch.name)}${botTag}</div>
+          <div style="font-size:0.77rem; color:rgba(255,255,255,0.68); margin-top:0.1rem;">${escapeHtml(ch.description)}</div>
+        </div>
+        <span class="${st.cls}" ${st.style ? `style="${st.style}"` : ''}>${escapeHtml(st.label)}</span>
+      </div>
+      <div style="margin-top:0.35rem;">${depsRow}</div>
+      ${guideBox}
+      ${fieldsHtml}
+      ${optsHtml}
+      ${qrBox}
+      ${errBox}
+      <div style="margin-top:0.75rem; display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
+        <button type="button" class="btn btn-xs btn-primary" data-action="ch-save-connect" data-channel-id="${escapeHtml(ch.id)}">🔌 Save &amp; Connect</button>
+        ${ch.live_status === 'connected' || ch.live_status === 'awaiting_qr' || ch.enabled
+          ? `<button type="button" class="btn btn-xs btn-outline" data-action="ch-disconnect" data-channel-id="${escapeHtml(ch.id)}">⏹ Disconnect</button>`
+          : ''}
+        ${ch.id === 'telegram'
+          ? `<button type="button" class="btn btn-xs btn-outline" data-action="ch-verify" data-channel-id="${escapeHtml(ch.id)}">🧪 Test Bot</button>`
+          : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderChannelsSettings(channels) {
+  const popEl = document.getElementById('channels-popular-grid');
+  const moreEl = document.getElementById('channels-more-grid');
+  const badgeEl = document.getElementById('channels-connected-badge');
+  if (!popEl) return;
+
+  const connectedCount = channels.filter(c => c.live_status === 'connected').length;
+  if (badgeEl) {
+    badgeEl.textContent = `${connectedCount} connected`;
+    badgeEl.className = connectedCount > 0 ? 'badge ready' : 'badge';
+  }
+  const popular = channels.filter(c => c.category === 'popular');
+  const more = channels.filter(c => c.category !== 'popular');
+  popEl.innerHTML = popular.map(renderChannelCardHtml).join('') || '<div class="empty-state-card">No channels found.</div>';
+  if (moreEl) {
+    moreEl.innerHTML = more.map(renderChannelCardHtml).join('');
+  }
+}
+
+function collectChannelFormPayload(channelId, { enabled, connect }) {
+  const card = document.querySelector(`[data-channel-card="${channelId}"]`);
+  const secrets = {};
+  const payload = { enabled, connect, secrets };
+  if (!card) return payload;
+  card.querySelectorAll('[data-ch-secret]').forEach(inp => {
+    const [, key] = String(inp.dataset.chSecret || '').split(':');
+    const val = inp.value.trim();
+    if (key && val) secrets[key] = val;
+  });
+  card.querySelectorAll('[data-ch-option]').forEach(inp => {
+    const [, key] = String(inp.dataset.chOption || '').split(':');
+    if (key) payload[key] = inp.value.trim() || null;
+  });
+  card.querySelectorAll('[data-ch-option-bool]').forEach(inp => {
+    const [, key] = String(inp.dataset.chOptionBool || '').split(':');
+    if (key) payload[key] = Boolean(inp.checked);
+  });
+  return payload;
 }
 
 
@@ -4531,6 +4694,85 @@ function setupDelegatedDashboardEvents() {
         if (pTxt) box.value = pTxt;
         box.focus();
       }
+    } else if (action === 'ch-save-connect') {
+      (async () => {
+        const cid = el.dataset.channelId;
+        if (!cid) return;
+        el.disabled = true;
+        showToast(`Saving and connecting ${cid}...`, 'info');
+        try {
+          const payload = collectChannelFormPayload(cid, { enabled: true, connect: true });
+          const res = await fetch(`/api/channels/${encodeURIComponent(cid)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.ok) {
+            const botName = data.channel?.meta?.bot_username ? ` (@${data.channel.meta.bot_username})` : '';
+            showToast(`✅ ${data.channel?.name || cid}${botName} connected!`, 'success');
+          } else {
+            showToast(data.error || data.detail || `Could not connect ${cid}`, 'error');
+          }
+          if (Array.isArray(data.channels)) renderChannelsSettings(data.channels);
+          else await loadChannelsSettings();
+          loadRawConfig();
+        } catch (_) {
+          showToast(`Failed to connect ${cid}`, 'error');
+        } finally {
+          el.disabled = false;
+        }
+      })();
+    } else if (action === 'ch-disconnect') {
+      (async () => {
+        const cid = el.dataset.channelId;
+        if (!cid) return;
+        const payload = collectChannelFormPayload(cid, { enabled: false, connect: false });
+        const res = await fetch(`/api/channels/${encodeURIComponent(cid)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        showToast(`Disconnected ${cid}.`, 'info');
+        if (Array.isArray(data.channels)) renderChannelsSettings(data.channels);
+        else await loadChannelsSettings();
+        loadRawConfig();
+      })();
+    } else if (action === 'ch-verify') {
+      (async () => {
+        const cid = el.dataset.channelId;
+        if (!cid) return;
+        const payload = collectChannelFormPayload(cid, { enabled: true, connect: false });
+        const res = await fetch(`/api/channels/${encodeURIComponent(cid)}/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload.secrets || {}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          showToast(data.bot_username ? `✅ Verified Telegram bot @${data.bot_username}!` : (data.message || 'Verified ✓'), 'success');
+        } else {
+          showToast(data.error || data.detail || 'Verification failed', 'error');
+        }
+      })();
+    } else if (action === 'ch-install-wa') {
+      (async () => {
+        el.disabled = true;
+        showToast('Installing WhatsApp sidecar dependencies (`npm install`)...', 'info');
+        try {
+          const res = await fetch('/api/channels/whatsapp/install-sidecar', { method: 'POST' });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.ok) {
+            showToast('✅ WhatsApp sidecar installed! Click Save & Connect to get QR.', 'success');
+            if (Array.isArray(data.channels)) renderChannelsSettings(data.channels);
+          } else {
+            showToast(data.detail || 'WhatsApp sidecar install failed', 'error');
+          }
+        } finally {
+          el.disabled = false;
+        }
+      })();
     }
   });
 
