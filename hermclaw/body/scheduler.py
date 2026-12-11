@@ -172,10 +172,28 @@ class HermclawScheduler:
         if runtime is None:
             return
         try:
+            import inspect
+            import uuid
+            from hermclaw.sentinel.models import ExecutionContext, TrustLevel
+
             session_id = await runtime.agent.memory_store.a_create_session(
                 channel="heartbeat", model=runtime.agent.model_config.model_name,
             )
-            result = await runtime.agent.run_turn(session_id, HEARTBEAT_INSTRUCTION)
+            kwargs: dict[str, Any] = {}
+            if "execution_context" in inspect.signature(runtime.agent.run_turn).parameters:
+                kwargs["execution_context"] = ExecutionContext(
+                    principal_id="scheduler:heartbeat",
+                    agent_id="primary",
+                    profile=profile,
+                    session_id=session_id,
+                    task_id=f"hb_{profile}_{uuid.uuid4().hex[:8]}",
+                    channel="heartbeat",
+                    source_trust=TrustLevel.SYSTEM_POLICY,
+                    interactive_approver=False,
+                    is_background=True,
+                    surface="scheduler",
+                )
+            result = await runtime.agent.run_turn(session_id, HEARTBEAT_INSTRUCTION, **kwargs)
             status, payload = classify_heartbeat_response(result.text)
             logger.info("scheduler.heartbeat_tick", profile=profile, status=status)
             if status == "alert" and heartbeat_config.show_alerts:
@@ -190,10 +208,31 @@ class HermclawScheduler:
         if runtime is None:
             return
         try:
+            import inspect
+            import uuid
+            from hermclaw.sentinel.models import ExecutionContext, TrustLevel
+
             session_id = await runtime.agent.memory_store.a_create_session(
                 channel="scheduled_job", model=runtime.agent.model_config.model_name,
             )
-            result = await runtime.agent.run_turn(session_id, job_cfg.prompt)
+            job_id = getattr(job_cfg, "id", None) or "cron_job"
+            kwargs: dict[str, Any] = {}
+            if "execution_context" in inspect.signature(runtime.agent.run_turn).parameters:
+                kwargs["execution_context"] = ExecutionContext(
+                    principal_id="scheduler:authorized",
+                    agent_id="primary",
+                    profile=profile,
+                    session_id=session_id,
+                    task_id=f"sched_{job_id}_{uuid.uuid4().hex[:8]}",
+                    channel="scheduled_job",
+                    source_trust=TrustLevel.SYSTEM_POLICY,
+                    interactive_approver=False,
+                    is_background=True,
+                    surface="scheduler",
+                    scheduled_job_id=job_id,
+                    scheduled_job_prompt=job_cfg.prompt,
+                )
+            result = await runtime.agent.run_turn(session_id, job_cfg.prompt, **kwargs)
             if result.text.strip():
                 await self._deliver(runtime, result.text)
         except Exception:

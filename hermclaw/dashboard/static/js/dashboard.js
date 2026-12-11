@@ -23,6 +23,7 @@ const state = {
   selectedNode: null,
   selectedTool: null,
   petData: null,
+  isStreamingChat: false,
 };
 
 // ==========================================================================
@@ -139,7 +140,7 @@ function switchTab(tabId) {
   else if (tabId === 'artifacts') loadArtifactsList();
   else if (tabId === 'pet') { loadPet(); loadAchievements(); }
   else if (tabId === 'sentinel') { if (typeof window.loadSentinelDashboard === 'function') window.loadSentinelDashboard(); }
-  else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); loadAutostartSettings(); loadWebsearchSettings(); loadChannelsSettings(); }
+  else if (tabId === 'diagnostics') { loadDiagnostics(); loadRawConfig(); loadEngineConfig(); loadSavedModels(); loadAutostartSettings(); loadWebsearchSettings(); loadFileAccessSettings(); loadChannelsSettings(); }
 }
 
 // Toast Notifications
@@ -353,7 +354,7 @@ function renderSessionsSidebar(filter = '') {
   container.innerHTML = filtered.map(s => `
     <div class="session-item ${s.id === state.activeSessionId ? 'active' : ''}" data-action="open-session" data-session-id="${escapeHtml(s.id)}">
       <div class="session-item-title">${escapeHtml(s.title)}</div>
-      <div class="session-item-meta">${escapeHtml(s.id.slice(0, 8))} • ${escapeHtml(s.started_at ? s.started_at.slice(5, 16) : 'recently')}</div>
+      <div class="session-item-meta">${escapeHtml(s.channel && s.channel !== 'web-dashboard' ? `[${s.channel}] • ` : '')}${escapeHtml(s.id.slice(0, 8))} • ${escapeHtml(s.started_at ? s.started_at.slice(5, 16) : 'recently')}</div>
     </div>
   `).join('');
 }
@@ -409,12 +410,13 @@ function renderMessages(messages) {
               <span>⚙️ Executed tool: <strong>${escapeHtml(tc.name)}</strong>${healBadge}</span>
               <span>▼</span>
             </div>
-            <div class="tool-step-output hidden">${escapeHtml(JSON.stringify(tc.arguments, null, 2))}</div>
+            <div class="tool-step-output hidden">${escapeHtml(tc.output || JSON.stringify(tc.arguments, null, 2))}</div>
           </div>
         `;
       }).join('');
     }
 
+    const mediaHtml = renderChatMediaHtml(m.media);
     let previewBtnHtml = '';
     const previewPath = extractPreviewablePath(m.content, m.tool_calls);
     if (previewPath) {
@@ -436,6 +438,7 @@ function renderMessages(messages) {
         <div class="msg-bubble">
           ${toolHtml}
           <div>${formatMarkdown(m.content)}</div>
+          ${mediaHtml}
           ${previewBtnHtml}
         </div>
       </div>
@@ -610,6 +613,7 @@ function setupChatHandlers() {
     // Show Thinking Pill
     const pill = document.getElementById('agent-thinking-pill');
     pill.classList.remove('hidden');
+    state.isStreamingChat = true;
 
     try {
       const modelSelectEl = document.getElementById('chat-model-select');
@@ -768,9 +772,11 @@ function setupChatHandlers() {
 
       const costPart = data.cost_usd > 0 ? ` • 💵 $${Number(data.cost_usd).toFixed(4)}` : '';
       const tierPart = data.routed_tier ? ` • 🧭 ${escapeHtml(data.routed_tier)}` : '';
+      const liveMediaHtml = renderChatMediaHtml(data.media);
       liveBubble.innerHTML = `
         ${toolsHtml}
         <div>${formatMarkdown(data.text || '(empty response)')}</div>
+        ${liveMediaHtml}
         ${previewBtnHtml}
         <div class="text-dim text-sm" style="margin-top: 0.4rem; font-family: var(--font-mono);">
           ⏱️ ${data.elapsed_seconds || 0}s • 🔢 ${data.output_tokens || 0} tokens${costPart}${tierPart}
@@ -783,6 +789,7 @@ function setupChatHandlers() {
     } catch (err) {
       showToast('Error communicating with agent', 'error');
     } finally {
+      state.isStreamingChat = false;
       pill.classList.add('hidden');
     }
   };
@@ -2957,6 +2964,7 @@ function setupDiagnosticsHandlers() {
       if (data.accepted) {
         showToast('Configuration updated and reloaded!', 'success');
         loadWebsearchSettings();
+        loadFileAccessSettings();
         loadChannelsSettings();
         loadDiagnostics();
       } else {
@@ -3005,6 +3013,8 @@ function setupDiagnosticsHandlers() {
   loadSavedModels();
   setupWebsearchHandlers();
   loadWebsearchSettings();
+  setupFileAccessHandlers();
+  loadFileAccessSettings();
   document.getElementById('autostart-toggle-group')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-autostart-enabled]');
     if (!btn) return;
@@ -3603,6 +3613,247 @@ function setupWebsearchHandlers() {
   document.getElementById('btn-save-websearch-config')?.addEventListener('click', saveWebsearchSettings);
 }
 
+// ==========================================================================
+// 9c. File Access Control Settings (All / Selected / No Folders)
+// ==========================================================================
+
+const fileAccessState = {
+  mode: 'all',
+  allowedFolders: [],
+  presets: [],
+  stats: { paths_blocked: 0, paths_allowed: 0 },
+};
+
+function _normalizeFolderTokenClient(raw) {
+  let s = String(raw || '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return '';
+  if (s === '~' || s === '~/') return '~';
+  return s;
+}
+
+function renderFileAccessSettingsUI() {
+  const mode = fileAccessState.mode || 'all';
+  const selectEl = document.getElementById('fileaccess-mode-select');
+  if (selectEl) selectEl.value = mode;
+
+  document.querySelectorAll('#fileaccess-mode-grid .websearch-mode-card').forEach(card => {
+    card.classList.toggle('active', card.dataset.fileMode === mode);
+  });
+
+  const badge = document.getElementById('fileaccess-status-badge');
+  if (badge) {
+    const labels = {
+      all: ['badge-configured', 'ALL FOLDERS'],
+      selected: ['badge-ready', `SELECTED — ${fileAccessState.allowedFolders.length} Allowed`],
+      none: ['badge-not-set', 'NO FOLDERS — Blocked'],
+    };
+    const [cls, txt] = labels[mode] || labels.all;
+    badge.className = `badge ${cls}`;
+    badge.textContent = txt;
+  }
+
+  document.getElementById('fileaccess-selected-panel')?.classList.toggle('hidden', mode !== 'selected');
+
+  const emptyWarn = document.getElementById('fileaccess-selected-empty-warn');
+  if (emptyWarn) {
+    emptyWarn.classList.toggle('hidden', !(mode === 'selected' && fileAccessState.allowedFolders.length === 0));
+  }
+
+  const allowedWrap = document.getElementById('fileaccess-allowed-chips');
+  if (allowedWrap) {
+    if (fileAccessState.allowedFolders.length === 0) {
+      allowedWrap.innerHTML = '<span class="text-dim text-sm">No folders added yet.</span>';
+    } else {
+      allowedWrap.innerHTML = fileAccessState.allowedFolders.map((folder, idx) => `
+        <span class="websearch-domain-pill">
+          <span>${escapeHtml(folder)}</span>
+          <button type="button" class="ws-pill-remove" data-fa-remove-allowed="${idx}" title="Remove ${escapeHtml(folder)}">&times;</button>
+        </span>
+      `).join('');
+    }
+  }
+
+  const presetWrap = document.getElementById('fileaccess-preset-chips');
+  if (presetWrap) {
+    const lowerAllowed = fileAccessState.allowedFolders.map(f => f.toLowerCase());
+    presetWrap.innerHTML = (fileAccessState.presets || []).map(p => {
+      const pPath = String(p.path || '');
+      const active = lowerAllowed.includes(pPath.toLowerCase());
+      return `<button type="button" class="engine-chip" data-fa-preset="${escapeHtml(pPath)}" ${active ? 'disabled style="opacity:0.45;"' : ''} title="${escapeHtml(pPath)}">+ ${escapeHtml(p.label)}</button>`;
+    }).join('');
+  }
+
+  const statsEl = document.getElementById('fileaccess-stats-summary');
+  if (statsEl) {
+    const blocked = Number(fileAccessState.stats?.paths_blocked || 0);
+    const allowed = Number(fileAccessState.stats?.paths_allowed || 0);
+    statsEl.textContent = `Blocked attempts: ${blocked} · Checked allowed: ${allowed}`;
+  }
+}
+
+async function loadFileAccessSettings() {
+  try {
+    const res = await fetch('/api/settings/file-access');
+    if (!res.ok) return;
+    const data = await res.json();
+    fileAccessState.mode = data.mode || 'all';
+    fileAccessState.allowedFolders = Array.isArray(data.allowed_folders) ? [...data.allowed_folders] : [];
+    fileAccessState.presets = Array.isArray(data.presets) ? data.presets : [];
+    fileAccessState.stats = data.stats || { paths_blocked: 0, paths_allowed: 0 };
+    renderFileAccessSettingsUI();
+  } catch (err) {
+    console.warn('Failed to load file access settings:', err);
+  }
+}
+
+function addFileAccessFolders(rawText) {
+  const tokens = String(rawText || '').split(/[\r\n;,]+/).map(_normalizeFolderTokenClient).filter(Boolean);
+  if (!tokens.length) return;
+  const lowerExisting = new Set(fileAccessState.allowedFolders.map(f => f.toLowerCase()));
+  for (const tok of tokens) {
+    if (!lowerExisting.has(tok.toLowerCase())) {
+      fileAccessState.allowedFolders.push(tok);
+      lowerExisting.add(tok.toLowerCase());
+    }
+  }
+  renderFileAccessSettingsUI();
+}
+
+async function saveFileAccessSettings() {
+  const btn = document.getElementById('btn-save-fileaccess-config');
+  const toastEl = document.getElementById('fileaccess-toast');
+  if (btn) btn.disabled = true;
+  if (toastEl) toastEl.classList.add('hidden');
+  try {
+    const res = await fetch('/api/settings/file-access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: fileAccessState.mode,
+        allowed_folders: fileAccessState.allowedFolders,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.detail || 'Failed to save File Access settings', 'error');
+      return;
+    }
+    fileAccessState.mode = data.mode;
+    fileAccessState.allowedFolders = data.allowed_folders || [];
+    fileAccessState.presets = data.presets || fileAccessState.presets;
+    fileAccessState.stats = data.stats || fileAccessState.stats;
+    renderFileAccessSettingsUI();
+    showToast(`File Access updated: ${data.mode.toUpperCase()}`, 'success');
+    if (toastEl) {
+      toastEl.textContent = 'Saved & applied live';
+      toastEl.classList.remove('hidden');
+    }
+    loadDiagnostics();
+  } catch (err) {
+    showToast('Error saving File Access settings', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runFileAccessPathTest() {
+  const input = document.getElementById('fileaccess-test-path-input');
+  const out = document.getElementById('fileaccess-test-result');
+  const target = (input?.value || '').trim();
+  if (!out) return;
+  if (!target) {
+    out.className = 'websearch-test-result blocked';
+    out.textContent = 'Enter a file or folder path above to test.';
+    out.classList.remove('hidden');
+    return;
+  }
+  try {
+    const res = await fetch('/api/settings/file-access/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: target,
+        mode: fileAccessState.mode,
+        allowed_folders: fileAccessState.allowedFolders,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      out.className = 'websearch-test-result blocked';
+      out.textContent = data.detail || 'Invalid path test request';
+      out.classList.remove('hidden');
+      return;
+    }
+    out.className = `websearch-test-result ${data.allowed ? 'allowed' : 'blocked'}`;
+    out.textContent = `${data.allowed ? 'ALLOWED' : 'BLOCKED'} [${data.mode}] — ${data.reason}`;
+    out.classList.remove('hidden');
+  } catch (err) {
+    out.className = 'websearch-test-result blocked';
+    out.textContent = 'Path test request failed.';
+    out.classList.remove('hidden');
+  }
+}
+
+function setupFileAccessHandlers() {
+  document.getElementById('fileaccess-mode-select')?.addEventListener('change', (e) => {
+    fileAccessState.mode = e.target.value;
+    renderFileAccessSettingsUI();
+  });
+
+  document.getElementById('fileaccess-mode-grid')?.addEventListener('click', (e) => {
+    const card = e.target.closest('.websearch-mode-card');
+    if (!card || !card.dataset.fileMode) return;
+    fileAccessState.mode = card.dataset.fileMode;
+    renderFileAccessSettingsUI();
+  });
+
+  document.getElementById('btn-fileaccess-add-folder')?.addEventListener('click', () => {
+    const input = document.getElementById('fileaccess-add-folder-input');
+    if (!input) return;
+    addFileAccessFolders(input.value);
+    input.value = '';
+  });
+
+  document.getElementById('fileaccess-add-folder-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      document.getElementById('btn-fileaccess-add-folder')?.click();
+    }
+  });
+
+  document.getElementById('fileaccess-allowed-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-fa-remove-allowed]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.faRemoveAllowed);
+    fileAccessState.allowedFolders.splice(idx, 1);
+    renderFileAccessSettingsUI();
+  });
+
+  document.getElementById('fileaccess-preset-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-fa-preset]');
+    if (!btn) return;
+    addFileAccessFolders(btn.dataset.faPreset);
+  });
+
+  document.getElementById('btn-fileaccess-clear-allowed')?.addEventListener('click', () => {
+    fileAccessState.allowedFolders = [];
+    renderFileAccessSettingsUI();
+  });
+
+  document.getElementById('btn-fileaccess-test-path')?.addEventListener('click', runFileAccessPathTest);
+  document.getElementById('fileaccess-test-path-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runFileAccessPathTest();
+    }
+  });
+
+  document.getElementById('btn-save-fileaccess-config')?.addEventListener('click', saveFileAccessSettings);
+}
+
 
 // ==========================================================================
 // Modals & Global Helpers
@@ -3687,6 +3938,43 @@ function capitalize(s) {
   if (!s) return '';
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
+function renderChatMediaHtml(mediaItems) {
+  if (!Array.isArray(mediaItems) || mediaItems.length === 0) return '';
+  const cards = mediaItems
+    .filter(item => item && typeof item.preview_url === 'string' && item.preview_url.startsWith('/api/preview/'))
+    .map(item => {
+      const url = escapeHtml(item.preview_url);
+      const name = escapeHtml(item.filename || item.name || 'screenshot.png');
+      return `
+        <a class="chat-media-card" href="${url}" target="_blank" rel="noopener" title="Open ${name} in new tab">
+          <img class="chat-media-img" src="${url}" alt="${name}" loading="lazy" />
+          <div class="chat-media-caption">📸 ${name}</div>
+        </a>
+      `;
+    });
+  return cards.length ? `<div class="chat-media-gallery">${cards.join('')}</div>` : '';
+}
+
+window.onExternalChatSessionUpdated = async (sessionId, _channel) => {
+  if (state.isStreamingChat) return;
+  try {
+    const sRes = await fetch('/api/sessions');
+    if (sRes.ok) {
+      state.sessions = await sRes.json();
+      if (state.currentTab === 'chat') {
+        renderSessionsSidebar(document.getElementById('session-search-input')?.value || '');
+      }
+    }
+    if (state.currentTab === 'chat' && state.activeSessionId && sessionId === state.activeSessionId) {
+      const mRes = await fetch(`/api/sessions/${sessionId}`);
+      if (mRes.ok) {
+        const messages = await mRes.json();
+        renderMessages(messages);
+      }
+    }
+  } catch (_) {}
+};
 
 function formatMarkdown(text) {
   if (!text) return '';
@@ -4232,8 +4520,11 @@ function setupWorkflowsHandlers() {
     e.preventDefault();
     const id = document.getElementById('sched-job-id-input')?.value?.trim() || '';
     const cron = document.getElementById('sched-cron-expr-input')?.value?.trim() || '';
-    const prompt = document.getElementById('sched-job-prompt-input')?.value?.trim() || '';
-    if (!cron || !prompt) {
+    const promptText = document.getElementById('sched-job-prompt-input')?.value?.trim() || '';
+    const pinWrap = document.getElementById('sched-pin-wrap');
+    const pinInput = document.getElementById('sched-pin-input');
+    const pin = pinInput?.value?.trim() || '';
+    if (!cron || !promptText) {
       showToast('Please provide both a schedule expression and an instruction.', 'warning');
       return;
     }
@@ -4241,12 +4532,18 @@ function setupWorkflowsHandlers() {
       const res = await fetch('/api/schedules/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: id || undefined, cron, prompt }),
+        body: JSON.stringify({ id: id || undefined, cron, prompt: promptText, pin: pin || undefined }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
-        showToast('Scheduled automation saved!', 'success');
+        showToast('Scheduled automation saved! Authorized for unattended execution.', 'success');
+        if (pinInput) pinInput.value = '';
+        if (pinWrap) pinWrap.classList.add('hidden');
         renderSchedulesOverview(data);
+      } else if (res.status === 403 && data.requires_pin) {
+        if (pinWrap) pinWrap.classList.remove('hidden');
+        if (pinInput) pinInput.focus();
+        showToast(data.detail || 'Enter your Security PIN to authorize setup.', 'warning');
       } else {
         showToast(data.detail || 'Could not save automation', 'error');
       }
@@ -4537,6 +4834,15 @@ function setupCommandPalette() {
         run: () => {
           switchTab('diagnostics');
           setTimeout(() => document.getElementById('card-websearch-settings')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+        },
+      },
+      {
+        cat: 'ACTION',
+        title: 'File Access Control (All / Selected / No Folders)',
+        sub: `Current mode: ${fileAccessState.mode || 'all'}`,
+        run: () => {
+          switchTab('diagnostics');
+          setTimeout(() => document.getElementById('card-fileaccess-settings')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
         },
       },
       { cat: 'ACTION', title: 'New Chat Session', sub: 'Start fresh conversation', run: () => document.getElementById('btn-quick-new-chat')?.click() },

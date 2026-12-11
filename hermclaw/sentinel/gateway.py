@@ -10,6 +10,7 @@ from typing import Any, Callable, Coroutine, Optional
 import structlog
 
 from hermclaw.security.audit import get_audit_logger
+from hermclaw.security.file_policy import FileAccessPolicy
 from hermclaw.security.url_safety import UnsafeURLError, is_loopback_http_url, validate_url
 from hermclaw.security.web_policy import WebSearchPolicy
 from hermclaw.sentinel.alerts import AlertNotifier, AlertSettings
@@ -20,6 +21,7 @@ from hermclaw.sentinel.emergency import EmergencyController
 from hermclaw.sentinel.intent_lock import IntentLockEngine
 from hermclaw.sentinel.memory_guard import MemoryGuard
 from hermclaw.sentinel.models import (
+    TRUST_RANK,
     ApprovalRequest,
     ExecutionContext,
     GatewayDecision,
@@ -78,6 +80,7 @@ class SentinelGateway:
         *,
         store: Optional[SentinelStore] = None,
         web_policy: Optional[WebSearchPolicy] = None,
+        file_policy: Optional[FileAccessPolicy] = None,
         filesystem_scope: Optional[str] = None,
         shell_enabled: bool = True,
         network_enabled: bool = True,
@@ -106,6 +109,7 @@ class SentinelGateway:
         self.permissions = PermissionEngine(
             filesystem_scope=filesystem_scope,
             web_policy=web_policy,
+            file_policy=file_policy,
             shell_enabled=shell_enabled,
             network_enabled=network_enabled,
             opa_adapter=opa_adapter,
@@ -117,8 +121,12 @@ class SentinelGateway:
         self._pending_futures: dict[str, asyncio.Future[bool]] = {}
         self._approval_scopes: dict[str, str] = {}
         self._task_grants: dict[str, set[tuple[str, str]]] = {}
+        self._task_pin_grants: dict[str, int] = {}
+        self._task_pin_locks: dict[str, asyncio.Lock] = {}
+        self._approval_taint_counts: dict[str, int] = {}
         self._active_turn_locks: dict[str, IntentLock] = {}
         self._turn_dna_chains: dict[str, list[TrustDNA]] = {}
+        self._turn_new_taint_counts: dict[str, int] = {}
         self._task_approval_notifiers: dict[str, Callable[[ApprovalRequest], Coroutine[Any, Any, None]]] = {}
         self._otp_challenges: dict[str, str] = {}
         self._otp_display_hints: dict[str, str] = {}
@@ -185,6 +193,10 @@ class SentinelGateway:
             self.emergency_controller._web_policy = web_policy
         self.bump_policy_epoch()
 
+    def update_file_policy(self, file_policy: Optional[FileAccessPolicy]) -> None:
+        self.permissions.file_policy = file_policy
+        self.bump_policy_epoch()
+
     def begin_task_lock(
         self,
         *,
@@ -198,12 +210,20 @@ class SentinelGateway:
         domains = []
         if self.permissions.web_policy is not None:
             domains = list(self.permissions.web_policy.active_allowlist())
+        allowed_paths_override: Optional[list[str]] = None
+        fp = self.permissions.file_policy
+        if fp is not None and not context.workspace_scope:
+            if fp.mode == "all":
+                allowed_paths_override = []
+            elif fp.mode == "selected":
+                allowed_paths_override = list(fp.allowed_folders)
         lock = self.intent_locks.create_lock(
             user_prompt=user_prompt,
             context=context,
             workspace=workspace,
             all_registered_tools=registered_tools,
             allowed_domains=domains,
+            allowed_paths_override=allowed_paths_override,
             ttl_seconds=ttl_seconds,
         )
         key = f"{context.session_id or 'default'}:{context.agent_id}"
@@ -282,7 +302,13 @@ class SentinelGateway:
             )
             return False, reason
 
-        scope = ctx.workspace_scope or self.permissions.filesystem_scope
+        fp = self.permissions.file_policy
+        if fp is not None:
+            fdec = fp.check_path(path, base_dir=ctx.workspace_scope, record_stats=False)
+            if not fdec.allowed:
+                return False, fdec.reason
+
+        scope = ctx.workspace_scope or (None if fp is not None else self.permissions.filesystem_scope)
         if scope:
             from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
 
@@ -438,6 +464,13 @@ class SentinelGateway:
         ):
             clean_scope = "once"
         ok = self.resolve_approval(approval_id, approved=True, decided_by=decided_by, scope=clean_scope)
+        taint_at_req = self._approval_taint_counts.pop(approval_id, 0)
+        if ok and target.requires_pin and target.task_id:
+            self.record_task_pin_grant(
+                target.task_id,
+                target.pin_category,
+                suspicious_count=taint_at_req,
+            )
         self._otp_challenges.pop(approval_id, None)
         self._otp_display_hints.pop(approval_id, None)
         return (ok, "Approved." if ok else "Could not resolve approval.")
@@ -479,6 +512,8 @@ class SentinelGateway:
             expires_at=time.time() + self.approval_timeout_seconds,
         )
         otp_code: Optional[str] = None
+        if req.requires_pin:
+            self._approval_taint_counts[req.approval_id] = self._suspicious_taint_count(context)
         if req.requires_pin and not self.store.has_security_pin():
             otp_code = generate_one_time_pin(6)
             self._otp_challenges[req.approval_id] = hash_pin(otp_code)
@@ -502,7 +537,14 @@ class SentinelGateway:
 
         # Deliver PIN / confirmation prompt cleanly: external alert notifier stays free of OTP hint,
         # while operator WebSocket UI / interactive approver receives full modal details.
-        if getattr(self, "alert_notifier", None) is not None:
+        # If an active chat bridge turn (e.g. Telegram/Discord/Slack/WhatsApp) already registered
+        # a task notifier, avoid firing a redundant second approval prompt on AlertNotifier.
+        task_notifier = self._task_approval_notifiers.get(context.task_id) if context.task_id else None
+        skip_redundant_alert = bool(
+            task_notifier is not None
+            and context.channel in ("telegram", "discord", "slack", "whatsapp")
+        )
+        if getattr(self, "alert_notifier", None) is not None and not skip_redundant_alert:
             try:
                 safe_req = req.model_dump()
                 safe_req["pin_hint"] = None
@@ -515,7 +557,6 @@ class SentinelGateway:
             except Exception:
                 pass
 
-        task_notifier = self._task_approval_notifiers.get(context.task_id) if context.task_id else None
         if task_notifier is not None:
             try:
                 await task_notifier(req)
@@ -590,6 +631,7 @@ class SentinelGateway:
             self._pending_futures.pop(req.approval_id, None)
             self._otp_challenges.pop(req.approval_id, None)
             self._otp_display_hints.pop(req.approval_id, None)
+            self._approval_taint_counts.pop(req.approval_id, None)
 
     @staticmethod
     def _derive_always_resource_pattern(target_resource: str, action: str) -> str:
@@ -622,6 +664,75 @@ class SentinelGateway:
             if (tool_name, "*") in grants or (tool_name, target_resource) in grants:
                 return True
         return False
+
+    _EXTERNAL_UNTRUSTED_SOURCE_TYPES: frozenset[str] = frozenset({
+        "webpage",
+        "downloaded_file",
+        "mcp_output",
+        "email",
+        "channel_message",
+    })
+
+    @classmethod
+    def _is_direct_untrusted_source(cls, dna: TrustDNA, suspicious_ids: set[str]) -> bool:
+        if dna.trust_classification == TrustLevel.SUSPICIOUS_CONTENT:
+            return not any(pid in suspicious_ids for pid in dna.parent_refs)
+        return (
+            dna.source_type in cls._EXTERNAL_UNTRUSTED_SOURCE_TYPES
+            and TRUST_RANK.get(dna.trust_classification, 0) < TRUST_RANK[TrustLevel.VERIFIED_EXTERNAL_DATA]
+        )
+
+    def _suspicious_taint_count(self, context: ExecutionContext) -> int:
+        turn_key = f"{context.session_id or 'default'}:{context.agent_id}"
+        turn_chain = self._turn_dna_chains.get(turn_key, [])
+        suspicious_ids = {
+            d.source_id for d in turn_chain if d.trust_classification == TrustLevel.SUSPICIOUS_CONTENT
+        }
+        origin_roots = sum(
+            1
+            for d in turn_chain
+            if self._is_direct_untrusted_source(d, suspicious_ids)
+        )
+        return max(self._turn_new_taint_counts.get(turn_key, 0), origin_roots)
+
+    def has_task_pin_grant(
+        self,
+        context: ExecutionContext,
+        pin_category: Optional[str] = None,
+        *,
+        current_suspicious_count: Optional[int] = None,
+    ) -> bool:
+        """Check whether Security PIN was already verified for this exact task (`task_id`)
+        without any *new* SUSPICIOUS_CONTENT taint introduced afterward."""
+        if not context.task_id or context.task_id not in self._task_pin_grants:
+            return False
+        if current_suspicious_count is None:
+            current_suspicious_count = self._suspicious_taint_count(context)
+        return current_suspicious_count <= self._task_pin_grants[context.task_id]
+
+    def record_task_pin_grant(
+        self,
+        task_id: Optional[str],
+        pin_category: Optional[str] = None,
+        *,
+        suspicious_count: int = 0,
+    ) -> None:
+        """Remember one-time Security PIN verification strictly for *task_id* (1 PIN per task)."""
+        if not task_id:
+            return
+        if len(self._task_pin_grants) >= 500 and task_id not in self._task_pin_grants:
+            oldest_key = next(iter(self._task_pin_grants))
+            self._task_pin_grants.pop(oldest_key, None)
+        prev = self._task_pin_grants.get(task_id, 0)
+        self._task_pin_grants[task_id] = max(prev, int(suspicious_count))
+
+    def _get_task_pin_lock(self, task_id: str, pin_category: Optional[str] = None) -> asyncio.Lock:
+        if task_id not in self._task_pin_locks:
+            if len(self._task_pin_locks) >= 500:
+                oldest_key = next(iter(self._task_pin_locks))
+                self._task_pin_locks.pop(oldest_key, None)
+            self._task_pin_locks[task_id] = asyncio.Lock()
+        return self._task_pin_locks[task_id]
 
     def record_task_grant(self, task_key: Optional[str], tool_name: str, target_resource: str = "*") -> None:
         if not task_key:
@@ -770,6 +881,11 @@ class SentinelGateway:
                             self.behavior_detector.clear_windows()
                         self.bump_policy_epoch()
                         pin_already_verified = True
+                        self.record_task_pin_grant(
+                            ctx.task_id,
+                            "containment_unlock",
+                            suspicious_count=self._suspicious_taint_count(ctx),
+                        )
                         emg_block = None
                 if emg_block is not None:
                     self._record_block(ctx, tool_name, emg_block)
@@ -831,11 +947,20 @@ class SentinelGateway:
                     self._record_block(ctx, tool_name, deny_dec)
                     return deny_dec
                 # Outside lock -> escalate to require_approval
+                install_scoped = bool(
+                    lock_reason.startswith("Sensitive operation 'install_software'")
+                    and ("execute" in lock.permitted_operations or "shell" in lock.permitted_tools)
+                )
+                lock_policy = (
+                    f"intent_lock:{lock.lock_id}:install_software"
+                    if install_scoped
+                    else f"intent_lock:{lock.lock_id}"
+                )
                 decision = GatewayDecision(
                     allowed=False,
                     decision="require_approval",
                     reason=lock_reason,
-                    policy_applied=f"intent_lock:{lock.lock_id}",
+                    policy_applied=lock_policy,
                     risk_score=max(decision.risk_score, 55),
                     risk_level="suspicious",
                     requires_snapshot=(decision.operation == "write"),
@@ -859,21 +984,28 @@ class SentinelGateway:
                 self._record_block(ctx, tool_name, decision)
                 return decision
 
-        # 3.5 Turn Taint Escalation: prompt injection ingested earlier in turn escalates execution/mutation tools
-        turn_key = f"{ctx.session_id or 'default'}:{ctx.agent_id}"
-        turn_chain = self._turn_dna_chains.get(turn_key, [])
+        # 3.5 Turn Taint / Unauthorized Website & External Source Escalation
+        arg_text_for_pin = "\n".join(extract_all_strings(args))
+        pin_required_action, pin_tags, pin_reason = inspect_pin_protected_action(
+            tool_name, args, arg_text_for_pin
+        )
+        suspicious_count = self._suspicious_taint_count(ctx)
         taint_escalated = False
-        if any(d.trust_classification == TrustLevel.SUSPICIOUS_CONTENT for d in turn_chain):
-            if decision.operation in ("execute", "desktop", "delegate") or tool_name in (
-                "shell", "code_exec", "process", "patch", "clipboard", "notify", "app_launcher",
+        if suspicious_count > 0:
+            if (
+                pin_required_action
+                or decision.operation in ("execute", "desktop", "delegate")
+                or tool_name in (
+                    "shell", "code_exec", "process", "patch", "clipboard", "notify", "app_launcher",
+                )
             ):
                 taint_escalated = True
                 decision = GatewayDecision(
                     allowed=False,
                     decision="require_approval",
                     reason=(
-                        f"Blocked unconfirmed execution of '{tool_name}' after suspicious/injected "
-                        "content was observed earlier in this turn."
+                        f"Blocked unconfirmed execution of '{tool_name}' after an unauthorized website, "
+                        "external source, or suspicious content was observed in this turn."
                     ),
                     policy_applied=f"{decision.policy_applied}+taint_escalation",
                     risk_score=max(decision.risk_score, 70),
@@ -884,56 +1016,195 @@ class SentinelGateway:
                     risk_factors=decision.risk_factors,
                 )
 
-        # 3.6 Security PIN Protection for OS power, shutdown, process kill & critical system ops
-        arg_text_for_pin = "\n".join(extract_all_strings(args))
-        pin_required_action, pin_tags, pin_reason = inspect_pin_protected_action(
-            tool_name, args, arg_text_for_pin
-        )
+        # 3.6 Security PIN Protection:
+        # - Skip PIN for recognized trusted owner (`USER_AUTHORIZED`) when `require_pin_for_owner=False`
+        # - Ask PIN ONCE at setup time when creating a scheduled task/automation (`schedule_setup`) if PIN is set
+        # - NEVER ask PIN or block with non_interactive_deny at scheduled implementation time (`is_preauthorized_schedule`)
+        # - Always enforce PIN for unauthorized websites, unrecognized sources, taint escalation, or critical threats
+        is_trusted_actor = ctx.source_trust in (TrustLevel.USER_AUTHORIZED, TrustLevel.SYSTEM_POLICY)
         pin_policy_on = self.store.is_pin_required_for_critical()
-        pin_required = bool(not pin_already_verified and pin_policy_on and (pin_required_action or decision.risk_score >= 60))
-        pin_category = (
-            pin_tags[0].split(":", 1)[0]
-            if pin_tags
-            else ("high_risk" if pin_required else None)
+        require_pin_for_owner = self.store.is_pin_required_for_owner()
+        has_pin_configured = self.store.has_security_pin()
+        raw_pin_category = pin_tags[0].split(":", 1)[0] if pin_tags else None
+        is_schedule_setup = (raw_pin_category == "schedule_setup")
+        is_preauthorized_schedule = bool(
+            not taint_escalated
+            and ctx.channel == "scheduled_job"
+            and ctx.source_trust == TrustLevel.SYSTEM_POLICY
+            and (
+                (
+                    ctx.scheduled_job_id
+                    and self.store.is_schedule_authorized(ctx.scheduled_job_id, ctx.scheduled_job_prompt)
+                )
+                or (
+                    ctx.scheduled_job_prompt
+                    and self.store.is_schedule_authorized(prompt=ctx.scheduled_job_prompt)
+                )
+                or (not has_pin_configured)
+            )
         )
-        if pin_required_action and pin_policy_on and not pin_already_verified:
+        pin_turn_verified = bool(
+            self.has_task_pin_grant(
+                ctx,
+                raw_pin_category,
+                current_suspicious_count=suspicious_count,
+            )
+        )
+        critical_anomaly_factors = {
+            "sensitive_read_to_network_sequence",
+            "repeated_policy_probing",
+            "rate_limit_exceeded",
+        }
+        has_critical_anomaly = any(
+            getattr(f, "name", "") in critical_anomaly_factors
+            or (str(getattr(f, "name", "")).startswith("threat_") and int(getattr(f, "points", 0) or 0) >= 45)
+            for f in (decision.risk_factors or [])
+        )
+        unverified_scheduled_run = bool(
+            ctx.channel == "scheduled_job"
+            and not is_preauthorized_schedule
+            and (has_pin_configured or ctx.source_trust != TrustLevel.SYSTEM_POLICY)
+            and decision.operation in ("write", "execute", "desktop", "delegate", "smart_home")
+        )
+        from_untrusted_origin_or_site = bool(
+            not is_trusted_actor
+            or taint_escalated
+            or unverified_scheduled_run
+            or has_critical_anomaly
+            or decision.risk_score >= 80
+        )
+        if is_preauthorized_schedule:
+            enforce_pin_action = False
+            pin_required = False
+            pin_category = None
+        else:
+            schedule_pin_due = bool(
+                is_schedule_setup
+                and pin_policy_on
+                and (has_pin_configured or from_untrusted_origin_or_site)
+            )
+            enforce_pin_action = bool(
+                schedule_pin_due
+                or unverified_scheduled_run
+                or (
+                    pin_required_action
+                    and not is_schedule_setup
+                    and pin_policy_on
+                    and (from_untrusted_origin_or_site or require_pin_for_owner)
+                )
+            )
+            pin_required = bool(
+                not pin_already_verified
+                and not pin_turn_verified
+                and pin_policy_on
+                and (
+                    enforce_pin_action
+                    or taint_escalated
+                    or decision.risk_score >= 80
+                    or has_critical_anomaly
+                )
+            )
+            pin_category = (
+                raw_pin_category
+                or (
+                    "taint_escalation"
+                    if (pin_required and taint_escalated)
+                    else ("high_risk" if pin_required else None)
+                )
+            )
+        if is_preauthorized_schedule and decision.decision in ("allow", "require_approval"):
+            if lock is not None and decision.policy_applied.startswith("intent_lock:"):
+                self.intent_locks.expand_with_approval(
+                    lock.lock_id,
+                    tool_name=tool_name,
+                    operation=decision.operation,
+                    path=decision.target_resource if decision.operation == "write" else None,
+                )
+            return decision.model_copy(
+                update={
+                    "allowed": True,
+                    "decision": "allow",
+                    "reason": "Permitted for pre-authorized scheduled task (verified at setup).",
+                    "policy_applied": f"{decision.policy_applied}+scheduled_preauth",
+                }
+            )
+        if enforce_pin_action and not pin_already_verified and not pin_turn_verified:
             new_score = max(decision.risk_score, 65)
+            effective_reason = (
+                "Scheduled task has not been pre-authorized at setup time."
+                if (unverified_scheduled_run and not pin_required_action)
+                else pin_reason
+            )
             decision = decision.model_copy(
                 update={
                     "allowed": False,
                     "decision": "require_approval",
-                    "reason": pin_reason if decision.decision == "allow" else f"{pin_reason} ({decision.reason})",
+                    "reason": effective_reason if decision.decision == "allow" else f"{effective_reason} ({decision.reason})",
                     "policy_applied": f"{decision.policy_applied}+pin_step_up",
                     "risk_score": new_score,
                     "risk_level": "critical" if new_score >= 80 else "high",
                 }
             )
 
+        def _maybe_grant_schedule(pin_ok: bool) -> None:
+            if not is_schedule_setup:
+                return
+            sched_prompt = str(
+                args.get("prompt")
+                or args.get("message")
+                or args.get("task")
+                or args.get("command")
+                or ""
+            ).strip()
+            sched_spec = str(args.get("schedule") or args.get("interval") or args.get("delay") or "").strip()
+            if sched_prompt:
+                try:
+                    self.store.grant_schedule_authorization(
+                        job_key=f"prompt:{self.store.hash_schedule_prompt(sched_prompt)[:24]}",
+                        prompt=sched_prompt,
+                        schedule_spec=sched_spec,
+                        authorized_by=ctx.principal_id,
+                        pin_verified=bool(pin_ok),
+                    )
+                except Exception:
+                    pass
+
         # 3.8 Task-scoped grant or explicit operator PermissionRule("allow") below risk 60
-        is_trusted_actor = ctx.source_trust in (TrustLevel.USER_AUTHORIZED, TrustLevel.SYSTEM_POLICY)
         explicit_allow_rule = (
             decision.policy_applied.startswith("rule:")
             and decision.decision == "allow"
             and decision.risk_score < 60
-            and not (pin_required_action and pin_policy_on)
+            and not enforce_pin_action
         )
         task_grant_hit = (
             is_trusted_actor
             and not taint_escalated
-            and not (pin_required_action and pin_policy_on)
+            and not enforce_pin_action
             and decision.risk_score < 60
             and self.has_task_grant(ctx, tool_name, decision.target_resource)
         )
-        if pin_already_verified and not taint_escalated and decision.decision in ("allow", "require_approval"):
+        if (
+            (pin_turn_verified or (pin_already_verified and not taint_escalated))
+            and decision.decision in ("allow", "require_approval")
+        ):
+            if pin_already_verified:
+                self.record_task_pin_grant(
+                    ctx.task_id,
+                    pin_category,
+                    suspicious_count=suspicious_count,
+                )
+            _maybe_grant_schedule(True)
+            pin_label = "pin_unlock" if pin_already_verified else "pin_turn_grant"
             return decision.model_copy(
                 update={
                     "allowed": True,
                     "decision": "allow",
-                    "reason": "Permitted after Security PIN verification.",
-                    "policy_applied": f"{decision.policy_applied}+pin_unlock",
+                    "reason": "Permitted after Security PIN verification for this task.",
+                    "policy_applied": f"{decision.policy_applied}+{pin_label}",
                 }
             )
         if task_grant_hit:
+            _maybe_grant_schedule(False)
             return decision.model_copy(
                 update={
                     "allowed": True,
@@ -960,25 +1231,62 @@ class SentinelGateway:
                     needs_human = True
 
         if needs_human:
-            # Explicit 'off' mode skips interactive prompt ONLY when NOT triggered by
-            # an IntentLock boundary, high risk (>= 60), Security PIN action, or untrusted channel
+            # Explicit 'off' mode skips interactive prompts for clean recognized owner calls
+            # unless triggered by prohibited IntentLock boundary (except install recovery), high risk (>= 60),
+            # Security PIN action, taint escalation, or untrusted origin.
+            lock_prohib_blocked = ":install_software" not in decision.policy_applied and (
+                "prohibited" in decision.reason.lower() or "Sensitive operation" in decision.reason
+            )
+            lock_blocks_off = decision.policy_applied.startswith("intent_lock:") and lock_prohib_blocked
             allow_off_skip = (
                 approval_mode == "off"
                 and decision.risk_score < 60
-                and not decision.policy_applied.startswith("intent_lock:")
-                and not (pin_required_action and pin_policy_on)
+                and not lock_blocks_off
+                and not enforce_pin_action
+                and not taint_escalated
                 and ctx.source_trust in (TrustLevel.USER_AUTHORIZED, TrustLevel.SYSTEM_POLICY)
             )
             if not allow_off_skip:
-                approved, approval_id = await self.request_human_approval(
-                    context=ctx,
-                    tool_name=tool_name,
-                    decision=decision,
-                    args=args,
-                    legacy_confirm_callback=legacy_confirm_callback,
-                    requires_pin=pin_required,
-                    pin_category=pin_category,
+                pin_lock = (
+                    self._get_task_pin_lock(ctx.task_id)
+                    if (pin_required and ctx.task_id)
+                    else None
                 )
+                if pin_lock is not None:
+                    await pin_lock.acquire()
+                try:
+                    if (
+                        pin_required
+                        and self.has_task_pin_grant(ctx, pin_category, current_suspicious_count=suspicious_count)
+                        and decision.decision in ("allow", "require_approval")
+                    ):
+                        _maybe_grant_schedule(True)
+                        return decision.model_copy(
+                            update={
+                                "allowed": True,
+                                "decision": "allow",
+                                "reason": "Permitted after Security PIN verification for this task.",
+                                "policy_applied": f"{decision.policy_applied}+pin_turn_grant",
+                            }
+                        )
+                    approved, approval_id = await self.request_human_approval(
+                        context=ctx,
+                        tool_name=tool_name,
+                        decision=decision,
+                        args=args,
+                        legacy_confirm_callback=legacy_confirm_callback,
+                        requires_pin=pin_required,
+                        pin_category=pin_category,
+                    )
+                    if approved and pin_required:
+                        self.record_task_pin_grant(
+                            ctx.task_id,
+                            pin_category,
+                            suspicious_count=suspicious_count,
+                        )
+                finally:
+                    if pin_lock is not None:
+                        pin_lock.release()
                 if not approved:
                     deny_dec = GatewayDecision(
                         allowed=False,
@@ -994,6 +1302,7 @@ class SentinelGateway:
                     self._record_block(ctx, tool_name, deny_dec)
                     return deny_dec
 
+                _maybe_grant_schedule(bool(pin_required))
                 grant_scope = self._approval_scopes.pop(approval_id, "once") if approval_id else "once"
                 if grant_scope == "task":
                     self.record_task_grant(ctx.task_id or ctx.session_id, tool_name, "*")
@@ -1018,6 +1327,7 @@ class SentinelGateway:
                     target_resource=decision.target_resource,
                 )
 
+        _maybe_grant_schedule(False)
         return decision.model_copy(update={"allowed": True, "decision": "allow"})
 
     def precheck_cached_read(
@@ -1137,11 +1447,19 @@ class SentinelGateway:
             verified_domains=verified_domains,
             parent_dnas=parent_dnas,
         )
+        is_external_untrusted_source = bool(
+            dna.source_type in self._EXTERNAL_UNTRUSTED_SOURCE_TYPES
+            and TRUST_RANK.get(dna.trust_classification, 0) < TRUST_RANK[TrustLevel.VERIFIED_EXTERNAL_DATA]
+        )
+        if (output_text and self.trust_dna.scan_content(str(output_text))) or is_external_untrusted_source:
+            self._turn_new_taint_counts[turn_key] = self._turn_new_taint_counts.get(turn_key, 0) + 1
         self._turn_dna_chains.setdefault(turn_key, []).append(dna)
         if len(self._turn_dna_chains[turn_key]) > 20:
             self._turn_dna_chains[turn_key] = self._turn_dna_chains[turn_key][-20:]
         while len(self._turn_dna_chains) > 256:
-            self._turn_dna_chains.pop(next(iter(self._turn_dna_chains)))
+            evicted = next(iter(self._turn_dna_chains))
+            self._turn_dna_chains.pop(evicted, None)
+            self._turn_new_taint_counts.pop(evicted, None)
 
         risk_score = decision.risk_score
         risk_level = decision.risk_level

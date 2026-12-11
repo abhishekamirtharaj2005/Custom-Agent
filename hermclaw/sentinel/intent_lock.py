@@ -85,7 +85,7 @@ _PROHIBITED_DETECTORS: dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
     "install_software": re.compile(
-        r"\b(pip\s+install|pip3\s+install|uv\s+pip\s+install|npm\s+install|yarn\s+add|winget\s+install|choco\s+install|apt(?:-get)?\s+install|brew\s+install)\b",
+        r"\b(pip\s+install|pip3\s+install|uv\s+pip\s+install|npm\s+install|yarn\s+add|pnpm\s+add|npx\s+|winget\s+install|choco\s+install|scoop\s+install|apt(?:-get)?\s+install|brew\s+install|playwright\s+install)\b",
         re.IGNORECASE,
     ),
     "modify_system_settings": re.compile(
@@ -114,12 +114,29 @@ _CODING_KW = re.compile(
     r"\b(code|bug|fix|implement|refactor|patch|git|pytest|test|build|compile|python|javascript|typescript|function|class|script|module|repo|worktree|verify|playbook|delegate)\b",
     re.IGNORECASE,
 )
-_SHELL_KW = re.compile(r"\b(run|execute|command|shell|terminal|powershell|bash|process|pid|script)\b", re.IGNORECASE)
-_DESKTOP_KW = re.compile(r"\b(click|type|hotkey|screenshot|screen|window|app|open\s+\w+|clipboard|notify|computer|desktop)\b", re.IGNORECASE)
+_SHELL_KW = re.compile(
+    r"\b(run|execute|command|shell|terminal|powershell|bash|process|pid|script|"
+    r"shutdown|shut\s*down|restart|reboot|power\s*off|turn\s+off|hibernate|"
+    r"sleep\s+(?:my\s+)?(?:pc|laptop|computer)|kill\s+\w+|terminate\s+\w+|"
+    r"clean(?:\s+up)?|temp|recycle|disk|storage|memory|cpu|network|port|ping|"
+    r"zip|unzip|extract|compress|archive|backup|sync|service|docker|git|"
+    r"python|node|npm|npx|pip|uv|ffmpeg|schtasks|diagnose|logs?|status|version)\b",
+    re.IGNORECASE,
+)
+_DESKTOP_KW = re.compile(
+    r"\b(click|type|hotkey|screenshot|screen|display|monitor|capture|window|apps?|open\s+\w+|close\s+\w+|quit\s+\w+|"
+    r"launch\s+\w+|start\s+\w+|clipboard|notify|computer|desktop|volume|mute|unmute|"
+    r"brightness|minimize|maximize|focus|switch\s+to|play|pause|music|browser|chrome|edge|firefox|notepad|explorer)\b",
+    re.IGNORECASE,
+)
+_SCHEDULE_KW = re.compile(
+    r"\b(schedule|scheduling|remind(?:er)?|cron|timer|alarm|every\s+(?:\d+|day|hour|minute|week|morning|evening|night)|daily|weekly|hourly)\b",
+    re.IGNORECASE,
+)
 _MEDIA_KW = re.compile(r"\b(image|photo|picture|vision|video|music|audio|tts|speech|voice|transcribe|speak)\b", re.IGNORECASE)
 _SMART_HOME_KW = re.compile(r"\b(hue|light|sonos|speaker|spotify|bluetooth|home\s*assistant|smart\s*home|thermostat)\b", re.IGNORECASE)
 _EMAIL_KW = re.compile(r"\b(send\s+(?:an?\s+)?email|email\s+to)\b", re.IGNORECASE)
-_INSTALL_KW = re.compile(r"\b(install\s+(?:package|software|library|dependency|tool))\b", re.IGNORECASE)
+_INSTALL_KW = re.compile(r"\b(install|setup|pip|npm|uv|winget|choco|brew)\b", re.IGNORECASE)
 
 
 class IntentLockEngine:
@@ -200,7 +217,7 @@ class IntentLockEngine:
                 permitted_ops.update({"write", "execute", "delegate"})
 
             if _SHELL_KW.search(prompt):
-                permitted_tools.update({"shell", "code_exec"})
+                permitted_tools.update({"shell", "code_exec", "process"})
                 permitted_ops.add("execute")
                 flags["has_shell"] = True
 
@@ -208,6 +225,11 @@ class IntentLockEngine:
                 permitted_tools.update({"app_launcher", "clipboard", "notify", "screen_vision", "computer"})
                 permitted_ops.add("desktop")
                 flags["has_desktop"] = True
+
+            if _SCHEDULE_KW.search(prompt):
+                permitted_tools.add("scheduler")
+                permitted_ops.add("write")
+                flags["has_schedule"] = True
 
             if _MEDIA_KW.search(prompt):
                 permitted_tools.update({
@@ -260,6 +282,7 @@ class IntentLockEngine:
         workspace: str,
         all_registered_tools: Iterable[str] = (),
         allowed_domains: Iterable[str] = (),
+        allowed_paths_override: Optional[Iterable[str]] = None,
         ttl_seconds: Optional[float] = None,
     ) -> IntentLock:
         """Deterministically derive and persist a least-privilege task IntentLock."""
@@ -270,7 +293,10 @@ class IntentLockEngine:
             all_registered_tools=all_registered_tools,
         )
 
-        allowed_paths = [str(Path(workspace).expanduser().resolve())] if workspace else []
+        if allowed_paths_override is not None:
+            allowed_paths = [str(Path(p).expanduser().resolve()) for p in allowed_paths_override if str(p).strip()]
+        else:
+            allowed_paths = [str(Path(workspace).expanduser().resolve())] if workspace else []
         if context.workspace_scope:
             ws_norm = str(Path(context.workspace_scope).expanduser().resolve())
             if ws_norm not in allowed_paths:
@@ -347,7 +373,7 @@ class IntentLockEngine:
                 f"Operation '{operation}' via tool '{tool_name}' is outside IntentLock permitted operations {lock.permitted_operations}.",
             )
 
-        if lock.permitted_tools and tool_name not in lock.permitted_tools:
+        if lock.permitted_tools and tool_name not in lock.permitted_tools and operation != "read":
             return (
                 False,
                 "require_approval",

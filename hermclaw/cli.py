@@ -1222,21 +1222,69 @@ def dashboard_command(
     host: str = typer.Option("127.0.0.1", "--host", help="Host to bind the web dashboard to"),
     port: int = typer.Option(18790, "--port", help="Port to bind the web dashboard to"),
     open_browser: bool = typer.Option(True, "--open-browser/--no-open-browser", help="Automatically open browser"),
+    restart: bool = typer.Option(
+        False,
+        "--restart",
+        "-r",
+        help="Stop any existing Hermclaw dashboard on this port before starting a fresh instance",
+    ),
 ) -> None:
     """Start the Hermclaw Unified Web Dashboard."""
+    import errno
     import uvicorn
     import webbrowser
+    from hermclaw.autostart import (
+        _connect_host,
+        _is_tcp_port_open,
+        is_hermclaw_dashboard_running,
+        stop_hermclaw_on_port,
+    )
     from hermclaw.dashboard.sentinel_api import ensure_dashboard_token
     from hermclaw.dashboard.server import create_dashboard_app
 
     config_path = ctx.obj["config_path"]
     profile = ctx.obj["profile"]
-
     dash_token = ensure_dashboard_token()
+
+    connect_host = _connect_host(host)
+    url = f"http://{connect_host}:{port}"
+    boot_url = f"{url}/#token={dash_token}"
+
+    if _is_tcp_port_open(connect_host, port, timeout=0.25):
+        if restart:
+            stop_res = stop_hermclaw_on_port(port, host=connect_host)
+            if stop_res.get("error"):
+                console.print(f"[red]Cannot restart on port {port}:[/red] {stop_res['error']}")
+                raise typer.Exit(1)
+            console.print(f"[green]✓ Stopped previous Hermclaw instance on {connect_host}:{port}.[/green]")
+        else:
+            if os.environ.get("HERMCLAW_AUTOSTART_QUIET") == "1":
+                return
+            if is_hermclaw_dashboard_running(connect_host, port):
+                console.print(f"\n[bold green]✓ HermClaw Web Dashboard is already running in the background![/bold green]")
+                console.print(f"URL: [green]{url}[/green]")
+                console.print(
+                    f"Operator Token: [yellow]{dash_token}[/yellow] [dim](also saved in ~/.hermclaw/.env)[/dim]"
+                )
+                if open_browser:
+                    console.print("Opening dashboard in your browser...")
+                    try:
+                        webbrowser.open(boot_url)
+                    except Exception:
+                        pass
+                console.print(
+                    f"[dim]Tip: Run [cyan]hermclaw dashboard --restart[/cyan] (or [cyan]hermclaw restart[/cyan]) "
+                    f"to reload it, or [cyan]hermclaw stop[/cyan] to stop it.[/dim]\n"
+                )
+                return
+            console.print(
+                f"[red]Port {port} on {connect_host} is already in use by another application.[/red]\n"
+                f"Run [cyan]hermclaw dashboard --port {port + 1}[/cyan] to launch on a different port."
+            )
+            raise typer.Exit(1)
+
     app_instance = create_dashboard_app(config_path=config_path, profile=profile)
 
-    url = f"http://{host}:{port}"
-    boot_url = f"{url}/#token={dash_token}"
     console.print(f"\n[bold cyan]🦞 HermClaw Web Dashboard[/bold cyan] is launching!")
     console.print(f"URL: [green]{url}[/green]")
     if os.environ.get("HERMCLAW_AUTOSTART_QUIET") == "1":
@@ -1258,7 +1306,17 @@ def dashboard_command(
                 pass
         threading.Thread(target=_open, daemon=True).start()
 
-    uvicorn.run(app_instance, host=host, port=port, log_level="warning")
+    try:
+        uvicorn.run(app_instance, host=host, port=port, log_level="warning")
+    except OSError as exc:
+        if getattr(exc, "errno", None) in (errno.EADDRINUSE, 10048, 98, 48):
+            console.print(
+                f"[red]Port {port} became busy while starting.[/red] "
+                f"Run [cyan]hermclaw dashboard --restart[/cyan] to replace an existing Hermclaw instance, "
+                f"or [cyan]--port {port + 1}[/cyan] to pick another port."
+            )
+            raise typer.Exit(1) from exc
+        raise
 
 
 @app.command("telemetry")
@@ -1373,6 +1431,84 @@ def autostart_command(
     if info.get("command"):
         console.print(f"  Mode: [cyan]{info['mode']}[/cyan]")
         console.print(f"  Command: [dim]{info['command']}[/dim]")
+
+
+@app.command("stop")
+def stop_command(
+    ctx: typer.Context,
+    port: int = typer.Option(18790, "--port", help="Dashboard port to stop (default: 18790)"),
+) -> None:
+    """Stop a running background Hermclaw dashboard instance."""
+    from hermclaw.autostart import stop_hermclaw_on_port
+
+    res = stop_hermclaw_on_port(port)
+    if ctx.obj["json"]:
+        console.print_json(data=res)
+        if res.get("error"):
+            raise typer.Exit(1)
+        return
+
+    if res.get("error"):
+        console.print(f"[red]{res['error']}[/red]")
+        raise typer.Exit(1)
+    if res.get("stopped"):
+        console.print(f"[green]✓ Stopped Hermclaw on port {port} (PID: {', '.join(map(str, res['pids']))}).[/green]")
+    else:
+        console.print(f"[yellow]Hermclaw is not running on port {port}.[/yellow]")
+
+
+@app.command("restart")
+def restart_command(
+    ctx: typer.Context,
+    host: str = typer.Option("127.0.0.1", "--host", help="Host to bind the web dashboard to"),
+    port: int = typer.Option(18790, "--port", help="Port to bind the web dashboard to"),
+    foreground: bool = typer.Option(False, "--foreground", "-f", help="Run in the current terminal instead of background"),
+    open_browser: bool = typer.Option(True, "--open-browser/--no-open-browser", help="Open browser after restart"),
+) -> None:
+    """Restart Hermclaw Web Dashboard cleanly (reloads latest code and configuration)."""
+    if foreground:
+        dashboard_command(ctx, host=host, port=port, open_browser=open_browser, restart=True)
+        return
+
+    import webbrowser
+    from hermclaw.autostart import _connect_host, start_background_dashboard, stop_hermclaw_on_port
+    from hermclaw.dashboard.sentinel_api import ensure_dashboard_token
+
+    connect_host = _connect_host(host)
+    stop_res = stop_hermclaw_on_port(port, host=connect_host)
+    if stop_res.get("error"):
+        console.print(f"[red]Cannot restart on port {port}:[/red] {stop_res['error']}")
+        raise typer.Exit(1)
+    if stop_res.get("stopped"):
+        console.print(f"[green]✓ Stopped previous Hermclaw instance (PID: {', '.join(map(str, stop_res['pids']))}).[/green]")
+
+    start_res = start_background_dashboard(
+        mode="dashboard",
+        profile=ctx.obj["profile"],
+        config_path=ctx.obj["config_path"],
+        host=connect_host,
+        port=port,
+    )
+    dash_token = ensure_dashboard_token()
+    boot_url = f"{start_res['url']}/#token={dash_token}"
+    if ctx.obj["json"]:
+        console.print_json(data=start_res)
+        return
+
+    if start_res.get("ready"):
+        console.print(f"[bold green]✓ HermClaw Web Dashboard restarted in background![/bold green]")
+    else:
+        console.print(
+            "[yellow]HermClaw background restart launched (still warming up). "
+            "Check ~/.hermclaw/logs/autostart.log if it doesn't open shortly.[/yellow]"
+        )
+    console.print(f"URL: [green]{start_res['url']}[/green]")
+    console.print(f"Operator Token: [yellow]{dash_token}[/yellow] [dim](also saved in ~/.hermclaw/.env)[/dim]")
+    if open_browser and start_res.get("ready"):
+        try:
+            webbrowser.open(boot_url)
+        except Exception:
+            pass
 
 
 def main_entrypoint() -> None:

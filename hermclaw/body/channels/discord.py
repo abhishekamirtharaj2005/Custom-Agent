@@ -65,6 +65,20 @@ class DiscordChannel(ChannelAdapter):
         channel = self._client.get_channel(int(message.reply_to))
         if channel is None:
             channel = await self._client.fetch_channel(int(message.reply_to))
+        raw_media = getattr(message, "media_paths", None) or []
+        if raw_media:
+            from hermclaw.tools.media_utils import resolve_safe_media_file
+
+            valid_paths = [p for rp in raw_media if (p := resolve_safe_media_file(rp, allow_svg=True)) is not None]
+            if valid_paths:
+                try:
+                    import discord
+
+                    files = [discord.File(str(p)) for p in valid_paths]
+                    await channel.send(message.text or None, files=files)
+                    return
+                except Exception:
+                    pass
         await channel.send(message.text)
 
     def health(self) -> ChannelHealth:

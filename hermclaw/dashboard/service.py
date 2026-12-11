@@ -26,6 +26,7 @@ import os
 import platform
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -64,13 +65,14 @@ class DashboardService:
     def __init__(self, config_path: Optional[Path] = None, profile: str = "default") -> None:
         self.config_path = config_path or default_config_path()
         self.profile = profile
-        self.pm = ProfileManager()
+        self.pm = ProfileManager(home=hermclaw_home())
         self._runtime: Optional[AgentRuntime] = None
         self._runtime_lock = asyncio.Lock()
         self._turn_lock = asyncio.Lock()
         self._registered_artifact_dirs: set[str] = set()
         self._sentinel_fallback: Optional[Any] = None
         self._sentinel_hub: Optional[Any] = None
+        self._scheduler: Optional[Any] = None
         self._started_at = time.time()
         self._ensure_env_loaded()
         from hermclaw.dashboard.channels_manager import ChannelBridgeManager
@@ -185,6 +187,10 @@ class DashboardService:
 
         try:
             save_config_text(raw_text, self.config_path)
+            self._apply_file_policy_live(
+                mode=new_config.tools.file_access.mode,
+                allowed_folders=new_config.tools.file_access.allowed_folders,
+            )
             return True, []
         except Exception as exc:
             return False, [str(exc)]
@@ -1129,6 +1135,139 @@ class DashboardService:
 
         return self.get_websearch_settings()
 
+    def _apply_file_policy_live(self, mode: str, allowed_folders: Any) -> None:
+        """Hot-update live runtime, ToolDispatcher, and fallback SENTINEL FileAccessPolicy."""
+        from hermclaw.security.file_policy import FileAccessPolicy, normalize_folder_list
+
+        clean_folders = normalize_folder_list(allowed_folders)
+        rt = getattr(self, "_runtime", None)
+        if rt is not None:
+            rt_policy = getattr(rt, "file_policy", None)
+            if rt_policy is not None:
+                rt_policy.update(mode=mode, allowed_folders=clean_folders)
+            else:
+                rt_policy = FileAccessPolicy(mode=mode, allowed_folders=clean_folders)
+                rt.file_policy = rt_policy
+            if getattr(rt, "tool_dispatcher", None) is not None:
+                rt.tool_dispatcher.file_policy = rt_policy
+            elif getattr(rt, "sentinel", None) is not None:
+                rt.sentinel.update_file_policy(rt_policy)
+
+        fb = getattr(self, "_sentinel_fallback", None)
+        if fb is not None:
+            fb_policy = getattr(getattr(fb, "permissions", None), "file_policy", None)
+            if fb_policy is not None:
+                fb_policy.update(mode=mode, allowed_folders=clean_folders)
+                fb.bump_policy_epoch()
+            else:
+                fb.update_file_policy(FileAccessPolicy(mode=mode, allowed_folders=clean_folders))
+
+    def get_file_access_settings(self) -> dict[str, Any]:
+        """Return current File Access mode, allowed folders, shortcuts, and enforcement stats."""
+        from hermclaw.security.file_policy import (
+            FILE_ACCESS_MODE_INFO,
+            default_folder_presets,
+            normalize_folder_list,
+        )
+
+        res = load_config(self.config_path)
+        cfg = res.config or HermclawConfig()
+        rt = getattr(self, "_runtime", None)
+        rt_policy = getattr(rt, "file_policy", None) if rt is not None else None
+        fb = getattr(self, "_sentinel_fallback", None)
+        fb_policy = getattr(getattr(fb, "permissions", None), "file_policy", None) if fb is not None else None
+        active_policy = rt_policy or fb_policy
+        workspace_dir = getattr(active_policy, "workspace_dir", None) if active_policy is not None else None
+
+        fa_cfg = cfg.tools.file_access
+        stats = dict(active_policy.stats) if active_policy is not None else {"paths_blocked": 0, "paths_allowed": 0}
+        return {
+            "mode": fa_cfg.mode,
+            "allowed_folders": normalize_folder_list(fa_cfg.allowed_folders),
+            "mode_info": FILE_ACCESS_MODE_INFO,
+            "presets": default_folder_presets(workspace_dir),
+            "stats": stats,
+        }
+
+    def save_file_access_settings(
+        self,
+        *,
+        mode: str,
+        allowed_folders: Any = None,
+    ) -> dict[str, Any]:
+        """Validate, persist `tools.file_access` to hermclaw.yaml, and hot-update runtime & SENTINEL."""
+        import io
+        from hermclaw.config import _yaml
+        from hermclaw.security.file_policy import (
+            FILE_ACCESS_MODES,
+            FileAccessPolicy,
+            normalize_folder_list,
+        )
+
+        clean_mode = str(mode or "").strip().lower()
+        if clean_mode not in FILE_ACCESS_MODES:
+            raise ValueError(f"Invalid file access mode '{mode}'. Choose one of: {', '.join(FILE_ACCESS_MODES)}.")
+
+        res = load_config(self.config_path)
+        if not res.valid or res.config is None:
+            raise ValueError(f"Current configuration is invalid: {'; '.join(res.errors)}")
+
+        new_folders = (
+            normalize_folder_list(allowed_folders)
+            if allowed_folders is not None
+            else normalize_folder_list(res.config.tools.file_access.allowed_folders)
+        )
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen_pre = get_or_create_sentinel(self, self._sentinel_hub)
+            if sen_pre.reversible_engine is not None and self.config_path.exists():
+                sen_pre.reversible_engine.record_config_or_file_snapshot(self.config_path, action_type="config_save")
+        except Exception:
+            pass
+
+        raw = _yaml.load(self.config_path.read_text(encoding="utf-8"))
+        if raw is None:
+            raw = {}
+        tools_section = raw.get("tools")
+        if tools_section is None:
+            tools_section = {}
+            raw["tools"] = tools_section
+        tools_section["file_access"] = {
+            "mode": clean_mode,
+            "allowed_folders": new_folders,
+        }
+
+        buf = io.StringIO()
+        _yaml.dump(raw, buf)
+        yaml_text = buf.getvalue()
+        HermclawConfig.model_validate(dict(raw))
+        save_config_text(yaml_text, self.config_path)
+        self._apply_file_policy_live(mode=clean_mode, allowed_folders=new_folders)
+
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            sen.store.append_audit_event(
+                profile=self.profile,
+                agent_id="system",
+                principal_id="dashboard-operator",
+                requested_action="set_file_access_settings",
+                target_resource="tools.file_access",
+                authorization_result="allow",
+                risk_score=20,
+                risk_level="low",
+                policy_applied="operator_config",
+                execution_outcome="success",
+                details={"mode": clean_mode, "allowed_count": len(new_folders)},
+            )
+        except Exception:
+            pass
+
+        return self.get_file_access_settings()
+
     def get_approval_mode(self) -> dict[str, Any]:
         """Return active and persisted tool approval mode (`manual`, `smart`, or `off`)."""
         res = load_config(self.config_path)
@@ -2003,6 +2142,73 @@ class DashboardService:
             "reason": decision.reason,
         }
 
+    def test_file_access_path(
+        self,
+        path: str,
+        *,
+        mode: Optional[str] = None,
+        allowed_folders: Any = None,
+    ) -> dict[str, Any]:
+        """Dry-run whether *path* is accessible under current or candidate File Access settings."""
+        from hermclaw.security.file_policy import FILE_ACCESS_MODES, FileAccessPolicy, normalize_folder_list
+        from hermclaw.sentinel.permissions import is_protected_path
+
+        target = str(path or "").strip()
+        if not target:
+            raise ValueError("Path to test is required.")
+
+        current = self.get_file_access_settings()
+        eff_mode = (mode or current["mode"] or "all").strip().lower()
+        if eff_mode not in FILE_ACCESS_MODES:
+            raise ValueError(f"Invalid file access mode '{eff_mode}'.")
+
+        eff_allowed = (
+            normalize_folder_list(allowed_folders)
+            if allowed_folders is not None
+            else list(current.get("allowed_folders") or [])
+        )
+
+        rt = getattr(self, "_runtime", None)
+        rt_policy = getattr(rt, "file_policy", None) if rt is not None else None
+        workspace_dir = getattr(rt_policy, "workspace_dir", None) if rt_policy is not None else None
+
+        extra_prot: list[str] = []
+        try:
+            from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
+            sen = get_or_create_sentinel(self, self._sentinel_hub)
+            extra_prot = list(sen.permissions.protected_paths)
+        except Exception:
+            res = load_config(self.config_path)
+            if res.config is not None:
+                extra_prot = list(res.config.sentinel.protected_paths)
+
+        protected, prot_reason = is_protected_path(target, extra_protected=extra_prot)
+        if protected:
+            return {
+                "path": target,
+                "allowed": False,
+                "mode": eff_mode,
+                "matched_folder": None,
+                "protected": True,
+                "reason": prot_reason,
+            }
+
+        tester = FileAccessPolicy(
+            mode=eff_mode,
+            allowed_folders=eff_allowed,
+            workspace_dir=workspace_dir,
+        )
+        decision = tester.check_path(target, record_stats=False)
+        return {
+            "path": target,
+            "allowed": decision.allowed,
+            "mode": decision.mode,
+            "matched_folder": decision.matched_folder,
+            "protected": False,
+            "reason": decision.reason,
+        }
+
     def get_system_metrics(self) -> dict[str, Any]:
         """Live CPU, RAM, GPU, Disk, and host details."""
         from hermclaw.tools.system_info import query_gpu_metrics
@@ -2043,27 +2249,154 @@ class DashboardService:
             })
         return results
 
+    def _serialize_media_entries(self, raw_paths: Any, *, max_items: int = 6) -> list[dict[str, Any]]:
+        """Turn local screenshot/image paths into safe signed Dashboard preview descriptors."""
+        from hermclaw.tools.media_utils import resolve_safe_media_file
+
+        entries: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw_p in raw_paths or []:
+            resolved = resolve_safe_media_file(raw_p, allow_svg=True)
+            if resolved is None:
+                continue
+            key = str(resolved).lower() if os.name == "nt" else str(resolved)
+            if key in seen:
+                continue
+            entry = self._make_artifact_entry(resolved, source_label="Chat Media")
+            if entry is None:
+                continue
+            seen.add(key)
+            entries.append(entry)
+            if len(entries) >= max_items:
+                break
+        return entries
+
     async def get_session_messages(self, session_id: str) -> list[dict[str, Any]]:
-        """Get all messages for a specific session."""
+        """Get UI-ready messages for a session, folding tool calls & image previews onto turns."""
+        from hermclaw.tools.media_utils import SCREENSHOT_INTENT_RE, extract_image_paths_from_text
+
         runtime = await self.get_runtime()
         messages = await runtime.memory_store.a_get_session_messages(session_id, include_compressed_away=True)
-        results = []
-        for m in messages:
-            tool_calls = []
-            if m.tool_calls:
-                for tc in m.tool_calls:
-                    tool_calls.append({
-                        "name": tc.name if hasattr(tc, "name") else tc.get("name", ""),
-                        "arguments": tc.arguments if hasattr(tc, "arguments") else tc.get("arguments", {}),
-                    })
+        results: list[dict[str, Any]] = []
+
+        last_user_prompt = ""
+        pending_tool_calls: list[dict[str, Any]] = []
+        pending_media_paths: list[str] = []
+        pending_passive_paths: list[str] = []
+
+        def _tc_to_dict(tc: Any) -> dict[str, Any]:
+            if hasattr(tc, "name"):
+                return {
+                    "id": getattr(tc, "id", ""),
+                    "name": tc.name,
+                    "arguments": getattr(tc, "arguments", {}) or {},
+                    "output": getattr(tc, "output", "") or "",
+                }
+            if isinstance(tc, dict):
+                return {
+                    "id": tc.get("id", ""),
+                    "name": tc.get("name", ""),
+                    "arguments": tc.get("arguments", {}) or {},
+                    "output": tc.get("output", "") or "",
+                }
+            return {"id": "", "name": "", "arguments": {}, "output": ""}
+
+        def _flush_pending(anchor_msg: Any = None) -> None:
+            nonlocal pending_tool_calls, pending_media_paths, pending_passive_paths
+            if not pending_tool_calls and not pending_media_paths and not pending_passive_paths:
+                return
+            combined_paths = list(pending_media_paths)
+            extra_txt = str(getattr(anchor_msg, "content", "") or "")
+            combined_paths.extend(extract_image_paths_from_text(extra_txt))
+            if not combined_paths and pending_passive_paths and SCREENSHOT_INTENT_RE.search(last_user_prompt):
+                combined_paths.extend(pending_passive_paths)
+            media_entries = self._serialize_media_entries(combined_paths)
             results.append({
-                "id": m.id,
-                "role": m.role,
-                "content": m.content,
-                "created_at": str(m.created_at)[:19] if m.created_at else "",
-                "tool_calls": tool_calls,
-                "tokens": getattr(m, "tokens", 0) or 0,
+                "id": getattr(anchor_msg, "id", None),
+                "role": "assistant",
+                "content": extra_txt,
+                "created_at": str(getattr(anchor_msg, "created_at", "") or "")[:19],
+                "tool_calls": [
+                    {"name": t["name"], "arguments": t["arguments"], "output": t["output"]}
+                    for t in pending_tool_calls
+                ],
+                "media": media_entries,
+                "tokens": getattr(anchor_msg, "tokens", 0) or 0,
             })
+            pending_tool_calls = []
+            pending_media_paths = []
+            pending_passive_paths = []
+
+        for m in messages:
+            if m.role == "user":
+                if pending_tool_calls or pending_media_paths or pending_passive_paths:
+                    _flush_pending()
+                last_user_prompt = m.content or ""
+                results.append({
+                    "id": m.id,
+                    "role": "user",
+                    "content": m.content,
+                    "created_at": str(m.created_at)[:19] if m.created_at else "",
+                    "tool_calls": [],
+                    "media": [],
+                    "tokens": getattr(m, "tokens", 0) or 0,
+                })
+                continue
+
+            if m.role == "tool":
+                # Parse tool_result blocks so outputs and screenshot/image paths attach cleanly
+                try:
+                    blocks = json.loads(m.content or "[]")
+                except (json.JSONDecodeError, TypeError):
+                    blocks = []
+                if isinstance(blocks, list):
+                    for blk in blocks:
+                        if not isinstance(blk, dict):
+                            continue
+                        tuid = str(blk.get("tool_use_id") or "")
+                        blk_txt = str(blk.get("content") or "")
+                        is_err = bool(blk.get("is_error"))
+                        matched_tc = next((t for t in pending_tool_calls if tuid and t.get("id") == tuid), None)
+                        if matched_tc is not None and not matched_tc.get("output"):
+                            matched_tc["output"] = blk_txt[:1000]
+                        if not is_err and blk_txt:
+                            is_passive_call = bool(
+                                matched_tc is not None
+                                and matched_tc.get("name") == "computer"
+                                and isinstance(matched_tc.get("arguments"), dict)
+                                and matched_tc["arguments"].get("action") == "see_screen"
+                            )
+                            found_paths = extract_image_paths_from_text(blk_txt)
+                            if is_passive_call:
+                                pending_passive_paths.extend(found_paths)
+                            else:
+                                pending_media_paths.extend(found_paths)
+                continue
+
+            # role == "assistant"
+            row_tcs = [_tc_to_dict(tc) for tc in (m.tool_calls or [])]
+            has_text = bool((m.content or "").strip())
+            if row_tcs and not has_text:
+                pending_tool_calls.extend(row_tcs)
+                continue
+
+            if row_tcs:
+                pending_tool_calls.extend(row_tcs)
+            if has_text or pending_tool_calls or pending_media_paths or pending_passive_paths:
+                _flush_pending(anchor_msg=m)
+            else:
+                results.append({
+                    "id": m.id,
+                    "role": m.role,
+                    "content": m.content,
+                    "created_at": str(m.created_at)[:19] if m.created_at else "",
+                    "tool_calls": [],
+                    "media": [],
+                    "tokens": getattr(m, "tokens", 0) or 0,
+                })
+
+        if pending_tool_calls or pending_media_paths or pending_passive_paths:
+            _flush_pending()
         return results
 
     async def create_session(self, title: Optional[str] = None) -> str:
@@ -2078,8 +2411,11 @@ class DashboardService:
         )
 
     def _build_turn_payload(self, session_id: str, turn_result: Any, elapsed: float) -> dict[str, Any]:
+        from hermclaw.tools.media_utils import collect_turn_media_paths
+
         tools_executed = []
-        for tc_rec in getattr(turn_result, "tool_calls_made", []):
+        records = list(getattr(turn_result, "tool_calls_made", []) or [])
+        for tc_rec in records:
             res = getattr(tc_rec, "result", None)
             out_text = ""
             res_meta = {}
@@ -2094,6 +2430,14 @@ class DashboardService:
                 "cached": bool(res_meta.get("cache_hit", False)),
             })
 
+        turn_media = list(getattr(turn_result, "media_paths", None) or [])
+        if not turn_media:
+            turn_media = collect_turn_media_paths(
+                tool_records=records,
+                texts=[str(getattr(turn_result, "text", "") or "")],
+            )
+        media_entries = self._serialize_media_entries(turn_media)
+
         return {
             "text": turn_result.text,
             "session_id": session_id,
@@ -2104,6 +2448,7 @@ class DashboardService:
             "latency_ms": round(float(getattr(turn_result, "latency_ms", 0.0) or 0.0), 1),
             "routed_tier": getattr(turn_result, "routed_tier", None),
             "tools_executed": tools_executed,
+            "media": media_entries,
         }
 
     def _format_turn_error(self, err_msg: str) -> str:
@@ -2127,7 +2472,7 @@ class DashboardService:
             agent_id="primary",
             profile=self.profile,
             session_id=session_id,
-            task_id=f"dash_{session_id[:8]}_{int(time.time() * 1000) % 100000}",
+            task_id=f"dash_{session_id[:8]}_{uuid.uuid4().hex[:8]}",
             channel="web-dashboard",
             source_trust=TrustLevel.USER_AUTHORIZED,
             interactive_approver=True,
@@ -2799,11 +3144,12 @@ class DashboardService:
             ws_scope = runtime.sentinel.permissions.filesystem_scope
         ctx = ExecutionContext(
             agent_id="dashboard_operator",
-            principal_id="operator",
+            principal_id="owner:local",
             channel="dashboard_playground",
-            source_type="user",
-            trust_level=TrustLevel.USER_AUTHORIZED,
+            source_trust=TrustLevel.USER_AUTHORIZED,
+            interactive_approver=True,
             workspace_scope=ws_scope,
+            surface="dashboard",
         )
 
         start = time.time()
@@ -2888,6 +3234,35 @@ class DashboardService:
                 "name": "Websearch Safety Policy",
                 "passed": ws_ok,
                 "detail": ws_detail,
+            })
+
+        try:
+            fa = self.get_file_access_settings()
+            fa_mode = fa.get("mode", "all")
+            fa_folders = fa.get("allowed_folders") or []
+            if fa_mode == "none":
+                fa_ok = True
+                fa_detail = "Mode: 'none' (No Folders — all file and folder access blocked)"
+            elif fa_mode == "selected":
+                fa_ok = len(fa_folders) > 0
+                fa_detail = (
+                    f"Mode: 'selected' ({len(fa_folders)} allowed folder(s))"
+                    if fa_ok
+                    else "Mode: 'selected' (0 allowed folders configured — add folders to enable file access)"
+                )
+            else:
+                fa_ok = True
+                fa_detail = "Mode: 'all' (All non-protected folders allowed; SENTINEL locked paths stay protected)"
+            checks.append({
+                "name": "File Access Policy",
+                "passed": fa_ok,
+                "detail": fa_detail,
+            })
+        except Exception as exc:
+            checks.append({
+                "name": "File Access Policy",
+                "passed": False,
+                "detail": f"Unable to inspect file access policy: {exc}",
             })
 
         # Ollama connection
@@ -3484,6 +3859,7 @@ class DashboardService:
         """Create or update a scheduled cron automation in body.scheduler.jobs."""
         from hermclaw.config import SchedulerJobConfig
         from hermclaw.dashboard.schedule_studio import slugify_job_id, validate_and_describe_cron
+        from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
 
         cron_info = validate_and_describe_cron(str(payload.get("cron") or ""))
         prompt = str(payload.get("prompt") or "").strip()
@@ -3493,6 +3869,23 @@ class DashboardService:
         raw_id = str(payload.get("id") or "").strip()
         job_id = slugify_job_id(raw_id) if raw_id else slugify_job_id(prompt[:24])
         validated = SchedulerJobConfig(id=job_id, cron=cron_info["cron"], prompt=prompt)
+
+        sentinel = get_or_create_sentinel(self, self._sentinel_hub)
+        has_pin = sentinel.store.has_security_pin()
+        if has_pin and sentinel.store.is_pin_required_for_critical():
+            locked, wait_s = sentinel._pin_tracker.check_locked("schedule_setup")
+            if locked:
+                raise PermissionError(f"Too many failed Security PIN attempts. Try again in {wait_s}s.")
+            raw_pin = str(payload.get("pin") or "").strip()
+            if not raw_pin:
+                raise PermissionError(
+                    "Security PIN required when setting up a scheduled task. "
+                    "Once verified here, it will run automatically without asking for a PIN."
+                )
+            if not sentinel.store.verify_security_pin(raw_pin):
+                rem, _ = sentinel._pin_tracker.record_failure("schedule_setup")
+                raise PermissionError(f"Incorrect Security PIN ({rem} attempt(s) remaining).")
+            sentinel._pin_tracker.reset("schedule_setup")
 
         def _mutate(raw: Any) -> None:
             from ruamel.yaml.comments import CommentedMap, CommentedSeq
@@ -3525,9 +3918,18 @@ class DashboardService:
             sched_sec["jobs"] = updated
 
         self._mutate_and_save_config(_mutate)
+        sentinel.store.grant_schedule_authorization(
+            job_key=validated.id,
+            prompt=validated.prompt,
+            schedule_spec=validated.cron,
+            authorized_by="dashboard-operator",
+            pin_verified=has_pin,
+        )
         return self.get_schedules_overview()
 
     def delete_cron_job(self, job_id: str) -> dict[str, Any]:
+        from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
+
         clean_id = str(job_id or "").strip()
         res = load_config(self.config_path)
         current_jobs = res.config.body.scheduler.jobs if res.config is not None else []
@@ -3552,12 +3954,18 @@ class DashboardService:
                 sched_sec["jobs"] = kept
 
         self._mutate_and_save_config(_mutate)
+        try:
+            get_or_create_sentinel(self, self._sentinel_hub).store.revoke_schedule_authorization(clean_id)
+        except Exception:
+            pass
         return self.get_schedules_overview()
 
     async def run_cron_job_now(self, job_id: str) -> dict[str, Any]:
         """Execute a saved cron automation immediately inside an isolated session."""
+        import inspect
+        import uuid
         from hermclaw.dashboard.schedule_studio import record_automation_run
-        from hermclaw.sentinel.models import ExecutionContext
+        from hermclaw.sentinel.models import ExecutionContext, TrustLevel
 
         clean_id = str(job_id or "").strip()
         res = load_config(self.config_path)
@@ -3578,14 +3986,22 @@ class DashboardService:
         ctx = ExecutionContext(
             profile=self.profile,
             agent_id="primary",
-            principal_id="dashboard-operator",
+            principal_id="scheduler:authorized",
             session_id=session_id,
+            task_id=f"sched_{clean_id}_{uuid.uuid4().hex[:8]}",
             channel="scheduled_job",
+            source_trust=TrustLevel.SYSTEM_POLICY,
+            interactive_approver=False,
             surface="scheduler",
             workspace_scope=str(rt.paths.workspace_dir),
-            is_background=False,
+            is_background=True,
+            scheduled_job_id=clean_id,
+            scheduled_job_prompt=target.prompt,
         )
-        turn_res = await rt.agent.run_turn(session_id, target.prompt, execution_context=ctx)
+        kwargs: dict[str, Any] = {}
+        if "execution_context" in inspect.signature(rt.agent.run_turn).parameters:
+            kwargs["execution_context"] = ctx
+        turn_res = await rt.agent.run_turn(session_id, target.prompt, **kwargs)
         elapsed_s = round(time.time() - started, 2)
         output_text = str(getattr(turn_res, "text", "") or "").strip()
         entry = {
@@ -3599,6 +4015,46 @@ class DashboardService:
         }
         record_automation_run(hermclaw_home(), entry)
         return {"ok": True, "session_id": session_id, "output": output_text, "elapsed_s": elapsed_s}
+
+    async def sync_scheduler(self, *, require_existing_runtime: bool = False) -> None:
+        """Start or refresh the background APScheduler runner when cron jobs or heartbeat are active."""
+        from hermclaw.body.scheduler import HermclawScheduler, ProfileRuntime
+
+        res = load_config(self.config_path)
+        if res.config is None:
+            return
+        sched_cfg = res.config.body.scheduler
+        has_work = bool(sched_cfg.jobs or sched_cfg.heartbeat.enabled)
+        if not has_work:
+            self.stop_scheduler()
+            return
+        if require_existing_runtime and self._runtime is None:
+            return
+        rt = await self.get_runtime()
+        if getattr(rt, "agent", None) is None:
+            return
+        if getattr(self, "_scheduler", None) is None:
+            self._scheduler = HermclawScheduler()
+        adapters = dict(getattr(getattr(self, "_channel_manager", None), "_adapters", {}) or {})
+        default_ch = next(iter(adapters.keys()), "cli") if adapters else "cli"
+        prof_rt = ProfileRuntime(
+            profile=self.profile,
+            agent=rt.agent,
+            channels=adapters,
+            default_channel=default_ch,
+            default_reply_to="",
+        )
+        self._scheduler.register_profile(prof_rt, sched_cfg.heartbeat, sched_cfg.jobs)
+        self._scheduler.start()
+
+    def stop_scheduler(self) -> None:
+        sched = getattr(self, "_scheduler", None)
+        if sched is not None:
+            try:
+                sched.shutdown()
+            except Exception:
+                pass
+            self._scheduler = None
 
     def manage_quick_timer(self, task_id: str, action: str) -> dict[str, Any]:
         db_path = self._schedule_db_path()

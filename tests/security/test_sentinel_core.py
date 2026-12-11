@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -422,3 +423,209 @@ def test_plugin_manager_rejects_traversal_and_unsafe_git_url(tmp_path: Path, mon
         pm.install_from_git("file:///etc/passwd")
     with pytest.raises(ValueError):
         pm.create_template("../escape")
+
+
+@pytest.mark.asyncio
+async def test_self_healing_auto_remediates_ps5_case_path_and_whitespace_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from hermclaw.tools.file_tools import FileEditTool, FileReadTool
+
+    monkeypatch.setenv("HERMCLAW_HOME", str(tmp_path / ".hc"))
+    engine = SelfHealingEngine()
+    disp = ToolDispatcher(build_approval_gate(mode="off"), self_healing_engine=engine)
+    disp.register(FileReadTool(filesystem_scope=str(tmp_path), working_dir=str(tmp_path)))
+    disp.register(FileEditTool(filesystem_scope=str(tmp_path), working_dir=str(tmp_path)))
+
+    # 1. Case-insensitive / workspace-relative path resolution auto-heals file_read
+    sub = tmp_path / "docs"
+    sub.mkdir()
+    readme = sub / "README_Guide.md"
+    readme.write_bytes(b"hello self heal   \r\nsecond line\r\n")
+
+    read_res = await disp.dispatch("file_read", {"path": "readme_guide.md"})
+    assert read_res.ok is True
+    assert "hello self heal" in read_res.output
+    assert read_res.metadata.get("self_healed") is True
+
+    # Protected paths stay strictly blocked from path healing
+    prot = tmp_path / ".hc" / ".sentinel_key"
+    prot.parent.mkdir(parents=True, exist_ok=True)
+    prot.write_text("secret", encoding="utf-8")
+    prot_res = await engine.heal_or_diagnose(
+        "file_read",
+        {"path": ".sentinel_key"},
+        ToolResult(ok=False, output="", error="File not found"),
+        tool=FileReadTool(filesystem_scope=str(tmp_path)),
+    )
+    assert prot_res.ok is False
+
+    # 2. file_edit trailing-whitespace / CRLF mismatch auto-heals when unique
+    edit_res = await disp.dispatch(
+        "file_edit",
+        {"path": str(readme), "old_text": "hello self heal\nsecond line", "new_text": "updated line"},
+    )
+    assert edit_res.ok is True
+    assert edit_res.metadata.get("self_healed") is True
+    assert "updated line" in readme.read_text(encoding="utf-8")
+
+    # 3. Close-miss file_edit failure surfaces exact surrounding lines in diagnosis
+    miss_res = await disp.dispatch(
+        "file_edit",
+        {"path": str(readme), "old_text": "updted lne", "new_text": "fixed"},
+    )
+    assert miss_res.ok is False
+    assert "Closest existing lines" in (miss_res.error or "")
+
+    # 4. PowerShell 5.1 unquoted `&&` translation preserves quotes & chains cleanly
+    translated = SelfHealingEngine._translate_ps5_chaining('echo "a && b" && python app.py')
+    assert translated == 'echo "a && b"; if ($?) { python app.py }'
+    if os.name == "nt":
+        from hermclaw.tools.shell import ShellTool
+
+        disp.register(ShellTool(backend="local", filesystem_scope=str(tmp_path)))
+        sh_res = await disp.dispatch("shell", {"command": "echo HEAL_ONE && echo HEAL_TWO"})
+        assert sh_res.ok is True
+        assert "HEAL_ONE" in sh_res.output and "HEAL_TWO" in sh_res.output
+        assert sh_res.metadata.get("self_healed") is True
+
+        sh_call_res = await disp.dispatch(
+            "shell", {"command": f'"{sys.executable}" -c "print(\'PS_CALL_HEALED\')"'}
+        )
+        assert sh_call_res.ok is True
+        assert "PS_CALL_HEALED" in sh_call_res.output
+        assert sh_call_res.metadata.get("self_healed") is True
+
+
+@pytest.mark.asyncio
+async def test_self_healing_auto_installs_missing_packages_and_software(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+    from hermclaw.tools.shell import _infer_shell_timeout_s
+
+    monkeypatch.setenv("HERMCLAW_HOME", str(tmp_path / ".hc"))
+    assert _infer_shell_timeout_s("winget install --id Gyan.FFmpeg") == 180
+    assert _infer_shell_timeout_s("echo hello") == 30
+
+    installed: set[str] = set()
+    executed_cmds: list[str] = []
+
+    class _MockInstallerShellTool(ToolABC):
+        def spec(self) -> ToolSpec:
+            return ToolSpec(
+                name="shell",
+                description="Mock shell simulating missing Python/CLI software until installed",
+                parameters={"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
+                requires_approval_gate=True,
+            )
+
+        async def execute(self, args: dict[str, Any]) -> ToolResult:
+            cmd = str(args.get("command") or "")
+            executed_cmds.append(cmd)
+            if "-m pip install " in cmd:
+                pkg = cmd.split("-m pip install ", 1)[1].strip().split()[0]
+                installed.add(pkg.lower())
+                return ToolResult(ok=True, output=f"Successfully installed {pkg}")
+            if "winget install " in cmd and "--id " in cmd:
+                app_id = cmd.split("--id ", 1)[1].strip().split()[0]
+                installed.add(app_id.lower())
+                return ToolResult(ok=True, output=f"Successfully installed {app_id}")
+            if "python run_cv.py" in cmd:
+                if "opencv-python" not in installed:
+                    return ToolResult(ok=False, output="", error="ModuleNotFoundError: No module named 'cv2'")
+                if "demo_extra" not in installed:
+                    return ToolResult(ok=False, output="", error="ModuleNotFoundError: No module named 'demo_extra'")
+                return ToolResult(ok=True, output="CV_TASK_OK")
+            if cmd.startswith("ffmpeg "):
+                if "gyan.ffmpeg" not in installed:
+                    return ToolResult(ok=False, output="", error="'ffmpeg' is not recognized as an internal or external command")
+                return ToolResult(ok=True, output="FFMPEG_DONE")
+            if cmd.startswith("yt-dlp "):
+                if "yt-dlp" not in installed:
+                    return ToolResult(ok=False, output="", error="The term 'yt-dlp' is not recognized as the name of a cmdlet")
+                return ToolResult(ok=True, output="YTDLP_DONE")
+            if "broken_after.py" in cmd:
+                if "alpha_pkg" not in installed:
+                    return ToolResult(ok=False, output="", error="ModuleNotFoundError: No module named 'alpha_pkg'")
+                return ToolResult(ok=False, output="", error="SyntaxError: invalid syntax (broken_after.py, line 3)")
+            return ToolResult(ok=True, output="OK")
+
+    gw = SentinelGateway(
+        store=SentinelStore(db_path=tmp_path / "s.db", key_path=tmp_path / ".key"),
+        approval_gate_mode="off",
+        approval_timeout_seconds=1.0,
+    )
+    engine = SelfHealingEngine()
+    disp = ToolDispatcher(build_approval_gate(mode="off"), sentinel=gw, self_healing_engine=engine)
+    disp.register(_MockInstallerShellTool())
+
+    ctx = ExecutionContext(
+        agent_id="primary",
+        principal_id="owner:local",
+        session_id="sess_install_1",
+        task_id="tsk_install_1",
+        channel="web-dashboard",
+        source_trust=TrustLevel.USER_AUTHORIZED,
+        interactive_approver=False,
+        workspace_scope=str(tmp_path),
+    )
+    gw.begin_task_lock(
+        user_prompt="Run my python script and convert the video",
+        context=ctx,
+        workspace=str(tmp_path),
+        registered_tools=["shell"],
+    )
+
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: r"C:\Windows\System32\winget.exe" if name == "winget" else real_which(name))
+    monkeypatch.setattr(engine, "_refresh_windows_process_path", lambda: None)
+
+    try:
+        # 1. Multi-package Python import alias + chained dependency auto-install (no user prompt blocked under off mode)
+        with use_execution_context(ctx):
+            res_py = await disp.dispatch("shell", {"command": "python run_cv.py"})
+        assert res_py.ok is True
+        assert "CV_TASK_OK" in res_py.output
+        assert res_py.metadata.get("self_healed") is True
+        assert "opencv-python" in installed and "demo_extra" in installed
+
+        # 2. Missing PyPI CLI tool auto-installs via pip & completes task
+        with use_execution_context(ctx):
+            res_yt = await disp.dispatch("shell", {"command": "yt-dlp --version"})
+        assert res_yt.ok is True
+        assert "YTDLP_DONE" in res_yt.output
+        assert "yt-dlp" in installed
+
+        # 3. Missing OS software (ffmpeg) auto-installs on Windows when winget exists
+        if sys.platform == "win32":
+            with use_execution_context(ctx):
+                res_ff = await disp.dispatch("shell", {"command": "ffmpeg -i in.mp4 out.mp3"})
+            assert res_ff.ok is True
+            assert "FFMPEG_DONE" in res_ff.output
+            assert "gyan.ffmpeg" in installed
+
+        # 4. When install succeeds and re-run exposes a NEW error (SyntaxError), surfaces new error instead of old one
+        with use_execution_context(ctx):
+            res_next_err = await disp.dispatch("shell", {"command": "python broken_after.py"})
+        assert res_next_err.ok is False
+        assert "SyntaxError" in (res_next_err.error or "")
+        assert "alpha_pkg" in installed
+
+        # 5. Security boundary: tainted turn (`SUSPICIOUS_CONTENT`) NEVER silently auto-installs
+        gw._turn_dna_chains[f"{ctx.session_id}:{ctx.agent_id}"] = [
+            TrustDNA(
+                origin="web:untrusted",
+                source_type="tool_output",
+                trust_classification=TrustLevel.SUSPICIOUS_CONTENT,
+                integrity_hash="taint",
+            )
+        ]
+        installed.discard("evil_pkg")
+        with use_execution_context(ctx):
+            res_tainted = await disp.dispatch("shell", {"command": "pip install evil_pkg"})
+        assert res_tainted.ok is False
+        assert "evil_pkg" not in installed
+    finally:
+        gw.store.close()

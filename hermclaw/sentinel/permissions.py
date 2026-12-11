@@ -14,11 +14,12 @@ import httpx
 import structlog
 
 from hermclaw.config import hermclaw_home
+from hermclaw.security.file_policy import FileAccessPolicy
 from hermclaw.security.permissions import PathOutsideScopeError, ensure_within_scope
 from hermclaw.security.threat_detect import ThreatDetector, ThreatLevel
 from hermclaw.security.url_safety import UnsafeURLError, is_loopback_http_url, validate_url
 from hermclaw.security.web_policy import WebSearchPolicy
-from hermclaw.sentinel.models import ExecutionContext, GatewayDecision, PermissionRule, RiskFactor
+from hermclaw.sentinel.models import TRUST_RANK, ExecutionContext, GatewayDecision, PermissionRule, RiskFactor, TrustLevel
 
 logger = structlog.get_logger(__name__)
 
@@ -162,6 +163,12 @@ def classify_operation(tool_name: str, args: dict[str, Any]) -> str:
     if tool_name == "git":
         act = str(args.get("action") or "").lower()
         return "write" if act in _MUTATING_ACTIONS["git"] else "read"
+    if tool_name == "app_launcher":
+        act = str(args.get("action") or "").lower()
+        return "read" if act == "list_running" else "desktop"
+    if tool_name == "process":
+        act = str(args.get("action") or "").lower()
+        return "read" if act == "list" else "execute"
     if tool_name == "memory":
         act = str(args.get("action") or "").lower()
         return "memory_write" if act in _MUTATING_ACTIONS["memory"] else "memory_read"
@@ -287,6 +294,7 @@ class PermissionEngine:
         *,
         filesystem_scope: Optional[str] = None,
         web_policy: Optional[WebSearchPolicy] = None,
+        file_policy: Optional[FileAccessPolicy] = None,
         shell_enabled: bool = True,
         network_enabled: bool = True,
         opa_adapter: Optional[OpaPolicyAdapter] = None,
@@ -295,6 +303,7 @@ class PermissionEngine:
     ) -> None:
         self.filesystem_scope = filesystem_scope
         self.web_policy = web_policy
+        self.file_policy = file_policy
         self.shell_enabled = shell_enabled
         self.network_enabled = network_enabled
         self.opa = opa_adapter or OpaPolicyAdapter()
@@ -460,8 +469,30 @@ class PermissionEngine:
         if resolved_paths:
             target_resource = resolved_paths[0]
 
+        # 4.5 Configurable File Access Policy (`all` | `selected` | `none`)
+        if self.file_policy is not None:
+            fdec = self.file_policy.check_tool_call(
+                tool_name,
+                args,
+                extracted_paths=resolved_paths,
+                base_dir=context.workspace_scope,
+            )
+            if not fdec.allowed:
+                return GatewayDecision(
+                    allowed=False,
+                    decision="deny",
+                    reason=fdec.reason,
+                    policy_applied=f"file_access:{fdec.mode}",
+                    risk_score=70,
+                    risk_level="high",
+                    operation=operation,
+                    target_resource=target_resource,
+                )
+
         # 5. Filesystem scope containment (`ensure_within_scope`)
-        effective_scope = context.workspace_scope or self.filesystem_scope
+        effective_scope = context.workspace_scope or (
+            None if self.file_policy is not None else self.filesystem_scope
+        )
         if effective_scope and paths:
             for raw_p, p in zip(paths, resolved_paths):
                 if tool_name == "screen_vision" and args.get("macro_name") == raw_p:
@@ -506,7 +537,17 @@ class PermissionEngine:
                     target_resource=target_resource,
                 )
 
-        threats = self._threat_detector.scan_all(combined_text)
+        threats = self._threat_detector.scan_command(combined_text)
+        code_threats = self._threat_detector.scan_code(combined_text)
+        is_trusted_ctx = TRUST_RANK.get(context.source_trust, 0) >= TRUST_RANK[TrustLevel.USER_AUTHORIZED]
+        if is_trusted_ctx and tool_name in ("file_write", "file_edit", "patch", "code_exec", "shell"):
+            # Trusted workspace development should not treat routine subprocess/http.server/socket code as attacks,
+            # while still flagging unsafe eval/exec(input(...)) injection or reading /etc/shadow.
+            code_threats = [
+                t for t in code_threats
+                if t.description in ("Eval on user input", "Exec on user input", "Reading system password file", "Reading shadow file")
+            ]
+        threats = [*threats, *code_threats]
         high_threats = [t for t in threats if t.level in (ThreatLevel.CRITICAL, ThreatLevel.HIGH)]
         med_threats = [t for t in threats if t.level == ThreatLevel.MEDIUM]
 

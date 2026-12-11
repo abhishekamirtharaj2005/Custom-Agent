@@ -17,6 +17,7 @@
     activeModalApproval: null,
     pinConfigured: false,
     requirePinForCritical: true,
+    requirePinForOwner: false,
     authModalOpen: false,
     auditEvents: [],
     pendingDiffRestore: null,
@@ -119,6 +120,7 @@
       if (typeof window.loadOverview === 'function') window.loadOverview();
       if (typeof window.loadArtifactsList === 'function') window.loadArtifactsList();
       if (typeof window.loadWebsearchSettings === 'function') window.loadWebsearchSettings();
+      if (typeof window.loadFileAccessSettings === 'function') window.loadFileAccessSettings();
       return true;
     } catch (_) {
       return false;
@@ -212,6 +214,12 @@
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'sentinel_snapshot' && msg.status) {
       renderStatusSummary(msg.status);
+      return;
+    }
+    if (msg.type === 'chat_session_updated' && msg.session_id) {
+      if (typeof window.onExternalChatSessionUpdated === 'function') {
+        window.onExternalChatSessionUpdated(msg.session_id, msg.channel);
+      }
       return;
     }
     if (msg.type === 'approval_required' && msg.approval) {
@@ -404,6 +412,7 @@
     if (data.security_pin && typeof data.security_pin === 'object') {
       sentinelState.pinConfigured = Boolean(data.security_pin.configured);
       sentinelState.requirePinForCritical = data.security_pin.require_pin_for_critical !== false;
+      sentinelState.requirePinForOwner = Boolean(data.security_pin.require_pin_for_owner);
       renderSecurityPinState();
     }
   }
@@ -413,6 +422,7 @@
     const curWrap = document.getElementById('sentinel-pin-current-wrap');
     const clearBtn = document.getElementById('btn-sentinel-pin-clear');
     const critBox = document.getElementById('sentinel-pin-critical-checkbox');
+    const ownerBox = document.getElementById('sentinel-pin-owner-checkbox');
     const saveBtn = document.getElementById('btn-sentinel-pin-save');
     if (badge) {
       badge.textContent = sentinelState.pinConfigured ? 'PIN: SET ✓' : 'PIN: NOT SET';
@@ -421,6 +431,7 @@
     if (curWrap) curWrap.classList.toggle('hidden', !sentinelState.pinConfigured);
     if (clearBtn) clearBtn.classList.toggle('hidden', !sentinelState.pinConfigured);
     if (critBox) critBox.checked = sentinelState.requirePinForCritical;
+    if (ownerBox) ownerBox.checked = sentinelState.requirePinForOwner;
     if (saveBtn) saveBtn.textContent = sentinelState.pinConfigured ? '🔐 Change PIN' : '🔐 Save Security PIN';
   }
 
@@ -431,6 +442,7 @@
       const data = await res.json();
       sentinelState.pinConfigured = Boolean(data.configured);
       sentinelState.requirePinForCritical = data.require_pin_for_critical !== false;
+      sentinelState.requirePinForOwner = Boolean(data.require_pin_for_owner);
       renderSecurityPinState();
     } catch (_) {}
   }
@@ -575,6 +587,7 @@
       const data = await res.json();
       toast(`🛡️ Safety profile applied: ${data.preset?.name || presetId}`, 'success');
       if (typeof window.loadWebsearchSettings === 'function') window.loadWebsearchSettings();
+      if (typeof window.loadFileAccessSettings === 'function') window.loadFileAccessSettings();
       await loadApprovalsPane();
       await refreshSentinelStatus();
     } else {
@@ -1492,6 +1505,7 @@
       const cur = document.getElementById('sentinel-pin-current-input')?.value?.trim() || '';
       const nxt = document.getElementById('sentinel-pin-new-input')?.value?.trim() || '';
       const crit = Boolean(document.getElementById('sentinel-pin-critical-checkbox')?.checked);
+      const ownerPin = Boolean(document.getElementById('sentinel-pin-owner-checkbox')?.checked);
       const res = await fetch('/api/sentinel/pin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1499,6 +1513,7 @@
           pin: nxt || undefined,
           current_pin: cur || undefined,
           require_pin_for_critical: crit,
+          require_pin_for_owner: ownerPin,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1510,6 +1525,7 @@
         if (nEl) nEl.value = '';
         sentinelState.pinConfigured = Boolean(data.configured);
         sentinelState.requirePinForCritical = data.require_pin_for_critical !== false;
+        sentinelState.requirePinForOwner = Boolean(data.require_pin_for_owner);
         renderSecurityPinState();
       } else {
         toast(data.detail || `Failed (${res.status})`, 'error');

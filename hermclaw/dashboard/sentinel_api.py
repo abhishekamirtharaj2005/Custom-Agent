@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from hermclaw.config import HermclawConfig, load_config
+from hermclaw.security.file_policy import FileAccessPolicy
 from hermclaw.sentinel.alerts import AlertSettings
 from hermclaw.sentinel.behavior import BehaviorThresholds
 from hermclaw.sentinel.budget import BudgetSettings
@@ -55,6 +56,7 @@ class SecurityPinRequest(BaseModel):
     pin: Optional[str] = None
     current_pin: Optional[str] = None
     require_pin_for_critical: Optional[bool] = None
+    require_pin_for_owner: Optional[bool] = None
 
 
 class ProtectedPathsRequest(BaseModel):
@@ -473,6 +475,10 @@ def get_or_create_sentinel(svc: Any, hub: Optional[SentinelHub] = None) -> Senti
     sen = SentinelGateway(
         store=store,
         filesystem_scope=cfg.tools.filesystem_scope,
+        file_policy=FileAccessPolicy.from_config(
+            cfg.tools,
+            workspace_dir=getattr(svc, "workspace_dir", None),
+        ),
         shell_enabled=cfg.tools.shell_enabled,
         network_enabled=cfg.tools.network_enabled and (cfg.tools.websearch.mode != "off"),
         opa_url=cfg.sentinel.opa.url if cfg.sentinel.opa.enabled else None,
@@ -573,6 +579,7 @@ def _build_status_payload(sentinel: SentinelGateway) -> dict[str, Any]:
         "security_pin": {
             "configured": sentinel.store.has_security_pin(),
             "require_pin_for_critical": sentinel.store.is_pin_required_for_critical(),
+            "require_pin_for_owner": sentinel.store.is_pin_required_for_owner(),
         },
     }
 
@@ -1016,6 +1023,7 @@ def attach_sentinel_routes(
         return {
             "configured": sentinel.store.has_security_pin(),
             "require_pin_for_critical": sentinel.store.is_pin_required_for_critical(),
+            "require_pin_for_owner": sentinel.store.is_pin_required_for_owner(),
         }
 
     @app.post("/api/sentinel/pin")
@@ -1038,10 +1046,13 @@ def attach_sentinel_routes(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         if req.require_pin_for_critical is not None:
             sentinel.store.set_pin_required_for_critical(bool(req.require_pin_for_critical))
+        if req.require_pin_for_owner is not None:
+            sentinel.store.set_pin_required_for_owner(bool(req.require_pin_for_owner))
         payload = {
             "ok": True,
             "configured": sentinel.store.has_security_pin(),
             "require_pin_for_critical": sentinel.store.is_pin_required_for_critical(),
+            "require_pin_for_owner": sentinel.store.is_pin_required_for_owner(),
         }
         hub.broadcast({"type": "security_pin_updated", **payload})
         return payload
@@ -1065,6 +1076,7 @@ def attach_sentinel_routes(
             "ok": True,
             "configured": sentinel.store.has_security_pin(),
             "require_pin_for_critical": sentinel.store.is_pin_required_for_critical(),
+            "require_pin_for_owner": sentinel.store.is_pin_required_for_owner(),
         }
         hub.broadcast({"type": "security_pin_updated", **payload})
         return payload

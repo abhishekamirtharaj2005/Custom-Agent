@@ -21,6 +21,7 @@ from hermclaw.brain.profiles import IdentityFiles, ProfileManager, ProfilePaths
 from hermclaw.brain.skill_growth import SkillGrowthEngine
 from hermclaw.brain.transports import MissingCredentialsError, build_transport
 from hermclaw.config import HermclawConfig
+from hermclaw.security.file_policy import FileAccessPolicy
 from hermclaw.security.secrets import resolve_env_ref
 from hermclaw.security.web_policy import WebSearchPolicy
 from hermclaw.skills.registry import SkillRegistry
@@ -83,6 +84,7 @@ class AgentRuntime:
     crystallizer: Optional[Any] = None
     learning_graph: Optional[Any] = None
     web_policy: Optional[WebSearchPolicy] = None
+    file_policy: Optional[FileAccessPolicy] = None
     sentinel: Optional[Any] = None
 
     async def aclose(self) -> None:
@@ -139,7 +141,9 @@ async def build_agent_runtime(
     skill_registry.load()
     skill_growth_engine = SkillGrowthEngine(pm)
 
+    workspace = str(paths.workspace_dir)
     web_policy = WebSearchPolicy.from_config(config.tools)
+    file_policy = FileAccessPolicy.from_config(config.tools, workspace_dir=workspace)
     gate = build_approval_gate(mode=config.tools.approvals.mode)
     from hermclaw.sentinel.alerts import AlertSettings
     from hermclaw.sentinel.behavior import BehaviorThresholds
@@ -148,6 +152,7 @@ async def build_agent_runtime(
 
     sentinel = SentinelGateway(
         web_policy=web_policy,
+        file_policy=file_policy,
         filesystem_scope=config.tools.filesystem_scope,
         shell_enabled=config.tools.shell_enabled,
         network_enabled=config.tools.network_enabled,
@@ -192,9 +197,8 @@ async def build_agent_runtime(
     )
     if sentinel.memory_guard is not None:
         identity_files.memory_guard = sentinel.memory_guard
-    dispatcher = ToolDispatcher(gate, web_policy=web_policy, sentinel=sentinel)
+    dispatcher = ToolDispatcher(gate, web_policy=web_policy, file_policy=file_policy, sentinel=sentinel)
 
-    workspace = str(paths.workspace_dir)
     fs_scope = config.tools.filesystem_scope
 
     if config.tools.shell_enabled:
@@ -210,12 +214,12 @@ async def build_agent_runtime(
             )
         )
 
-    # File tools -- structured file manipulation (scoped by tools.filesystem_scope)
-    dispatcher.register(FileReadTool(filesystem_scope=fs_scope))
-    dispatcher.register(FileWriteTool(filesystem_scope=fs_scope))
-    dispatcher.register(FileEditTool(filesystem_scope=fs_scope))
-    dispatcher.register(ListDirTool(filesystem_scope=fs_scope))
-    dispatcher.register(GrepSearchTool(filesystem_scope=fs_scope))
+    # File tools -- structured file manipulation (enforced via FileAccessPolicy + SENTINEL)
+    dispatcher.register(FileReadTool(filesystem_scope=None, working_dir=workspace))
+    dispatcher.register(FileWriteTool(filesystem_scope=None, working_dir=workspace))
+    dispatcher.register(FileEditTool(filesystem_scope=None, working_dir=workspace))
+    dispatcher.register(ListDirTool(filesystem_scope=None, working_dir=workspace))
+    dispatcher.register(GrepSearchTool(filesystem_scope=None, working_dir=workspace))
 
     # Web tools -- search and URL reading (all bound to shared WebSearchPolicy)
     dispatcher.register(WebSearchTool(web_policy=web_policy))
@@ -290,14 +294,15 @@ async def build_agent_runtime(
     dispatcher.register(SystemInfoTool())
 
     # Scheduler -- recurring tasks and cron
-    dispatcher.register(SchedulerTool())
+    scheduler_tool = SchedulerTool()
+    dispatcher.register(scheduler_tool)
 
     # Voice -- TTS & transcription
     dispatcher.register(TTSTool())
     dispatcher.register(TranscriptionTool())
 
     # Patch/diff tool
-    dispatcher.register(PatchTool(filesystem_scope=workspace))
+    dispatcher.register(PatchTool(filesystem_scope=None, working_dir=workspace))
 
     # Git checkpoint management
     dispatcher.register(GitTool(default_cwd=workspace))
@@ -548,13 +553,40 @@ async def build_agent_runtime(
     plan_verify_tool._context_manager = context_manager
     playbook_tool._agent_executor = _subagent_factory
 
+    async def _scheduled_task_executor(sched_task_id: str, sched_prompt: str) -> str:
+        import uuid as _uuid
+        from hermclaw.sentinel.models import ExecutionContext, TrustLevel
+
+        sched_sid = await memory_store.a_create_session(
+            channel="scheduled_job",
+            model=agent.model_config.model_name,
+        )
+        sched_ctx = ExecutionContext(
+            principal_id="scheduler:authorized",
+            agent_id="primary",
+            profile=profile,
+            session_id=sched_sid,
+            task_id=f"timer_{sched_task_id}_{_uuid.uuid4().hex[:6]}",
+            channel="scheduled_job",
+            source_trust=TrustLevel.SYSTEM_POLICY,
+            interactive_approver=False,
+            is_background=True,
+            surface="scheduler",
+            scheduled_job_id=f"timer:{sched_task_id}",
+            scheduled_job_prompt=sched_prompt,
+        )
+        res = await agent.run_turn(sched_sid, sched_prompt, execution_context=sched_ctx)
+        return res.text
+
+    scheduler_tool._task_executor = _scheduled_task_executor
+
     return AgentRuntime(
         profile=profile, paths=paths, memory_store=memory_store, identity_files=identity_files,
         skill_registry=skill_registry, skill_growth_engine=skill_growth_engine,
         tool_dispatcher=dispatcher, agent=agent, mcp_manager=mcp_manager,
         vector_memory=vector_memory, context_manager=context_manager,
         rag_engine=rag_engine, knowledge_vault=knowledge_vault, crystallizer=crystallizer,
-        learning_graph=learning_graph, web_policy=web_policy, sentinel=sentinel,
+        learning_graph=learning_graph, web_policy=web_policy, file_policy=file_policy, sentinel=sentinel,
     )
 
 

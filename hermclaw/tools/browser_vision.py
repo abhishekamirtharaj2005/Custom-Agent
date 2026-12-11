@@ -181,6 +181,7 @@ class BrowserVisionTool(ToolABC):
                     "all_passed": all_passed,
                     "checks": verification_results,
                     "screenshot": ss_res.metadata.get("path"),
+                    "media_paths": [ss_res.metadata.get("path")] if ss_res.metadata.get("path") else [],
                 },
             )
 

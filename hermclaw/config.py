@@ -308,6 +308,20 @@ class WebSearchConfig(BaseModel):
         return normalize_domain_list(v)
 
 
+class FileAccessConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["all", "selected", "none"] = "all"
+    allowed_folders: list[str] = Field(default_factory=list)
+
+    @field_validator("allowed_folders", mode="before")
+    @classmethod
+    def _normalize_folders(cls, v: Any) -> list[str]:
+        if v is None:
+            return []
+        from hermclaw.security.file_policy import normalize_folder_list
+        return normalize_folder_list(v)
+
+
 class ToolsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     shell_enabled: bool = True
@@ -321,6 +335,7 @@ class ToolsConfig(BaseModel):
     network_enabled: bool = True
     filesystem_scope: str = "~"
     websearch: WebSearchConfig = Field(default_factory=WebSearchConfig)
+    file_access: FileAccessConfig = Field(default_factory=FileAccessConfig)
 
 
 class SentinelThresholdsConfig(BaseModel):

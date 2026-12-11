@@ -23,6 +23,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 import structlog
 
+from hermclaw.security.file_policy import FileAccessPolicy
 from hermclaw.security.web_policy import FETCH_TOOL_NAMES, SEARCH_TOOL_NAMES, WebSearchPolicy
 
 logger = structlog.get_logger(__name__)
@@ -219,11 +220,13 @@ class ToolDispatcher:
         approval_gate: ApprovalGate,
         self_healing_engine: Optional[Any] = None,
         web_policy: Optional[WebSearchPolicy] = None,
+        file_policy: Optional[FileAccessPolicy] = None,
         sentinel: Optional[Any] = None,
     ) -> None:
         self._tools: dict[str, ToolABC] = {}
         self._approval_gate = approval_gate
         self._web_policy = web_policy
+        self._file_policy = file_policy
         if sentinel is not None:
             self._sentinel = sentinel
         else:
@@ -231,6 +234,7 @@ class ToolDispatcher:
 
             self._sentinel = SentinelGateway(
                 web_policy=web_policy,
+                file_policy=file_policy,
                 approval_gate_mode=getattr(approval_gate.config, "mode", "smart"),
             )
         if getattr(approval_gate, "_smart_classifier", None) is not None:
@@ -255,6 +259,16 @@ class ToolDispatcher:
     @property
     def self_healing(self) -> Any:
         return self._self_healing_engine
+
+    @property
+    def file_policy(self) -> Optional[FileAccessPolicy]:
+        return self._file_policy
+
+    @file_policy.setter
+    def file_policy(self, policy: Optional[FileAccessPolicy]) -> None:
+        self._file_policy = policy
+        if self._sentinel is not None:
+            self._sentinel.update_file_policy(policy)
 
     @property
     def web_policy(self) -> Optional[WebSearchPolicy]:
@@ -362,6 +376,20 @@ class ToolDispatcher:
                 error=deny_reason,
                 metadata={"blocked_by": "web_policy"},
             )
+
+        if self._sentinel is None and self._file_policy is not None:
+            from hermclaw.sentinel.permissions import extract_paths
+
+            fdec = self._file_policy.check_tool_call(
+                tool_name, args, extracted_paths=extract_paths(tool_name, args)
+            )
+            if not fdec.allowed:
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    error=fdec.reason,
+                    metadata={"blocked_by": "file_policy"},
+                )
 
         spec = tool.spec()
         from hermclaw.sentinel.permissions import extract_all_strings

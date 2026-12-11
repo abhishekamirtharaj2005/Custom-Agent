@@ -9,10 +9,12 @@ caller, never looked up from a global.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import logging
 import time
+import uuid
 from typing import Any, Optional
 
 import structlog
@@ -51,7 +53,19 @@ def tool_use_block(tc: ToolCallRequest) -> dict[str, Any]:
 
 
 def tool_result_block(tool_use_id: str, result: ToolResult, extra_note: str = "") -> dict[str, Any]:
-    content = result.output if result.ok else (result.error or "Tool execution failed")
+    if result.ok:
+        content = result.output
+    else:
+        err_part = (result.error or "").strip()
+        out_part = (result.output or "").strip()
+        if err_part and out_part and out_part not in err_part:
+            content = f"{err_part}\n\n[stdout]\n{out_part}"
+        elif err_part:
+            content = err_part
+        elif out_part:
+            content = out_part
+        else:
+            content = "Tool execution failed"
     content = str(content)
     meta = getattr(result, "metadata", None) or {}
     dna = meta.get("trust_dna") if isinstance(meta, dict) else None
@@ -234,8 +248,11 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "javascript": ["code_exec"],
     "process": ["process"],
     "background": ["process"],
-    "screenshot": ["computer"],
-    "screen": ["computer"],
+    "screenshot": ["computer", "screen_vision"],
+    "screen": ["computer", "screen_vision"],
+    "display": ["computer", "screen_vision"],
+    "monitor": ["computer", "screen_vision"],
+    "capture": ["computer", "screen_vision"],
     "live screen": ["computer"],
     "see screen": ["computer"],
     "click": ["computer"],
@@ -434,6 +451,7 @@ class AgentTurnResult:
     cost_usd: float = 0.0
     latency_ms: float = 0.0
     routed_tier: Optional[str] = None
+    media_paths: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -549,6 +567,74 @@ def _format_empty_response_diagnostic(
         f"(`stop_reason={stop_reason}`, tokens: in={in_tok:,}, out={out_tok:,}).\n\n"
         "💡 Verify the model is loaded and supports tool calling, or switch models in **Doctor & Settings**."
     )
+
+
+def _is_policy_block_result(result: ToolResult) -> bool:
+    """True when failure came from a SENTINEL/approval/hardline security block (never auto-bypass)."""
+    meta = getattr(result, "metadata", None) or {}
+    return bool(
+        isinstance(meta, dict)
+        and meta.get("blocked_by") in ("sentinel", "web_policy", "hardline", "approval_gate")
+    )
+
+
+def _is_transient_transport_error(exc: Exception) -> bool:
+    """Identify transient rate-limit/timeout/connection failures safe to retry briefly."""
+    msg = str(exc or "").lower()
+    if any(fatal in msg for fatal in ("401", "403", "invalid api key", "incorrect api key", "unauthorized", "authentication")):
+        return False
+    return any(
+        hint in msg
+        for hint in (
+            "timeout",
+            "timed out",
+            "429",
+            "rate limit",
+            "502",
+            "503",
+            "504",
+            "529",
+            "overloaded",
+            "high demand",
+            "temporarily",
+            "connection",
+            "reset",
+            "eof",
+            "try again",
+            "service unavailable",
+        )
+    )
+
+
+def _compact_messages_for_retry(messages: list[dict[str, Any]]) -> Optional[list[dict[str, Any]]]:
+    """Shrink oversized historical tool/assistant payloads when max_tokens hits mid-turn."""
+    if len(messages) <= 3:
+        return None
+    compacted: list[dict[str, Any]] = []
+    changed = False
+    cutoff = len(messages) - 2
+    for idx, msg in enumerate(messages):
+        if idx >= cutoff:
+            compacted.append(msg)
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            new_blocks = []
+            for blk in content:
+                if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                    txt = str(blk.get("content") or "")
+                    if len(txt) > 500:
+                        new_blocks.append({**blk, "content": txt[:450] + "\n... [compacted]"})
+                        changed = True
+                        continue
+                new_blocks.append(blk)
+            compacted.append({**msg, "content": new_blocks})
+        elif isinstance(content, str) and len(content) > 1200:
+            compacted.append({**msg, "content": content[:1000] + "\n... [compacted]"})
+            changed = True
+        else:
+            compacted.append(msg)
+    return compacted if changed else None
 
 
 class HermclawAgent:
@@ -696,27 +782,42 @@ class HermclawAgent:
 
         last_exc: Optional[Exception] = None
         accumulated_usage = Usage()
-        for i, (transport, model_cfg) in enumerate(candidates):
-            try:
-                response = await transport.send(messages, tools, system, stream=stream)
-                accumulated_usage = add_usage(accumulated_usage, response.usage)
-                if self.model_router.should_escalate(response.text, response.tool_calls, i, len(candidates)):
-                    next_model = candidates[i + 1][1].model_name
-                    self.model_router.note_escalation(model_cfg.model_name, next_model, "weak_or_empty_response")
-                    logger.info("agent.router_escalated", from_model=model_cfg.model_name, to_model=next_model)
-                    continue
-                if accumulated_usage.total_tokens > response.usage.total_tokens:
-                    response = dataclasses.replace(response, usage=accumulated_usage)
-                if i > 0:
+        max_transient_rounds = 2
+        for round_idx in range(1 + max_transient_rounds):
+            round_saw_transient = False
+            for i, (transport, model_cfg) in enumerate(candidates):
+                try:
+                    response = await transport.send(messages, tools, system, stream=stream)
+                    accumulated_usage = add_usage(accumulated_usage, response.usage)
+                    if self.model_router.should_escalate(response.text, response.tool_calls, i, len(candidates)):
+                        next_model = candidates[i + 1][1].model_name
+                        self.model_router.note_escalation(model_cfg.model_name, next_model, "weak_or_empty_response")
+                        logger.info("agent.router_escalated", from_model=model_cfg.model_name, to_model=next_model)
+                        continue
+                    if accumulated_usage.total_tokens > response.usage.total_tokens:
+                        response = dataclasses.replace(response, usage=accumulated_usage)
+                    if i > 0 or round_idx > 0:
+                        logger.warning(
+                            "agent.failed_over", from_provider=candidates[0][0].name,
+                            to_provider=transport.name, attempt=i, retry_round=round_idx,
+                        )
+                    return response, model_cfg
+                except TransportError as exc:
+                    last_exc = exc
+                    if _is_transient_transport_error(exc):
+                        round_saw_transient = True
                     logger.warning(
-                        "agent.failed_over", from_provider=candidates[0][0].name,
-                        to_provider=transport.name, attempt=i,
+                        "agent.transport_error",
+                        provider=transport.name,
+                        attempt=i,
+                        retry_round=round_idx,
+                        error=str(exc),
                     )
-                return response, model_cfg
-            except TransportError as exc:
-                last_exc = exc
-                logger.warning("agent.transport_error", provider=transport.name, attempt=i, error=str(exc))
+                    continue
+            if round_saw_transient and round_idx < max_transient_rounds:
+                await asyncio.sleep(0.4 * (round_idx + 1))
                 continue
+            break
         raise TransportError(f"All configured transports failed for this turn. Last error: {last_exc}")
 
     async def _build_recent_summary(self, current_session_id: str) -> str:
@@ -984,7 +1085,7 @@ class HermclawAgent:
                     agent_id="primary",
                     profile=self.profile,
                     session_id=session_id,
-                    task_id=f"turn_{session_id[:8]}_{self._turn_count + 1}",
+                    task_id=f"turn_{session_id[:8]}_{self._turn_count + 1}_{uuid.uuid4().hex[:6]}",
                     channel=channel,
                     source_trust=src_trust,
                     interactive_approver=(channel in ("cli", "web-dashboard", "direct")),
@@ -1179,6 +1280,9 @@ class HermclawAgent:
         iteration = 0
         consecutive_identical_calls = 0
         last_signature: Optional[tuple] = None
+        last_batch_recoverable_errors: list[tuple[str, str]] = []
+        recovery_nudges_used = 0
+        MAX_RECOVERY_NUDGES = 2
 
         while True:
             # If an explicit positive limit is set, stop when reached.
@@ -1200,16 +1304,17 @@ class HermclawAgent:
             # Stream response deltas when requested
             use_stream = stream
 
-            # Retry up to 2 times if model returns completely empty
+            # Retry up to 2 times if model returns completely empty or malformed call
             response = None
             last_empty_resp = None
             empty_attempts = 0
             compressed_on_retry = False
+            attempt_messages = messages
             for retry in range(3):
                 empty_attempts = retry + 1
                 try:
                     resp_candidate, _used_model_cfg = await self._send_with_fallback(
-                        messages,
+                        attempt_messages,
                         tools,
                         system_prompt,
                         stream=(use_stream and retry == 0),
@@ -1260,19 +1365,29 @@ class HermclawAgent:
 
                 last_empty_resp = resp_candidate
 
-                # Don't loop endlessly on max_tokens; allow at most one compression pass if retries remain
+                # Don't loop endlessly on max_tokens; compact context before retrying if possible
                 if resp_candidate.stop_reason == "max_tokens":
                     logger.warning("agent.max_tokens_hit", iteration=iteration, retry=retry)
-                    if self.context_manager is not None and not compressed_on_retry and retry < 2:
-                        _summary, continuation_msgs = await self.context_manager.compress_and_create_continuation(
-                            session_id=session_id,
-                            working_messages=messages,
-                        )
-                        messages = continuation_msgs
-                        compressed = True
-                        compressed_on_retry = True
-                        logger.info("agent.auto_compressed_on_max_tokens", session_id=session_id)
-                        continue
+                    if not compressed_on_retry and retry < 2:
+                        if self.context_manager is not None:
+                            _summary, continuation_msgs = await self.context_manager.compress_and_create_continuation(
+                                session_id=session_id,
+                                working_messages=messages,
+                            )
+                            messages = continuation_msgs
+                            attempt_messages = list(messages)
+                            compressed = True
+                            compressed_on_retry = True
+                            logger.info("agent.auto_compressed_on_max_tokens", session_id=session_id)
+                            continue
+                        compacted = _compact_messages_for_retry(messages)
+                        if compacted is not None:
+                            messages = compacted
+                            attempt_messages = list(messages)
+                            compressed = True
+                            compressed_on_retry = True
+                            logger.info("agent.auto_compacted_working_messages", session_id=session_id)
+                            continue
                     if tool_records:
                         summary_parts = []
                         for rec in tool_records:
@@ -1285,6 +1400,22 @@ class HermclawAgent:
                             stop_reason="max_tokens",
                         )
                     break
+
+                # Guide the model to repair invalid JSON arguments instead of repeating blindly
+                if resp_candidate.stop_reason == "malformed_function_call" and retry < 2:
+                    logger.warning("agent.malformed_tool_call_recovery", iteration=iteration, retry=retry + 1)
+                    attempt_messages = [
+                        *attempt_messages,
+                        {
+                            "role": "user",
+                            "content": (
+                                "[SYSTEM RECOVERY]: Your previous tool call failed JSON/schema validation "
+                                "(`malformed_function_call`). Emit a valid JSON tool call with properly escaped "
+                                "concise arguments, or break large edits into smaller calls."
+                            ),
+                        },
+                    ]
+                    continue
 
                 # Don't retry explicit provider errors or safety blocks 3 times
                 if resp_candidate.stop_reason in ("error", "safety", "recitation", "content_filter"):
@@ -1364,13 +1495,20 @@ class HermclawAgent:
                     on_event=self.on_tool_event,
                 )
                 turn_tool_cache_hits += par_result.cache_hits
+                batch_recoverable_errors: list[tuple[str, str]] = []
                 for tc, pr in zip(response.tool_calls, par_result.results):
                     result = pr["result"]
+                    if not result.ok and not _is_policy_block_result(result):
+                        err_hint = (result.error or result.output or "Tool execution failed").strip()[:300]
+                        batch_recoverable_errors.append((tc.name, err_hint))
                     tool_records.append(ToolCallRecord(name=tc.name, arguments=tc.arguments, result=result))
                     result_blocks.append(tool_result_block(tc.id, result, extra_note=loop_steering_note))
                     self._audit_tool_call(session_id, tc.name, result)
                     if self.context_manager:
                         await self._record_tool_event(session_id, tc, result)
+                last_batch_recoverable_errors = batch_recoverable_errors
+                if not batch_recoverable_errors:
+                    recovery_nudges_used = 0
                 if par_result.speedup > 1.2 or par_result.cache_hits > 0:
                     logger.info(
                         "agent.batch_executed",
@@ -1383,6 +1521,43 @@ class HermclawAgent:
 
                 messages.append({"role": "user", "content": result_blocks})
                 await self.memory_store.a_add_message(session_id, "tool", json.dumps(result_blocks))
+                iteration += 1
+                continue
+
+            # OpenCode-style autonomous error recovery: if the previous tool step hit a
+            # non-security operational error and the model tries to stop with plain text
+            # instead of fixing & re-running, push it back into the tool loop.
+            has_more_iters = not (
+                self.max_tool_iterations and self.max_tool_iterations > 0 and (iteration + 1) >= self.max_tool_iterations
+            )
+            is_fake_exhausted = response.text.strip() == "(fake transport: no scripted response left)"
+            if (
+                last_batch_recoverable_errors
+                and tools
+                and recovery_nudges_used < MAX_RECOVERY_NUDGES
+                and has_more_iters
+                and not is_fake_exhausted
+            ):
+                recovery_nudges_used += 1
+                err_summary = "; ".join(f"{tname}: {emsg}" for tname, emsg in last_batch_recoverable_errors[:3])
+                logger.info(
+                    "agent.autonomous_error_recovery_nudge",
+                    attempt=recovery_nudges_used,
+                    errors=err_summary[:200],
+                )
+                if response.text.strip():
+                    messages.append({"role": "assistant", "content": response.text})
+                nudge = (
+                    f"[AUTONOMOUS ERROR RECOVERY - Attempt {recovery_nudges_used}/{MAX_RECOVERY_NUDGES}]\n"
+                    f"The last tool step failed with: {err_summary}\n\n"
+                    "Do NOT stop or hand an unresolved error back to the user. Diagnose the root cause "
+                    "with your tools (`file_read`, `list_dir`, `grep_search`, `shell`), apply the fix "
+                    "(`file_edit`, `file_write`, install missing dependencies, correct path/syntax/flags, "
+                    "or use an alternative command), and re-run to verify success before answering."
+                )
+                messages.append({"role": "user", "content": nudge})
+                await self.memory_store.a_add_message(session_id, "user", nudge)
+                last_batch_recoverable_errors = []
                 iteration += 1
                 continue
 
@@ -1450,9 +1625,17 @@ class HermclawAgent:
         # Auto-reflect: run the reflection engine periodically or on-demand
         await self._auto_reflect(session_id, user_message)
 
+        from hermclaw.tools.media_utils import collect_turn_media_paths
+
+        media_paths = collect_turn_media_paths(
+            user_message=user_message,
+            tool_records=tool_records,
+            texts=[final_text],
+        )
+
         return AgentTurnResult(
             session_id=session_id, text=final_text, tool_calls_made=tool_records,
             stop_reason=final_stop, usage=total_usage, compressed=compressed,
             cost_usd=turn_cost_usd, latency_ms=latency_ms,
-            routed_tier=routed_tier,
+            routed_tier=routed_tier, media_paths=media_paths,
         )

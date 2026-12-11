@@ -199,6 +199,8 @@ class ExecutionContext:
     active_skill_allowed_tools: Optional[list[str]] = None
     is_background: bool = False
     surface: str = "agent"  # agent | playbook | plan_verify | mcp_server | dashboard | scheduler
+    scheduled_job_id: Optional[str] = None
+    scheduled_job_prompt: Optional[str] = None
 
 
 _CURRENT_CONTEXT: contextvars.ContextVar[Optional[ExecutionContext]] = contextvars.ContextVar(

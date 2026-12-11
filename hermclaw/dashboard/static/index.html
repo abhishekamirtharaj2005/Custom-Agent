@@ -1135,6 +1135,97 @@
           </div>
         </div>
 
+        <!-- File Access Control Card -->
+        <div class="ai-engine-config-card websearch-config-card" id="card-fileaccess-settings">
+          <div class="ai-engine-header">
+            <div class="ai-engine-title-wrap">
+              <div class="ai-engine-icon websearch-icon">📁</div>
+              <div>
+                <h3 class="ai-engine-title">File Access Control (All / Selected / No Folders)</h3>
+                <p class="ai-engine-subtitle">Choose whether HermClaw can access all folders, only selected folders, or no folders on your device. SENTINEL Personal Locked Folders &amp; secret files always stay protected.</p>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+              <select id="fileaccess-mode-select" class="engine-select" style="min-width: 195px;" aria-label="File Access Mode">
+                <option value="all">All Folders</option>
+                <option value="selected">Selected Folders</option>
+                <option value="none">No Folders</option>
+              </select>
+              <span class="badge badge-configured" id="fileaccess-status-badge">ALL FOLDERS</span>
+            </div>
+          </div>
+
+          <div class="websearch-mode-grid" id="fileaccess-mode-grid">
+            <button type="button" class="websearch-mode-card" data-file-mode="all" id="btn-fileaccess-mode-all">
+              <div class="ws-mode-top">
+                <span class="ws-mode-badge on">ALL</span>
+                <span class="ws-mode-name">All Folders</span>
+              </div>
+              <p class="ws-mode-desc">Agent can read and work across all folders on your device (protected system &amp; secret folders stay locked).</p>
+            </button>
+
+            <button type="button" class="websearch-mode-card" data-file-mode="selected" id="btn-fileaccess-mode-selected">
+              <div class="ws-mode-top">
+                <span class="ws-mode-badge selected">SELECTED</span>
+                <span class="ws-mode-name">Selected Folders</span>
+              </div>
+              <p class="ws-mode-desc">Strict allowlist — agent can ONLY access folders you add below; every other folder is blocked.</p>
+            </button>
+
+            <button type="button" class="websearch-mode-card" data-file-mode="none" id="btn-fileaccess-mode-none">
+              <div class="ws-mode-top">
+                <span class="ws-mode-badge off">NONE</span>
+                <span class="ws-mode-name">No Folders</span>
+              </div>
+              <p class="ws-mode-desc">Blocks all folder and file access across the system for maximum privacy.</p>
+            </button>
+          </div>
+
+          <!-- Selected Folders Panel -->
+          <div class="websearch-subpanel hidden" id="fileaccess-selected-panel">
+            <div class="ws-subpanel-header">
+              <span><strong>Selected Folders Allowlist</strong> <span class="text-xs text-muted">(Only these folders and their subfolders can be accessed)</span></span>
+              <button type="button" class="btn-cyber btn-sm" id="btn-fileaccess-clear-allowed">Clear All</button>
+            </div>
+
+            <div class="ws-empty-warn hidden" id="fileaccess-selected-empty-warn">
+              No folders allowed yet — while empty in <strong>Selected Folders</strong> mode, all folder and file access is blocked until you add at least one folder below.
+            </div>
+
+            <div class="ws-input-row">
+              <input type="text" id="fileaccess-add-folder-input" class="engine-input" placeholder="C:\VS CODE\my-project, C:\Users\you\Documents, D:\Work" />
+              <button type="button" class="btn-cyber btn-sm" id="btn-fileaccess-add-folder">+ Allow Folder</button>
+            </div>
+
+            <div class="websearch-chips-wrap" id="fileaccess-allowed-chips">
+              <span class="text-dim text-sm">No folders added yet.</span>
+            </div>
+
+            <div class="ws-presets-block">
+              <div class="text-xs text-muted" style="margin-bottom: 0.35rem; font-family: var(--font-mono);">ONE-CLICK SHORTCUTS:</div>
+              <div class="engine-chips-row" id="fileaccess-preset-chips"></div>
+            </div>
+          </div>
+
+          <!-- Quick Path Tester -->
+          <div class="ws-tester-box" style="margin-top: 0.75rem;">
+            <div class="text-xs text-muted" style="font-family: var(--font-mono); margin-bottom: 0.35rem;">TEST A FILE OR FOLDER PATH AGAINST CURRENT SELECTION:</div>
+            <div class="ws-input-row" style="margin-bottom: 0;">
+              <input type="text" id="fileaccess-test-path-input" class="engine-input" placeholder="Test path (e.g. C:\Users\you\Documents\notes.txt or ~/.ssh/id_rsa)" />
+              <button type="button" class="btn-cyber btn-sm" id="btn-fileaccess-test-path">Check Path</button>
+            </div>
+            <div id="fileaccess-test-result" class="websearch-test-result hidden"></div>
+          </div>
+
+          <div class="engine-actions-bar">
+            <span class="text-xs text-muted" id="fileaccess-stats-summary">Blocked attempts: 0</span>
+            <div class="engine-buttons-wrap">
+              <span id="fileaccess-toast" class="text-xs text-cyan hidden"></span>
+              <button type="button" class="btn-cyber btn-primary-solid" id="btn-save-fileaccess-config">Save File Access Settings</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Saved Models & Configured Providers Card -->
         <div class="col-card saved-models-card" id="card-saved-models" style="margin-bottom: 1.5rem;">
           <div class="card-header">
@@ -1514,6 +1605,10 @@
                   <label class="input-label" for="sched-job-prompt-input">What should Hermclaw do automatically?</label>
                   <textarea id="sched-job-prompt-input" class="form-control" rows="3" placeholder="e.g. Check my open tasks and give me a crisp morning summary..."></textarea>
                 </div>
+                <div id="sched-pin-wrap" class="hidden" style="background:rgba(251,191,36,0.08); border:1px solid rgba(251,191,36,0.3); border-radius:8px; padding:0.65rem;">
+                  <label class="input-label" for="sched-pin-input" style="color:#fbbf24;">🔐 Security PIN Required for Setup (never asked when the task runs later)</label>
+                  <input type="password" id="sched-pin-input" class="form-control font-mono" inputmode="numeric" placeholder="Enter 4–8 digit Security PIN" autocomplete="current-password" style="max-width:220px; margin-top:0.3rem;">
+                </div>
                 <div>
                   <button type="submit" class="btn btn-primary btn-sm" id="btn-sched-save-job">⏰ Save Scheduled Automation</button>
                 </div>
@@ -1663,7 +1758,7 @@
             <div class="card-header" style="flex-wrap: wrap; gap: 0.75rem;">
               <div>
                 <h3 class="card-title">🔑 Security PIN Step-Up Verification</h3>
-                <span class="card-hint">Instead of blocking laptop shutdown, restart, force-kill, or critical system commands, SENTINEL pauses and asks for your PIN to proceed</span>
+                <span class="card-hint">Recognized owners (Dashboard, CLI &amp; paired DM chats) run directly without a PIN; SENTINEL asks for your Security PIN when tasks come from unauthorized websites or unrecognized sources</span>
               </div>
               <span class="badge" id="sentinel-pin-status-badge">PIN: CHECKING</span>
             </div>
@@ -1678,7 +1773,11 @@
               </div>
               <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.86rem; cursor:pointer;">
                 <input type="checkbox" id="sentinel-pin-critical-checkbox" checked>
-                <span>Require Security PIN for laptop shutdown/restart, process kill &amp; critical system commands (even when Approval Mode is OFF)</span>
+                <span>Require Security PIN when tasks come from unauthorized websites, unrecognized chats, or external threats</span>
+              </label>
+              <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.86rem; cursor:pointer;">
+                <input type="checkbox" id="sentinel-pin-owner-checkbox">
+                <span>Also ask recognized owner (Dashboard / CLI / paired DM) for PIN on critical commands (unchecked = skip PIN for you)</span>
               </label>
             </form>
           </div>

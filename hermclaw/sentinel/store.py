@@ -222,6 +222,16 @@ CREATE TABLE IF NOT EXISTS memory_revisions (
     changed_by TEXT NOT NULL,
     created_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS scheduled_task_authorizations (
+    job_key TEXT PRIMARY KEY,
+    prompt_hash TEXT NOT NULL,
+    schedule_spec TEXT NOT NULL,
+    authorized_by TEXT NOT NULL,
+    pin_verified INTEGER NOT NULL DEFAULT 0,
+    signature TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
 """
 
 
@@ -913,6 +923,48 @@ class SentinelStore:
 
     def clear_security_pin(self) -> None:
         self.set_security_setting("pin_hash", None)
+        self.clear_trusted_channel_owners()
+
+    @staticmethod
+    def _is_group_chat_id(external_user_id: str) -> bool:
+        uid = str(external_user_id or "").strip().lower()
+        return (not uid) or uid.startswith("-") or "@g.us" in uid or "@broadcast" in uid
+
+    def is_trusted_channel_owner(self, channel: str, external_user_id: str) -> bool:
+        ch = str(channel or "").strip().lower()
+        uid = str(external_user_id or "").strip()
+        if not ch or self._is_group_chat_id(uid):
+            return False
+        owners = self.get_security_setting("trusted_channel_owners", [])
+        if not isinstance(owners, list):
+            return False
+        return f"{ch}:{uid}" in owners
+
+    def add_trusted_channel_owner(self, channel: str, external_user_id: str) -> bool:
+        ch = str(channel or "").strip().lower()
+        uid = str(external_user_id or "").strip()
+        if not ch or self._is_group_chat_id(uid):
+            return False
+        owners = self.get_security_setting("trusted_channel_owners", [])
+        cur = [str(x) for x in owners] if isinstance(owners, list) else []
+        entry = f"{ch}:{uid}"
+        if entry not in cur:
+            cur.append(entry)
+            self.set_security_setting("trusted_channel_owners", cur)
+        return True
+
+    def remove_trusted_channel_owner(self, channel: str, external_user_id: str) -> None:
+        ch = str(channel or "").strip().lower()
+        uid = str(external_user_id or "").strip()
+        owners = self.get_security_setting("trusted_channel_owners", [])
+        if not isinstance(owners, list):
+            return
+        entry = f"{ch}:{uid}"
+        updated = [str(x) for x in owners if str(x) != entry]
+        self.set_security_setting("trusted_channel_owners", updated or None)
+
+    def clear_trusted_channel_owners(self) -> None:
+        self.set_security_setting("trusted_channel_owners", None)
 
     def verify_security_pin(self, pin: str) -> bool:
         from hermclaw.sentinel.pin_auth import verify_pin_hash
@@ -934,6 +986,141 @@ class SentinelStore:
 
     def set_pin_required_for_critical(self, enabled: bool) -> None:
         self.set_security_setting("require_pin_for_critical", bool(enabled))
+
+    def is_pin_required_for_owner(self) -> bool:
+        """Whether the recognized local/paired owner is also asked for a PIN when no untrusted source is involved."""
+        val = self.get_security_setting("require_pin_for_owner", False)
+        return bool(False if val is None else val)
+
+    def set_pin_required_for_owner(self, enabled: bool) -> None:
+        self.set_security_setting("require_pin_for_owner", bool(enabled))
+
+    # ------------------------------------------------------------------
+    # Signed Scheduled Task Authorizations (setup-time PIN -> unattended run)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def hash_schedule_prompt(prompt: str) -> str:
+        norm = " ".join(str(prompt or "").strip().split())
+        return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+    def _schedule_sign_body(
+        self,
+        *,
+        job_key: str,
+        prompt_hash: str,
+        schedule_spec: str,
+        authorized_by: str,
+        pin_verified: bool,
+    ) -> dict[str, Any]:
+        return {
+            "job_key": job_key,
+            "prompt_hash": prompt_hash,
+            "schedule_spec": schedule_spec,
+            "authorized_by": authorized_by,
+            "pin_verified": bool(pin_verified),
+        }
+
+    def grant_schedule_authorization(
+        self,
+        job_key: str,
+        prompt: str,
+        *,
+        schedule_spec: str = "",
+        authorized_by: str = "owner:local",
+        pin_verified: bool = True,
+    ) -> dict[str, Any]:
+        """Record an HMAC-signed pre-authorization for a scheduled automation at setup time."""
+        clean_key = str(job_key or "").strip()
+        if not clean_key:
+            raise ValueError("job_key cannot be empty.")
+        prompt_hash = self.hash_schedule_prompt(prompt)
+        clean_sched = str(schedule_spec or "").strip()
+        clean_actor = str(authorized_by or "owner:local").strip()
+        sig = self.sign_payload(
+            self._schedule_sign_body(
+                job_key=clean_key,
+                prompt_hash=prompt_hash,
+                schedule_spec=clean_sched,
+                authorized_by=clean_actor,
+                pin_verified=pin_verified,
+            )
+        )
+        now = time.time()
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO scheduled_task_authorizations
+                    (job_key, prompt_hash, schedule_spec, authorized_by, pin_verified, signature, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_key) DO UPDATE SET
+                    prompt_hash = excluded.prompt_hash,
+                    schedule_spec = excluded.schedule_spec,
+                    authorized_by = excluded.authorized_by,
+                    pin_verified = excluded.pin_verified,
+                    signature = excluded.signature,
+                    created_at = excluded.created_at
+                """,
+                (clean_key, prompt_hash, clean_sched, clean_actor, 1 if pin_verified else 0, sig, now),
+            )
+            self._db.commit()
+        return {
+            "job_key": clean_key,
+            "prompt_hash": prompt_hash,
+            "schedule_spec": clean_sched,
+            "authorized_by": clean_actor,
+            "pin_verified": bool(pin_verified),
+        }
+
+    def is_schedule_authorized(
+        self,
+        job_key: Optional[str] = None,
+        prompt: Optional[str] = None,
+    ) -> bool:
+        """Verify cryptographically that *job_key* (or prompt hash) was pre-authorized at setup."""
+        candidates: list[str] = []
+        if job_key and str(job_key).strip():
+            candidates.append(str(job_key).strip())
+        expected_hash = self.hash_schedule_prompt(prompt) if prompt is not None else None
+        if expected_hash:
+            candidates.append(f"prompt:{expected_hash[:24]}")
+        if not candidates:
+            return False
+
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT * FROM scheduled_task_authorizations WHERE job_key IN ({','.join('?' for _ in candidates)})",
+                candidates,
+            ).fetchall()
+
+        for row in rows:
+            if expected_hash is not None and row["prompt_hash"] != expected_hash:
+                continue
+            valid = self.verify_payload(
+                self._schedule_sign_body(
+                    job_key=row["job_key"],
+                    prompt_hash=row["prompt_hash"],
+                    schedule_spec=row["schedule_spec"],
+                    authorized_by=row["authorized_by"],
+                    pin_verified=bool(row["pin_verified"]),
+                ),
+                row["signature"],
+            )
+            if valid:
+                return True
+        return False
+
+    def revoke_schedule_authorization(self, job_key: str) -> bool:
+        clean_key = str(job_key or "").strip()
+        if not clean_key:
+            return False
+        with self._lock:
+            cur = self._db.execute(
+                "DELETE FROM scheduled_task_authorizations WHERE job_key = ?",
+                (clean_key,),
+            )
+            self._db.commit()
+            return cur.rowcount > 0
 
     # ------------------------------------------------------------------
     # Security Incidents Helpers

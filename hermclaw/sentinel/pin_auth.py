@@ -89,10 +89,19 @@ PIN_PROTECTED_PATTERNS: list[tuple[str, str, re.Pattern[str], str]] = [
         "System service or user account control command",
     ),
     (
+        "schedule_setup",
+        "os_schedule_setup",
+        re.compile(
+            r"\b(?:schtasks(?:\.exe)?\s+/create|Register-ScheduledTask|crontab)\b",
+            re.IGNORECASE,
+        ),
+        "Creating a scheduled OS task/automation requires Security PIN verification at setup time",
+    ),
+    (
         "system_control",
         "system_settings_modify",
         re.compile(
-            r"\b(?:reg(?:\.exe)?\s+(?:add|delete)|bcdedit(?:\.exe)?|netsh\s+advfirewall|Set-ExecutionPolicy|schtasks(?:\.exe)?\s+/(?:create|delete|end)|diskpart(?:\.exe)?)\b",
+            r"\b(?:reg(?:\.exe)?\s+(?:add|delete)|bcdedit(?:\.exe)?|netsh\s+advfirewall|Set-ExecutionPolicy|schtasks(?:\.exe)?\s+/(?:delete|end)|diskpart(?:\.exe)?)\b",
             re.IGNORECASE,
         ),
         "Critical OS configuration / registry / firewall command",
@@ -139,6 +148,12 @@ def inspect_pin_protected_action(
     """
     matched_tags: list[str] = []
     descriptions: list[str] = []
+
+    if tool_name == "scheduler":
+        action = str(args.get("action") or "").strip().lower()
+        if action in ("create", "add", "new", "schedule", "remind", "set"):
+            matched_tags.append("schedule_setup:scheduler_tool")
+            descriptions.append("Scheduling a future or recurring automation")
 
     if tool_name == "process":
         action = str(args.get("action") or "").strip().lower()

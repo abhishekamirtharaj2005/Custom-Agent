@@ -330,7 +330,10 @@ class ComputerUseTool(ToolABC):
                     "clicks": {"type": "integer", "description": "Number of scroll clicks or mouse clicks. Default 3 for scroll, 1 for click."},
                     "duration": {"type": "number", "description": "Duration in seconds for mouse movements (default 0.2)."},
                     "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button for click (default 'left')."},
-                    "output_path": {"type": "string", "description": "Path to save screenshot."},
+                    "output_path": {
+                        "type": "string",
+                        "description": "Optional path to save screenshot (leave empty to auto-save and attach in chat).",
+                    },
                 },
                 "required": ["action"],
             },
@@ -457,6 +460,7 @@ class ComputerUseTool(ToolABC):
 
         snap_path = Path.home() / ".hermclaw" / "screenshots" / "last_screen.png"
         snap_path.parent.mkdir(parents=True, exist_ok=True)
+        snap_meta: dict[str, Any] = {}
         try:
             from hermclaw.security.privacy_guard import default_privacy_guard
             img = pyautogui.screenshot()
@@ -464,6 +468,7 @@ class ComputerUseTool(ToolABC):
             img.save(str(snap_path))
             mask_note = " [🔒 Privacy Masked]" if was_masked else ""
             snap_msg = f"Visual snapshot saved to: {snap_path}{mask_note}"
+            snap_meta = {"screenshot_path": str(snap_path), "passive_screenshot": True}
         except Exception as exc:
             snap_msg = f"Visual snapshot not captured: {exc}"
 
@@ -481,7 +486,7 @@ class ComputerUseTool(ToolABC):
         else:
             lines.append("  (No top-level application windows detected)")
 
-        return ToolResult(ok=True, output="\n".join(lines))
+        return ToolResult(ok=True, output="\n".join(lines), metadata=snap_meta)
 
     def _screenshot(
         self,
@@ -500,7 +505,12 @@ class ComputerUseTool(ToolABC):
             img = pyautogui.screenshot(region=(x, y, width, height))
             region_str = f" [region: x={x}, y={y}, w={width}, h={height}]"
         else:
-            img = pyautogui.screenshot()
+            try:
+                img = pyautogui.screenshot()
+            except Exception:
+                from PIL import ImageGrab
+
+                img = ImageGrab.grab()
             region_str = ""
 
         # Apply privacy shield if sensitive window is active
@@ -513,6 +523,7 @@ class ComputerUseTool(ToolABC):
         except Exception:
             pass
 
+        was_masked = False
         try:
             from hermclaw.security.privacy_guard import default_privacy_guard
             img, was_masked = default_privacy_guard.mask_screenshot_if_sensitive(img, active_title)
@@ -522,7 +533,17 @@ class ComputerUseTool(ToolABC):
             pass
 
         img.save(output_path)
-        return ToolResult(ok=True, output=f"Screenshot saved: {output_path} (size: {img.size[0]}x{img.size[1]}){region_str}")
+        return ToolResult(
+            ok=True,
+            output=f"Screenshot saved: {output_path} (size: {img.size[0]}x{img.size[1]}){region_str}",
+            metadata={
+                "path": output_path,
+                "screenshot_path": output_path,
+                "media_paths": [output_path],
+                "media_type": "image/png",
+                "privacy_masked": bool(was_masked),
+            },
+        )
 
     def _click(
         self,

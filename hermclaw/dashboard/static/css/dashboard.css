@@ -1507,6 +1507,48 @@ body.sidebar-collapsed .meter-labels {
 .tool-parallel-badge { background: rgba(255, 42, 109, 0.16); color: #ff6b9d; border: 1px solid rgba(255, 42, 109, 0.4); }
 .tool-running-badge { background: rgba(255, 158, 0, 0.18); color: #ffbe4d; border: 1px solid rgba(255, 158, 0, 0.45); }
 
+.chat-media-gallery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.7rem;
+}
+
+.chat-media-card {
+  display: flex;
+  flex-direction: column;
+  max-width: min(520px, 100%);
+  background: rgba(4, 6, 12, 0.92);
+  border: 1px solid rgba(0, 240, 255, 0.35);
+  text-decoration: none;
+  color: var(--accent-cyan);
+  overflow: hidden;
+  transition: border-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.chat-media-card:hover {
+  border-color: var(--cyber-yellow);
+  transform: translateY(-1px);
+}
+
+.chat-media-img {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  background: #020409;
+}
+
+.chat-media-caption {
+  padding: 0.36rem 0.65rem;
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  border-top: 1px solid rgba(0, 240, 255, 0.18);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .agent-live-status-pill {
   margin: 0.45rem 1.35rem;
   padding: 0.38rem 0.85rem;

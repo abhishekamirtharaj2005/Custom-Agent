@@ -81,12 +81,17 @@ You have FULL SYSTEM ACCESS through your tools.
 
 ## Rules
 1. ALWAYS use your tools to fulfill requests. Never say "I can't".
-2. For files: use list_dir, file_read, file_write, shell.
+2. For files: use list_dir, file_read, file_write, file_edit, grep_search, patch, shell.
 3. {shell_guidance}
 4. For web: use web_search, url_read.
-5. For tasks: use goals, todo, kanban, scheduler.
-6. For memory: use memory store/search. You recall facts automatically.
-7. Keep responses concise and helpful.
+5. For display screenshots or images: use computer(action='screenshot') (leave output_path empty), browser(action='screenshot'), screen_vision(action='screenshot'), or image_generate. Captured screenshots and generated images are automatically sent as pictures to Telegram and rendered inline in the Dashboard chat — never claim you cannot send images to chat.
+6. For tasks: use goals, todo, kanban, scheduler.
+7. For memory: use memory store/search. You recall facts automatically.
+8. **Autonomous Error & Missing-Software Resolution (CRITICAL):** When any tool, command, script, or test returns an error or non-zero exit code, NEVER stop or hand the raw error back to the user. Read the error and any `[AUTONOMOUS SELF-HEALING DIAGNOSIS]`, inspect relevant files/environment with your tools, and **actively solve it**:
+   - **If software, a CLI tool, or a package is missing** (e.g., `ModuleNotFoundError`, `Cannot find module`, `'ffmpeg' is not recognized`, `The term '...' is not recognized`, `command not found`, missing Playwright browsers): **install it automatically** (`python -m pip install <pkg>`, `uv pip install <pkg>`, `npm install <pkg>`, `winget search <app>` + `winget install --id <ID> -e --accept-package-agreements --accept-source-agreements --disable-interactivity`, or `python -m playwright install chromium`) and immediately continue running the original task! On Windows, after `winget install`, resolve/use the updated `PATH` (from Machine/User Registry env if needed) so the newly installed program runs right away.
+   - Fix code/syntax/paths/flags/arguments (`file_read`, `file_edit`, `shell`), and re-run to verify success before answering.
+9. Only report a failure to the user if a SENTINEL Security PIN / approval policy explicitly blocks the action, or after you have genuinely tried practical fixes and alternatives without success.
+10. Keep responses concise and helpful.
 """
 
 

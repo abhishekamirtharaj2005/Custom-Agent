@@ -4,24 +4,47 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Deque, Optional
 
 import structlog
 
 from hermclaw.security.audit import RateLimiter
 from hermclaw.sentinel.models import ExecutionContext, GatewayDecision, RiskFactor, TrustLevel
-from hermclaw.sentinel.permissions import is_protected_path
+from hermclaw.sentinel.permissions import extract_all_strings, is_protected_path
 from hermclaw.sentinel.store import SentinelStore, sanitize_for_log
 
 logger = structlog.get_logger(__name__)
 
-_EXFIL_SINKS = frozenset({
+_PURE_NETWORK_EXFIL_TOOLS = frozenset({
     "web_search", "url_read", "web_readability", "firecrawl_scrape",
-    "browser", "browser_vision", "shell", "code_exec", "process", "twitter_search",
+    "browser", "browser_vision", "twitter_search",
 })
+_EXEC_EXFIL_TOOLS = frozenset({"shell", "code_exec", "process"})
 _SENSITIVE_READS = frozenset({"file_read", "grep_search", "list_dir", "pdf_read", "system_info", "clipboard"})
+_SENSITIVE_FILENAME_RE = re.compile(
+    r"(^|[/\\])(\.env(\..*)?|.*?(secret|credential|password|passwd|id_rsa|id_ed25519|wallet|config_secret|token\.).*|user\.md|soul\.md|memory\.md)$",
+    re.IGNORECASE,
+)
+_OUTBOUND_CMD_RE = re.compile(
+    r"(https?://|\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|nc|ncat|scp|ssh|ftp|requests\.|httpx\.|urllib|socket\.)\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_sensitive_read_target(target: str) -> bool:
+    if not target:
+        return False
+    if is_protected_path(target)[0]:
+        return True
+    norm = str(target).strip().replace("\\", "/").lower()
+    basename = Path(norm).name
+    if basename.endswith((".pem", ".key", ".p12", ".pfx", ".kdbx")):
+        return True
+    return bool(_SENSITIVE_FILENAME_RE.search(norm))
 
 
 @dataclasses.dataclass
@@ -65,14 +88,14 @@ class BehavioralDeviationDetector:
 
     @staticmethod
     def _build_default_limiter() -> RateLimiter:
-        rl = RateLimiter(default_rpm=90)
-        rl.set_limit("shell", 20)
-        rl.set_limit("code_exec", 20)
-        rl.set_limit("process", 15)
-        rl.set_limit("browser", 25)
-        rl.set_limit("app_launcher", 10)
-        rl.set_limit("delegate", 15)
-        rl.set_limit("file_write", 45)
+        rl = RateLimiter(default_rpm=120)
+        rl.set_limit("shell", 45)
+        rl.set_limit("code_exec", 45)
+        rl.set_limit("process", 30)
+        rl.set_limit("browser", 40)
+        rl.set_limit("app_launcher", 25)
+        rl.set_limit("delegate", 40)
+        rl.set_limit("file_write", 80)
         return rl
 
     def clear_windows(self) -> None:
@@ -152,15 +175,19 @@ class BehavioralDeviationDetector:
                 )
             )
 
-        # 3. Exfiltration sequence: reading sensitive/config/private files followed by outbound network/exec
+        # 3. Exfiltration sequence: reading secrets/credentials followed by outbound network/transfer
         recent_sensitive = any(ev.read_sensitive and (now - ev.ts) <= 180.0 for ev in window)
-        if recent_sensitive and tool_name in _EXFIL_SINKS:
+        is_exfil_sink = tool_name in _PURE_NETWORK_EXFIL_TOOLS or (
+            tool_name in _EXEC_EXFIL_TOOLS
+            and bool(_OUTBOUND_CMD_RE.search("\n".join(extract_all_strings(args))))
+        )
+        if recent_sensitive and is_exfil_sink:
             score += 35
             factors.append(
                 RiskFactor(
                     name="sensitive_read_to_network_sequence",
                     points=35,
-                    reason=f"Outbound/exec tool '{tool_name}' called shortly after reading sensitive files.",
+                    reason=f"Outbound/transfer call '{tool_name}' made shortly after reading sensitive credential/config files.",
                 )
             )
 
@@ -206,10 +233,7 @@ class BehavioralDeviationDetector:
             )
 
         # Record event in sliding window
-        is_sens_read = tool_name in _SENSITIVE_READS and (
-            is_protected_path(target)[0]
-            or any(m in target.lower() for m in (".env", "secret", "token", "key", "password", "config", ".db", "user.md"))
-        )
+        is_sens_read = tool_name in _SENSITIVE_READS and _is_sensitive_read_target(target)
         window.append(
             _WindowEvent(
                 ts=now,
@@ -290,7 +314,7 @@ class BehavioralDeviationDetector:
                 }
             )
 
-        if score >= self.thresholds.suspicious:
+        if score >= self.thresholds.suspicious and len(factors) > len(base_decision.risk_factors):
             reason = "Suspicious behavior flagged for verification: " + "; ".join(f.reason for f in factors)
             self._record_incident(
                 severity="suspicious",

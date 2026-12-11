@@ -99,6 +99,17 @@ class WebSearchSettingsSaveRequest(BaseModel):
     enforce_on_fetch: Optional[bool] = None
 
 
+class FileAccessSettingsSaveRequest(BaseModel):
+    mode: str
+    allowed_folders: list[str] | str | None = None
+
+
+class FileAccessTestRequest(BaseModel):
+    path: str
+    mode: Optional[str] = None
+    allowed_folders: list[str] | str | None = None
+
+
 class AutoStartSaveRequest(BaseModel):
     enabled: bool
     mode: Optional[str] = "dashboard"
@@ -223,12 +234,18 @@ def create_dashboard_app(
             cfg_res = svc._channel_manager and __import__("hermclaw.config", fromlist=["load_config"]).load_config(svc.config_path)
             if cfg_res and cfg_res.config is not None:
                 await svc._channel_manager.start_enabled_in_background(cfg_res.config)
+                if cfg_res.config.body.scheduler.jobs:
+                    await svc.sync_scheduler(require_existing_runtime=False)
         except Exception:
             pass
         try:
             yield
         finally:
             application.state.sentinel_lifespan_active = False
+            try:
+                svc.stop_scheduler()
+            except Exception:
+                pass
             try:
                 await svc._channel_manager.stop_all()
             except Exception:
@@ -374,6 +391,31 @@ def create_dashboard_app(
     @app.get("/api/settings/websearch")
     async def get_websearch_settings() -> dict[str, Any]:
         return svc.get_websearch_settings()
+
+    @app.get("/api/settings/file-access")
+    async def get_file_access_settings() -> dict[str, Any]:
+        return svc.get_file_access_settings()
+
+    @app.post("/api/settings/file-access")
+    async def save_file_access_settings(req: FileAccessSettingsSaveRequest) -> dict[str, Any]:
+        try:
+            return svc.save_file_access_settings(
+                mode=req.mode,
+                allowed_folders=req.allowed_folders,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/settings/file-access/test")
+    async def test_file_access_path(req: FileAccessTestRequest) -> dict[str, Any]:
+        try:
+            return svc.test_file_access_path(
+                req.path,
+                mode=req.mode,
+                allowed_folders=req.allowed_folders,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.get("/api/settings/autostart")
     async def get_autostart_settings() -> dict[str, Any]:
@@ -1276,15 +1318,19 @@ def create_dashboard_app(
     async def update_heartbeat_api(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         try:
             overview = svc.update_heartbeat_settings(payload)
+            await svc.sync_scheduler(require_existing_runtime=True)
             return {"ok": True, **overview}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/schedules/jobs")
-    async def save_schedule_job_api(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def save_schedule_job_api(payload: dict[str, Any] = Body(...)):
         try:
             overview = svc.save_cron_job(payload)
+            await svc.sync_scheduler(require_existing_runtime=True)
             return {"ok": True, **overview}
+        except PermissionError as exc:
+            return JSONResponse({"detail": str(exc), "requires_pin": True}, status_code=403)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1292,6 +1338,7 @@ def create_dashboard_app(
     async def delete_schedule_job_api(job_id: str) -> dict[str, Any]:
         try:
             overview = svc.delete_cron_job(job_id)
+            await svc.sync_scheduler(require_existing_runtime=True)
             return {"ok": True, **overview}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

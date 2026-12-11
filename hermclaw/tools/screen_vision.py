@@ -19,6 +19,7 @@ import platform
 import re
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -156,7 +157,7 @@ class ScreenVisionTool(ToolABC):
                 "Vision & OCR-grounded desktop automation: find text/buttons/icons across ANY visible app "
                 "(Win32 controls + OS OCR + Multimodal VLM fallback), click and visually verify UI changes, "
                 "click-and-type into named fields, inspect OCR text, watch for state changes, or record/replay macros. "
-                "Actions: find_element, click_element, click_and_verify, type_into, verify_screen, ocr_screen, "
+                "Actions: screenshot, find_element, click_element, click_and_verify, type_into, verify_screen, ocr_screen, "
                 "watch_screen, record_macro, stop_macro, play_macro, export_macro_skill."
             ),
             parameters={
@@ -165,6 +166,7 @@ class ScreenVisionTool(ToolABC):
                     "action": {
                         "type": "string",
                         "enum": [
+                            "screenshot",
                             "find_element",
                             "click_element",
                             "click_and_verify",
@@ -227,6 +229,10 @@ class ScreenVisionTool(ToolABC):
                         "type": "number",
                         "description": "Playback speed multiplier for play_macro (default 1.0).",
                     },
+                    "output_path": {
+                        "type": "string",
+                        "description": "Optional path to save screenshot (leave empty to auto-save and attach in chat).",
+                    },
                 },
                 "required": ["action"],
             },
@@ -238,7 +244,9 @@ class ScreenVisionTool(ToolABC):
         ensure_default_desktop()
 
         try:
-            if action == "find_element":
+            if action == "screenshot":
+                return self._take_screenshot(args.get("output_path"))
+            elif action == "find_element":
                 return await self._find_element(
                     args.get("target_text", ""),
                     allow_vlm=bool(args.get("allow_vlm", True)),
@@ -290,6 +298,32 @@ class ScreenVisionTool(ToolABC):
         except Exception as exc:
             logger.error("screen_vision.error", action=action, exc_info=exc)
             return ToolResult(ok=False, output="", error=f"Screen vision error: {exc}")
+
+    def _take_screenshot(self, output_path: Optional[str] = None) -> ToolResult:
+        """Capture current desktop screenshot with PrivacyGuard masking and structured media metadata."""
+        if not output_path:
+            output_path = str(Path.home() / ".hermclaw" / "screenshots" / f"screen_{uuid.uuid4().hex[:8]}.png")
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        img, _, _ = self._capture_screen()
+        title = ""
+        try:
+            title = self._active_window_title()
+        except Exception:
+            pass
+        img, was_masked = self._privacy_guard.mask_screenshot_if_sensitive(img, title)
+        img.save(output_path)
+        mask_note = " [🔒 Privacy Masked]" if was_masked else ""
+        return ToolResult(
+            ok=True,
+            output=f"Screenshot saved: {output_path} (size: {img.size[0]}x{img.size[1]}){mask_note}",
+            metadata={
+                "path": output_path,
+                "screenshot_path": output_path,
+                "media_paths": [output_path],
+                "media_type": "image/png",
+                "privacy_masked": bool(was_masked),
+            },
+        )
 
     def _capture_screen(self) -> tuple[Any, int, int]:
         """Capture current primary desktop as `(PIL.Image.Image, left, top)`."""

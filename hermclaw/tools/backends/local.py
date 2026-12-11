@@ -65,10 +65,16 @@ async def run_local_command(
         output = stdout.decode(errors="replace")
         err = stderr.decode(errors="replace")
         ok = proc.returncode == 0
+        if not ok:
+            err_msg = err.strip()
+            if not err_msg:
+                err_msg = output.strip() or f"Command exited with code {proc.returncode}"
+        else:
+            err_msg = None
         return ToolResult(
             ok=ok,
             output=output,
-            error=err if not ok else None,
+            error=err_msg,
             metadata={"returncode": proc.returncode},
         )
     except Exception as exc:  # noqa: BLE001
@@ -81,10 +87,11 @@ def scoped_env(extra_allowed: Optional[list[str]] = None) -> dict[str, str]:
     specific tool call. Never forwards the full parent environment."""
     base_keys = [
         "PATH", "HOME", "LANG", "LC_ALL",
-        # Essential Windows system environment variables
-        "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "COMSPEC",
+        # Essential Windows system environment variables (non-secret OS runtime keys;
+        # COMPUTERNAME is required by Windows shutdown.exe to avoid error 203).
+        "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
         "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "PATHEXT", "OS",
-        "PROCESSOR_ARCHITECTURE", "PUBLIC",
+        "PROCESSOR_ARCHITECTURE", "PUBLIC", "COMPUTERNAME", "USERNAME", "USERDOMAIN", "PROGRAMDATA",
     ]
     env = {k: os.environ[k] for k in base_keys if k in os.environ}
     if extra_allowed:

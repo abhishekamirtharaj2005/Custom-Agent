@@ -10,6 +10,7 @@ When a timer fires, it sends a desktop notification using ctypes MessageBox.
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import json
 import re
@@ -85,19 +86,39 @@ def _parse_duration(s: str) -> Optional[float]:
 _active_timers: dict[str, threading.Timer] = {}
 
 
-def _fire_notification(task_id: str, name: str, prompt: str, db: ScheduleDB,
-                       interval_secs: Optional[float] = None, max_runs: Optional[int] = None) -> None:
-    """Called when a timer fires. Shows notification and optionally reschedules."""
-    logger.info("scheduler.fired", task_id=task_id, name=name)
+def _fire_notification(
+    task_id: str,
+    name: str,
+    prompt: str,
+    db: ScheduleDB,
+    interval_secs: Optional[float] = None,
+    max_runs: Optional[int] = None,
+    *,
+    mode: str = "reminder",
+    task_executor: Optional[Any] = None,
+    event_loop: Optional[asyncio.AbstractEventLoop] = None,
+) -> None:
+    """Called when a timer fires. Runs agent task (if mode='task') or shows reminder notification."""
+    logger.info("scheduler.fired", task_id=task_id, name=name, mode=mode)
     db.mark_run(task_id)
 
-    # Show Windows notification
-    try:
-        FLAGS = 0x40 | 0x1000  # MB_ICONINFORMATION | MB_SYSTEMMODAL
-        title = "Hermclaw Reminder"
-        ctypes.windll.user32.MessageBoxW(0, prompt, title, FLAGS)
-    except Exception:
-        logger.debug("scheduler.notify_failed", task_id=task_id)
+    ran_agent = False
+    if mode == "task" and task_executor is not None and event_loop is not None and not event_loop.is_closed():
+        try:
+            fut = asyncio.run_coroutine_threadsafe(task_executor(task_id, prompt), event_loop)
+            fut.result(timeout=180.0)
+            ran_agent = True
+        except Exception as exc:
+            logger.warning("scheduler.task_execution_failed", task_id=task_id, error=str(exc))
+
+    if not ran_agent:
+        # Show Windows notification for reminders (or fallback if loop unavailable)
+        try:
+            FLAGS = 0x40 | 0x1000  # MB_ICONINFORMATION | MB_SYSTEMMODAL
+            title = "Hermclaw Reminder"
+            ctypes.windll.user32.MessageBoxW(0, prompt, title, FLAGS)
+        except Exception:
+            logger.debug("scheduler.notify_failed", task_id=task_id)
 
     # If interval, reschedule (check max_runs)
     if interval_secs and interval_secs > 0:
@@ -106,19 +127,44 @@ def _fire_notification(task_id: str, name: str, prompt: str, db: ScheduleDB,
             if max_runs and task["run_count"] >= max_runs:
                 logger.info("scheduler.max_runs_reached", task_id=task_id)
                 return
-            _start_timer(task_id, name, prompt, interval_secs, db, interval_secs, max_runs)
+            _start_timer(
+                task_id,
+                name,
+                prompt,
+                interval_secs,
+                db,
+                interval_secs,
+                max_runs,
+                mode=mode,
+                task_executor=task_executor,
+                event_loop=event_loop,
+            )
 
 
-def _start_timer(task_id: str, name: str, prompt: str, delay_secs: float,
-                 db: "ScheduleDB", interval_secs: Optional[float] = None,
-                 max_runs: Optional[int] = None) -> None:
+def _start_timer(
+    task_id: str,
+    name: str,
+    prompt: str,
+    delay_secs: float,
+    db: "ScheduleDB",
+    interval_secs: Optional[float] = None,
+    max_runs: Optional[int] = None,
+    *,
+    mode: str = "reminder",
+    task_executor: Optional[Any] = None,
+    event_loop: Optional[asyncio.AbstractEventLoop] = None,
+) -> None:
     """Start a background timer that fires after delay_secs."""
     # Cancel existing timer for this task if any
     if task_id in _active_timers:
         _active_timers[task_id].cancel()
 
-    timer = threading.Timer(delay_secs, _fire_notification,
-                            args=(task_id, name, prompt, db, interval_secs, max_runs))
+    timer = threading.Timer(
+        delay_secs,
+        _fire_notification,
+        args=(task_id, name, prompt, db, interval_secs, max_runs),
+        kwargs={"mode": mode, "task_executor": task_executor, "event_loop": event_loop},
+    )
     timer.daemon = True
     timer.name = f"hermclaw-scheduler-{task_id}"
     timer.start()
@@ -126,7 +172,7 @@ def _start_timer(task_id: str, name: str, prompt: str, delay_secs: float,
 
     # Update next_run in DB
     db.set_next_run(task_id, time.time() + delay_secs)
-    logger.info("scheduler.timer_started", task_id=task_id, delay_secs=delay_secs)
+    logger.info("scheduler.timer_started", task_id=task_id, delay_secs=delay_secs, mode=mode)
 
 
 class ScheduleDB:
@@ -241,8 +287,10 @@ def _get_db() -> ScheduleDB:
 class SchedulerTool(ToolABC):
     """Schedule recurring and one-shot tasks with actual timers."""
 
-    def __init__(self, db: Optional[ScheduleDB] = None) -> None:
+    def __init__(self, db: Optional[ScheduleDB] = None, task_executor: Optional[Any] = None) -> None:
         self._db = db
+        self._task_executor = task_executor
+        self._task_modes: dict[str, str] = {}
 
     def _get_active_db(self) -> ScheduleDB:
         if self._db is not None:
@@ -284,7 +332,12 @@ class SchedulerTool(ToolABC):
                     "task_type": {
                         "type": "string",
                         "enum": ["once", "interval"],
-                        "description": "Schedule type: 'once' for a one-time reminder or 'interval' for recurring repeats.",
+                        "description": "Schedule type: 'once' for a one-time timer or 'interval' for recurring repeats.",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["reminder", "task"],
+                        "description": "Use 'reminder' (default) for a popup reminder, or 'task' to execute 'prompt' autonomously as an agent task when it fires.",
                     },
                     "name": {
                         "type": "string",
@@ -424,18 +477,44 @@ class SchedulerTool(ToolABC):
                     max_runs = 1
 
                 tid = db.create(name, task_type, schedule, prompt, max_runs)
+                req_mode = str(args.get("mode") or "").strip().lower()
+                if args.get("execute") is True or req_mode == "task":
+                    exec_mode = "task"
+                else:
+                    exec_mode = "reminder"
+                self._task_modes[tid] = exec_mode
+                try:
+                    loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+                except RuntimeError:
+                    loop = None
 
                 # Start the actual timer!
                 interval_secs = delay_secs if task_type == "interval" else None
-                _start_timer(tid, name, prompt, delay_secs, db, interval_secs, max_runs)
+                _start_timer(
+                    tid,
+                    name,
+                    prompt,
+                    delay_secs,
+                    db,
+                    interval_secs,
+                    max_runs,
+                    mode=exec_mode,
+                    task_executor=self._task_executor,
+                    event_loop=loop,
+                )
 
+                action_note = (
+                    "The task will execute automatically when the timer fires (no PIN asked at execution)."
+                    if exec_mode == "task"
+                    else "A desktop notification will pop up when it fires."
+                )
                 return ToolResult(
                     ok=True,
                     output=(
                         f"Timer [{tid}] '{name}' set for {schedule} ({delay_secs:.0f}s)\n"
-                        f"Type: {task_type}\n"
-                        f"Reminder: {prompt}\n"
-                        f"A desktop notification will pop up when it fires."
+                        f"Type: {task_type} ({exec_mode})\n"
+                        f"{'Instruction' if exec_mode == 'task' else 'Reminder'}: {prompt}\n"
+                        f"{action_note}"
                     ),
                 )
 

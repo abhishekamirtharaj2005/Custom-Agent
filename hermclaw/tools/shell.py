@@ -8,10 +8,11 @@ default of "on, but guarded." See config.py / ToolDispatcher.register.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 from hermclaw.tools.backends.docker import run_docker_command
-from hermclaw.tools.backends.local import run_local_command, scoped_env
+from hermclaw.tools.backends.local import DEFAULT_TIMEOUT_S, run_local_command, scoped_env
 from hermclaw.tools.backends.ssh import run_ssh_command
 from hermclaw.tools.backends.stubs import (
     run_daytona_command,
@@ -21,6 +22,24 @@ from hermclaw.tools.backends.stubs import (
 from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 
 SUPPORTED_BACKENDS = ("local", "docker", "ssh", "singularity", "modal", "daytona")
+
+
+_INSTALL_CMD_RE = re.compile(
+    r"\b(?:pip3?|uv\s+pip|npm|yarn|pnpm|winget|choco|scoop|brew|apt(?:-get)?|playwright)\b[^|\n]*\b(?:install|add)\b",
+    re.IGNORECASE,
+)
+
+
+def _infer_shell_timeout_s(command: str, explicit_timeout: Any = None) -> int:
+    if explicit_timeout is not None:
+        try:
+            val = int(explicit_timeout)
+            return max(5, min(300, val))
+        except (TypeError, ValueError):
+            pass
+    if _INSTALL_CMD_RE.search(command or ""):
+        return 180
+    return DEFAULT_TIMEOUT_S
 
 
 class ShellTool(ToolABC):
@@ -63,6 +82,10 @@ class ShellTool(ToolABC):
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "The shell command to run."},
+                    "timeout_s": {
+                        "type": "integer",
+                        "description": "Optional command timeout in seconds (5-300; installers default to 180s).",
+                    },
                 },
                 "required": ["command"],
             },
@@ -74,12 +97,15 @@ class ShellTool(ToolABC):
         if not command:
             return ToolResult(ok=False, output="", error="Missing 'command' argument")
 
+        timeout_s = _infer_shell_timeout_s(command, args.get("timeout_s"))
         if self.backend == "local":
-            return await run_local_command(command, env=scoped_env(self.extra_allowed_env), cwd=self.filesystem_scope)
+            return await run_local_command(
+                command, env=scoped_env(self.extra_allowed_env), cwd=self.filesystem_scope, timeout_s=timeout_s
+            )
         if self.backend == "docker":
             return await run_docker_command(
                 command, image=self.docker_image, network=self.docker_network,
-                workspace_host_path=self.filesystem_scope,
+                workspace_host_path=self.filesystem_scope, timeout_s=max(60, timeout_s),
             )
         if self.backend == "ssh":
             if not self.ssh_host:

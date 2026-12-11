@@ -137,6 +137,8 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 | `tools.websearch.allowed_domains` | list of domain strings | `[]` | Hermclaw-original -- websites allowed when `mode` is `"selected"` |
 | `tools.websearch.blocked_domains` | list of domain strings | `[]` | Hermclaw-original -- websites always blocked across all modes |
 | `tools.websearch.enforce_on_fetch` | bool | `true` | Hermclaw-original -- also apply websearch policy to `url_read`, `web_readability`, `firecrawl_scrape`, and `browser` |
+| `tools.file_access.mode` | `"all"` \| `"selected"` \| `"none"` | `"all"` | Hermclaw-original -- controls device folder/file access policy (`All Folders`, `Selected Folders`, or `No Folders`) |
+| `tools.file_access.allowed_folders` | list of folder paths | `[]` | Hermclaw-original -- folders allowed when `mode` is `"selected"` |
 
 ## sentinel
 

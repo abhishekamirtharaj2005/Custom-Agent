@@ -307,7 +307,265 @@ def _is_tcp_port_open(host: str, port: int, timeout: float = 0.5) -> bool:
         return False
 
 
-def _run_background_entrypoint(mode: str, profile: str, config_path: Optional[str]) -> int:
+def _connect_host(host: str) -> str:
+    clean = str(host or "").strip()
+    if not clean or clean in ("0.0.0.0", "::", "[::]"):
+        return "127.0.0.1"
+    return clean
+
+
+def is_hermclaw_dashboard_running(host: str = "127.0.0.1", port: int = 18790, timeout: float = 1.0) -> bool:
+    """Return True if a live Hermclaw Web Dashboard is responding on host:port."""
+    import json
+    import urllib.error
+    import urllib.request
+
+    target = _connect_host(host)
+    if not _is_tcp_port_open(target, port, timeout=min(timeout, 0.35)):
+        return False
+    url = f"http://{target}:{port}/api/auth/status"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        # Always bypass system/IDE HTTP proxies for loopback health probes.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return isinstance(data, dict) and "auth_required" in data
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def _find_listening_pids(port: int) -> list[int]:
+    """Return PIDs currently listening on TCP port (best-effort cross-platform)."""
+    pids: list[int] = []
+    seen: set[int] = set()
+    self_pid = os.getpid()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+    if os.name == "nt":
+        try:
+            out = subprocess.check_output(
+                ["netstat", "-ano", "-p", "tcp"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+                timeout=4.0,
+            )
+            port_suffix = f":{int(port)}"
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) < 5 or parts[0].upper() != "TCP":
+                    continue
+                local_addr, state, pid_str = parts[1], parts[3].upper(), parts[4]
+                if state != "LISTENING" or not local_addr.endswith(port_suffix):
+                    continue
+                if pid_str.isdigit():
+                    pid = int(pid_str)
+                    if pid > 0 and pid != self_pid and pid not in seen:
+                        seen.add(pid)
+                        pids.append(pid)
+        except Exception:
+            return []
+        return pids
+
+    try:
+        out = subprocess.check_output(
+            ["lsof", "-nP", f"-iTCP:{int(port)}", "-sTCP:LISTEN", "-t"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=4.0,
+        )
+        for line in out.splitlines():
+            s = line.strip()
+            if s.isdigit():
+                pid = int(s)
+                if pid > 0 and pid != self_pid and pid not in seen:
+                    seen.add(pid)
+                    pids.append(pid)
+    except Exception:
+        return []
+    return pids
+
+
+def _get_process_cmdline(pid: int) -> str:
+    """Return the process command line for *pid*, or empty string if unavailable."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    if os.name == "nt":
+        try:
+            out = subprocess.check_output(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId = {int(pid)}').CommandLine",
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+                timeout=4.0,
+            )
+            return out.strip()
+        except Exception:
+            return ""
+    try:
+        cmdline_file = Path(f"/proc/{int(pid)}/cmdline")
+        if cmdline_file.exists():
+            raw = cmdline_file.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="replace")
+            return raw.strip()
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(
+            ["ps", "-p", str(int(pid)), "-o", "args="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3.0,
+        )
+        return out.strip()
+    except Exception:
+        return ""
+
+
+def _terminate_pid(pid: int) -> bool:
+    """Terminate *pid* (and its child tree on Windows)."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    if os.name == "nt":
+        try:
+            res = subprocess.run(
+                ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
+                capture_output=True,
+                text=True,
+                creationflags=flags,
+                timeout=5.0,
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+    import signal
+
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+        return True
+    except OSError:
+        return False
+
+
+def stop_hermclaw_on_port(
+    port: int = 18790,
+    *,
+    host: str = "127.0.0.1",
+    wait_timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Stop a running Hermclaw process listening on *port* without touching unrelated apps."""
+    target = _connect_host(host)
+    if not _is_tcp_port_open(target, port, timeout=0.3):
+        return {"stopped": False, "was_running": False, "pids": [], "error": None}
+
+    is_hermclaw_http = is_hermclaw_dashboard_running(target, port, timeout=0.8)
+    pids = _find_listening_pids(port)
+    if not pids:
+        return {
+            "stopped": False,
+            "was_running": True,
+            "pids": [],
+            "error": f"Port {port} is open, but could not identify the owning process PID.",
+        }
+
+    verified_pids: list[int] = []
+    for pid in pids:
+        cmd = _get_process_cmdline(pid)
+        if "hermclaw" in cmd.lower() or (not cmd and is_hermclaw_http):
+            verified_pids.append(pid)
+        else:
+            return {
+                "stopped": False,
+                "was_running": True,
+                "pids": [],
+                "error": f"Port {port} is used by another application (PID {pid}), not Hermclaw.",
+            }
+
+    killed: list[int] = []
+    for pid in verified_pids:
+        if _terminate_pid(pid):
+            killed.append(pid)
+
+    deadline = time.time() + max(0.5, float(wait_timeout))
+    while time.time() < deadline:
+        if not _is_tcp_port_open(target, port, timeout=0.2):
+            return {"stopped": True, "was_running": True, "pids": killed, "error": None}
+        time.sleep(0.15)
+
+    return {
+        "stopped": False,
+        "was_running": True,
+        "pids": killed,
+        "error": f"Sent stop signal to PID(s) {killed}, but port {port} is still closing.",
+    }
+
+
+def start_background_dashboard(
+    *,
+    mode: str = "dashboard",
+    profile: str = "default",
+    config_path: Optional[Path] = None,
+    host: str = "127.0.0.1",
+    port: int = 18790,
+    wait_timeout: float = 12.0,
+) -> dict[str, Any]:
+    """Spawn Hermclaw dashboard in the background via autostart runner and wait until ready."""
+    target = _connect_host(host)
+    argv = build_autostart_argv(mode=mode, profile=profile, config_path=config_path)
+    if host != "127.0.0.1":
+        argv.extend(["--host", str(host)])
+    if int(port) != 18790:
+        argv.extend(["--port", str(int(port))])
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        base_flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+        try:
+            proc = subprocess.Popen(argv, creationflags=(base_flags | breakaway), **popen_kwargs)
+        except OSError:
+            proc = subprocess.Popen(argv, creationflags=base_flags, **popen_kwargs)
+    else:
+        popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(argv, **popen_kwargs)
+
+    deadline = time.time() + max(1.0, float(wait_timeout))
+    ready = False
+    while time.time() < deadline:
+        if is_hermclaw_dashboard_running(target, port, timeout=0.6):
+            ready = True
+            break
+        time.sleep(0.25)
+
+    return {
+        "started": True,
+        "pid": proc.pid,
+        "ready": ready,
+        "url": f"http://{target}:{port}",
+    }
+
+
+def _run_background_entrypoint(
+    mode: str,
+    profile: str,
+    config_path: Optional[str],
+    *,
+    host: str = "127.0.0.1",
+    port: int = 18790,
+) -> int:
     home = hermclaw_home()
     home.mkdir(parents=True, exist_ok=True)
     log_dir = home / "logs"
@@ -343,12 +601,13 @@ def _run_background_entrypoint(mode: str, profile: str, config_path: Optional[st
             if _is_tcp_port_open("127.0.0.1", gw_port):
                 fh.write(
                     f"[autostart] Gateway port {gw_port} is already occupied by another service; "
-                    "falling back to 'dashboard --no-open-browser' on port 18790.\n"
+                    f"falling back to 'dashboard --no-open-browser' on port {int(port)}.\n"
                 )
                 launch_mode = "dashboard"
 
-        if launch_mode == "dashboard" and _is_tcp_port_open("127.0.0.1", 18790):
-            fh.write("[autostart] Dashboard is already running on 127.0.0.1:18790; exiting duplicate starter.\n")
+        target_host = _connect_host(host)
+        if launch_mode == "dashboard" and _is_tcp_port_open(target_host, int(port)):
+            fh.write(f"[autostart] Dashboard is already running on {target_host}:{int(port)}; exiting duplicate starter.\n")
             return 0
 
         argv = ["hermclaw", "--profile", profile]
@@ -358,6 +617,10 @@ def _run_background_entrypoint(mode: str, profile: str, config_path: Optional[st
             argv.append("serve")
         else:
             argv.extend(["dashboard", "--no-open-browser"])
+            if host != "127.0.0.1":
+                argv.extend(["--host", str(host)])
+            if int(port) != 18790:
+                argv.extend(["--port", str(int(port))])
 
         sys.argv = argv
         from hermclaw.cli import main_entrypoint
@@ -387,9 +650,13 @@ def main() -> None:
     parser.add_argument("--mode", default="dashboard", choices=("dashboard", "serve"))
     parser.add_argument("--profile", default="default")
     parser.add_argument("--config", default=None)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=18790)
     args = parser.parse_args()
     if args.run:
-        raise SystemExit(_run_background_entrypoint(args.mode, args.profile, args.config))
+        raise SystemExit(
+            _run_background_entrypoint(args.mode, args.profile, args.config, host=args.host, port=args.port)
+        )
 
 
 if __name__ == "__main__":

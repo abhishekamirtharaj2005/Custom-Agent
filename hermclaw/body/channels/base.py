@@ -27,6 +27,7 @@ class IncomingMessage:
 class OutgoingMessage:
     text: str
     reply_to: str  # external_user_id / chat id to send to
+    media_paths: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass

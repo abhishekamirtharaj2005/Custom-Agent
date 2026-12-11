@@ -100,7 +100,11 @@ class ImageGenerateTool(ToolABC):
         image_data = base64.b64decode(data["data"][0]["b64_json"])
         Path(output_path).write_bytes(image_data)
         revised = data["data"][0].get("revised_prompt", prompt)
-        return ToolResult(ok=True, output=f"Image saved to: {output_path}\nRevised prompt: {revised}")
+        return ToolResult(
+            ok=True,
+            output=f"Image saved to: {output_path}\nRevised prompt: {revised}",
+            metadata={"path": output_path, "media_paths": [output_path], "media_type": "image/png"},
+        )
 
     async def _fal_generate(self, prompt: str, size: str, output_path: str) -> ToolResult:
         api_key = os.environ.get("FAL_KEY", "")
@@ -122,7 +126,11 @@ class ImageGenerateTool(ToolABC):
             img_resp.raise_for_status()
             Path(output_path).write_bytes(img_resp.content)
 
-        return ToolResult(ok=True, output=f"Image saved to: {output_path}")
+        return ToolResult(
+            ok=True,
+            output=f"Image saved to: {output_path}",
+            metadata={"path": output_path, "media_paths": [output_path], "media_type": "image/png"},
+        )
 
 
 class VisionTool(ToolABC):

@@ -75,6 +75,12 @@ hermclaw.yaml.bak
 hermclaw.yaml.rejected.*
 hermclaw_ss_*.png
 marked_*.png
+screen_*.png
+last_screen.png
+fullpage_*.png
+viewport_*.png
+screenshots/
+generated_images/
 
 # Caches / package managers
 .cache/

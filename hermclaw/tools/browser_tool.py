@@ -404,7 +404,13 @@ class BrowserTool(ToolABC):
                 return ToolResult(
                     ok=True,
                     output="\n".join(lines),
-                    metadata={"marks_count": len(self._marks), "screenshot_path": save_path, "marks": self._marks},
+                    metadata={
+                        "marks_count": len(self._marks),
+                        "screenshot_path": save_path,
+                        "media_paths": [save_path],
+                        "media_type": "image/png",
+                        "marks": self._marks,
+                    },
                 )
 
             elif action == "click_mark":
@@ -497,7 +503,7 @@ class BrowserTool(ToolABC):
                 return ToolResult(
                     ok=True,
                     output=f"📸 Viewport screenshot captured: {save_path}",
-                    metadata={"path": save_path, "type": "viewport"},
+                    metadata={"path": save_path, "media_paths": [save_path], "media_type": "image/png", "type": "viewport"},
                 )
 
             elif action == "full_page_screenshot":
@@ -507,7 +513,7 @@ class BrowserTool(ToolABC):
                 return ToolResult(
                     ok=True,
                     output=f"🖼️ Full document screenshot captured: {save_path}",
-                    metadata={"path": save_path, "type": "full_page"},
+                    metadata={"path": save_path, "media_paths": [save_path], "media_type": "image/png", "type": "full_page"},
                 )
 
             # -----------------------------------------------------------------

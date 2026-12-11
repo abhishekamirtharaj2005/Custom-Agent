@@ -13,6 +13,7 @@ import datetime
 import hmac
 import os
 import secrets as py_secrets
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -376,14 +377,21 @@ class Gateway:
                 agent_id="primary",
                 profile=agent_entry.profile,
                 session_id=session_id,
-                task_id=f"gw_{channel_name}_{msg.external_user_id[:8]}",
+                task_id=f"gw_{channel_name}_{uuid.uuid4().hex[:8]}",
                 channel=channel_name,
                 source_trust=TrustLevel.USER_AUTHORIZED if is_cli else TrustLevel.UNTRUSTED_EXTERNAL_CONTENT,
                 interactive_approver=is_cli,
                 surface=channel_name,
             )
             result = await runtime.agent.run_turn(session_id, msg.text, execution_context=ctx)
-            if result.text.strip():
-                await self.channels[channel_name].send(OutgoingMessage(text=result.text, reply_to=msg.external_user_id))
+            reply_media = [str(p) for p in (getattr(result, "media_paths", None) or []) if str(p).strip()]
+            if result.text.strip() or reply_media:
+                await self.channels[channel_name].send(
+                    OutgoingMessage(
+                        text=result.text.strip() or "📸 Screenshot captured.",
+                        reply_to=msg.external_user_id,
+                        media_paths=reply_media,
+                    )
+                )
 
         return on_receive

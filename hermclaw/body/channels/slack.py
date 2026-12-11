@@ -64,7 +64,17 @@ class SlackChannel(ChannelAdapter):
     async def send(self, message: OutgoingMessage) -> None:
         if self._app is None:
             raise RuntimeError("SlackChannel.send() called before start()")
-        await self._app.client.chat_postMessage(channel=message.reply_to, text=message.text)
+        if (message.text or "").strip():
+            await self._app.client.chat_postMessage(channel=message.reply_to, text=message.text)
+        raw_media = getattr(message, "media_paths", None) or []
+        upload_fn = getattr(self._app.client, "files_upload_v2", None)
+        if raw_media and callable(upload_fn):
+            from hermclaw.tools.media_utils import resolve_safe_media_file
+
+            for rp in raw_media:
+                resolved = resolve_safe_media_file(rp, allow_svg=True)
+                if resolved is not None:
+                    await upload_fn(channel=message.reply_to, file=str(resolved), title=resolved.name)
 
     def health(self) -> ChannelHealth:
         return ChannelHealth(connected=self._connected, detail="socket_mode")

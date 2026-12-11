@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import inspect
 import os
+from pathlib import Path
 from typing import Any, Optional
 
 import httpx
@@ -129,9 +130,10 @@ class TelegramChannel(ChannelAdapter):
 
     async def _handle_update(self, update: Any, context: Any) -> None:
         message = getattr(update, "message", None) or getattr(update, "effective_message", None)
-        if message is None or not getattr(message, "text", None):
+        raw_text = getattr(message, "text", None) or getattr(message, "caption", None) if message is not None else None
+        if message is None or not raw_text:
             return
-        text = str(message.text).strip()
+        text = str(raw_text).strip()
         if text.startswith("/start"):
             if callable(getattr(message, "reply_text", None)):
                 await message.reply_text(
@@ -143,7 +145,7 @@ class TelegramChannel(ChannelAdapter):
         if chat is None:
             return
         chat_id = str(chat.id)
-        await self._emit(IncomingMessage(channel="telegram", external_user_id=chat_id, text=message.text, raw=update))
+        await self._emit(IncomingMessage(channel="telegram", external_user_id=chat_id, text=text, raw=update))
 
     async def _delete_webhook_best_effort(self) -> None:
         if self._application is None or getattr(self._application, "bot", None) is None:
@@ -325,9 +327,55 @@ class TelegramChannel(ChannelAdapter):
     async def send(self, message: OutgoingMessage) -> None:
         if self._application is None:
             raise RuntimeError("TelegramChannel.send() called before start()")
+        bot = self._application.bot
         target = normalize_telegram_chat_id(message.reply_to)
-        for chunk in chunk_telegram_message(message.text, max_len=4096):
-            await self._application.bot.send_message(chat_id=target, text=chunk)
+        text = str(message.text or "")
+
+        from hermclaw.tools.media_utils import IMAGE_EXTENSIONS, resolve_safe_media_file
+
+        media_files: list[Path] = []
+        for raw_p in getattr(message, "media_paths", None) or []:
+            resolved = resolve_safe_media_file(raw_p, allow_svg=True)
+            if resolved is not None:
+                media_files.append(resolved)
+
+        send_photo_fn = getattr(bot, "send_photo", None)
+        send_doc_fn = getattr(bot, "send_document", None)
+        if media_files and (callable(send_photo_fn) or callable(send_doc_fn)):
+            clean_caption = text.strip()
+            use_caption = bool(clean_caption and len(clean_caption) <= 1024)
+            text_already_sent = False
+            if clean_caption and not use_caption:
+                for chunk in chunk_telegram_message(clean_caption, max_len=4096):
+                    await bot.send_message(chat_id=target, text=chunk)
+                text_already_sent = True
+
+            for idx, mpath in enumerate(media_files):
+                cap = clean_caption if (idx == 0 and use_caption and not text_already_sent) else None
+                data = mpath.read_bytes()
+                is_photo = mpath.suffix.lower() in IMAGE_EXTENSIONS and len(data) <= 10 * 1024 * 1024
+                sent_ok = False
+                if is_photo and callable(send_photo_fn):
+                    try:
+                        if callable(getattr(bot, "send_chat_action", None)):
+                            with contextlib.suppress(Exception):
+                                await bot.send_chat_action(chat_id=target, action="upload_photo")
+                        await send_photo_fn(chat_id=target, photo=data, filename=mpath.name, caption=cap)
+                        sent_ok = True
+                    except Exception as exc:
+                        logger.warning("telegram.send_photo_fallback_to_document", path=str(mpath), error=str(exc))
+                if not sent_ok and callable(send_doc_fn):
+                    await send_doc_fn(chat_id=target, document=data, filename=mpath.name, caption=cap)
+                    sent_ok = True
+                if sent_ok and cap is not None:
+                    text_already_sent = True
+
+            if text_already_sent or not clean_caption:
+                return
+
+        if text.strip():
+            for chunk in chunk_telegram_message(text, max_len=4096):
+                await bot.send_message(chat_id=target, text=chunk)
 
     def health(self) -> ChannelHealth:
         if self._last_error:

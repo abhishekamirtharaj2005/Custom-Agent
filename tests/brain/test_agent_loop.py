@@ -299,4 +299,142 @@ async def test_empty_responses_surface_specific_root_causes(wired_profile) -> No
     assert "stop_reason=end_turn" in res_blank.text
 
 
+async def test_autonomous_error_recovery_solves_tool_error_without_giving_up(wired_profile, tmp_path) -> None:
+    import sys
+    from hermclaw.tools.file_tools import FileEditTool
+    from hermclaw.tools.shell import ShellTool
+
+    disp = wired_profile["tool_dispatcher"]
+    disp.register(ShellTool(backend="local", filesystem_scope=str(tmp_path)))
+    disp.register(FileEditTool(filesystem_scope=str(tmp_path)))
+
+    script_dir = wired_profile["paths"].workspace_dir
+    script_dir.mkdir(parents=True, exist_ok=True)
+    script = script_dir / "calc.py"
+    script.write_text("print(1 + unknown_var)\n", encoding="utf-8")
+
+    # Model first runs broken script (writes error), tries to quit with an error reply,
+    # gets pushed by Autonomous Error Recovery, fixes calc.py, re-runs it, and succeeds!
+    transport = FakeTransport(responses=[
+        tool_call_response("shell", {"command": f'& "{sys.executable}" "{script}"'}, call_id="c1"),
+        text_response("Sorry, the script failed with NameError."),
+        tool_call_response(
+            "file_edit",
+            {"path": str(script), "old_text": "print(1 + unknown_var)", "new_text": "print(1 + 41)"},
+            call_id="c2",
+        ),
+        tool_call_response("shell", {"command": f'& "{sys.executable}" "{script}"'}, call_id="c3"),
+        text_response("Fixed calc.py and ran it cleanly — output is 42."),
+    ])
+    agent = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=disp,
+        transport=transport,
+        model_config=ModelConfig(model_name="fake"),
+    )
+    sid = wired_profile["memory_store"].create_session(channel="cli", model="fake")
+    result = await agent.run_turn(sid, "Run and edit calc.py to fix any error and make sure it succeeds")
+
+    assert result.text == "Fixed calc.py and ran it cleanly — output is 42."
+    assert result.stop_reason == "end_turn"
+    assert len(result.tool_calls_made) == 3
+    assert result.tool_calls_made[0].result.ok is False
+    assert result.tool_calls_made[2].result.ok is True
+    assert "42" in result.tool_calls_made[2].result.output
+    # Recovery nudge should have been injected after the premature quitting text
+    assert any(
+        "[AUTONOMOUS ERROR RECOVERY" in str(m.get("content", ""))
+        for m in transport.calls[2]["messages"]
+    )
+    # Core system prompt includes autonomous error resolution directive
+    assert "Autonomous Error & Missing-Software Resolution" in transport.calls[0]["system"]
+
+
+async def test_tool_result_block_and_malformed_or_transient_recovery(wired_profile) -> None:
+    from hermclaw.brain.agent_loop import tool_result_block
+    from hermclaw.brain.transports.base import AgentResponse, Usage
+    from hermclaw.tools.base import ToolResult
+
+    # 1. Failed command writing only to stdout still exposes traceback to the model
+    blk = tool_result_block("c1", ToolResult(ok=False, output="FAILED test_math.py::test_add", error=""))
+    assert blk["is_error"] is True
+    assert "FAILED test_math.py::test_add" in blk["content"]
+
+    blk_both = tool_result_block("c2", ToolResult(ok=False, output="trace details", error="exit code 1"))
+    assert "exit code 1" in blk_both["content"] and "trace details" in blk_both["content"]
+
+    # 2. malformed_function_call injects corrective hint before retry and succeeds
+    t_mal = FakeTransport(responses=[
+        AgentResponse(text="", tool_calls=[], stop_reason="malformed_function_call", usage=Usage(input_tokens=10)),
+        text_response("Recovered cleanly after JSON formatting retry."),
+    ])
+    agent = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=wired_profile["tool_dispatcher"],
+        transport=t_mal,
+        model_config=ModelConfig(model_name="fake"),
+    )
+    sid = wired_profile["memory_store"].create_session(channel="cli", model="fake")
+    res_mal = await agent.run_turn(sid, "do work")
+    assert res_mal.text == "Recovered cleanly after JSON formatting retry."
+    assert any("[SYSTEM RECOVERY]" in str(m.get("content", "")) for m in t_mal.calls[1]["messages"])
+
+    # 3. Transient 503 TransportError automatically recovers on retry
+    class FlakyTransport(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__(responses=[text_response("Recovered after transient 503!")])
+            self.attempts = 0
+
+        async def send(self, *args, **kwargs):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise TransportError("503 Service Unavailable - high demand")
+            return await super().send(*args, **kwargs)
+
+    t_flaky = FlakyTransport()
+    agent_flaky = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=wired_profile["tool_dispatcher"],
+        transport=t_flaky,
+        model_config=ModelConfig(model_name="fake"),
+    )
+    res_flaky = await agent_flaky.run_turn(sid, "hello")
+    assert res_flaky.text == "Recovered after transient 503!"
+    assert t_flaky.attempts == 2
+
+    # 4. Policy-blocked tool failures (`blocked_by="sentinel"`) do NOT trigger auto-recovery nudges
+    from hermclaw.tools.base import ApprovalGate, ApprovalsConfig, ToolDispatcher
+
+    blocked_disp = ToolDispatcher(ApprovalGate(ApprovalsConfig(mode="off")))
+    from hermclaw.tools.shell import ShellTool
+
+    blocked_disp.register(ShellTool(backend="local"))
+    t_policy = FakeTransport(responses=[
+        tool_call_response("shell", {"command": "rm -rf /"}, call_id="c_hard"),
+        text_response("Stopped safely by security policy."),
+    ])
+    agent_pol = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=blocked_disp,
+        transport=t_policy,
+        model_config=ModelConfig(model_name="fake"),
+    )
+    res_pol = await agent_pol.run_turn(sid, "wipe root")
+    assert res_pol.text == "Stopped safely by security policy."
+    assert len(t_policy.calls) == 2
+
+
+
 

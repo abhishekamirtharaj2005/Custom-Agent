@@ -419,7 +419,9 @@ class ChannelBridgeManager:
 
             try:
                 rt = await self.svc.get_runtime()
-                sentinel = getattr(rt, "sentinel", None)
+                sentinel = getattr(rt, "sentinel", None) or getattr(
+                    getattr(rt, "tool_dispatcher", None), "sentinel", None
+                )
 
                 # 0. Explicit /approve <approval_id> <pin> [once|task] or pending in-chat Security PIN reply
                 if cmd_token == "/approve" and sentinel is not None:
@@ -438,8 +440,11 @@ class ChannelBridgeManager:
                         scope=scope_val if scope_val in ("once", "task") else "once",
                         allow_set_new_pin=False,
                     )
-                    if ok and self._pending_pin_challenges.get(s_key) == ap_id:
-                        self._pending_pin_challenges.pop(s_key, None)
+                    if ok:
+                        if self._pending_pin_challenges.get(s_key) == ap_id:
+                            self._pending_pin_challenges.pop(s_key, None)
+                        if sentinel.store.has_security_pin():
+                            sentinel.store.add_trusted_channel_owner(channel_name, str(msg.external_user_id))
                     await adapter.send(
                         OutgoingMessage(
                             text=(f"🔓 {vmsg}" if ok else f"⚠️ {vmsg}"),
@@ -449,7 +454,7 @@ class ChannelBridgeManager:
                     return
 
                 pending_ap_id = self._pending_pin_challenges.get(s_key)
-                if pending_ap_id and sentinel is not None and cmd_token not in ("/new", "/reset", "/help", "/status"):
+                if pending_ap_id and sentinel is not None and cmd_token not in ("/new", "/reset", "/help", "/status", "/unpair", "/pair"):
                     lowered = raw_text.lower()
                     if lowered in ("cancel", "/cancel", "deny", "/deny", "no", "abort", "stop"):
                         self._pending_pin_challenges.pop(s_key, None)
@@ -458,6 +463,38 @@ class ChannelBridgeManager:
                         )
                         await adapter.send(OutgoingMessage(text="✕ Action cancelled.", reply_to=msg.external_user_id))
                         return
+                    pending_list = sentinel.store.list_approvals(status="pending", limit=25)
+                    pending_obj = next((r for r in pending_list if r.approval_id == pending_ap_id), None)
+                    if pending_obj is not None and not pending_obj.requires_pin:
+                        if lowered in ("yes", "y", "ok", "approve", "allow", "once"):
+                            scope_choice = "once"
+                        elif lowered in ("task", "allow task", "always", "for this task"):
+                            scope_choice = "task"
+                        else:
+                            await adapter.send(
+                                OutgoingMessage(
+                                    text="Reply 'yes' to allow once, 'task' to allow for this task, or 'cancel' to deny.",
+                                    reply_to=msg.external_user_id,
+                                )
+                            )
+                            return
+                        ok, vmsg = sentinel.verify_and_resolve_approval(
+                            pending_ap_id,
+                            approved=True,
+                            decided_by=actor_id,
+                            scope=scope_choice,
+                            allow_set_new_pin=False,
+                        )
+                        if ok or "already" in vmsg.lower() or "not found" in vmsg.lower():
+                            self._pending_pin_challenges.pop(s_key, None)
+                        await adapter.send(
+                            OutgoingMessage(
+                                text=("✓ Approved — continuing..." if ok else f"⏳ {vmsg}"),
+                                reply_to=msg.external_user_id,
+                            )
+                        )
+                        return
+
                     candidate_pin = raw_text[4:].strip() if cmd_token == "/pin" else raw_text
                     ok, vmsg = sentinel.verify_and_resolve_approval(
                         pending_ap_id,
@@ -469,6 +506,8 @@ class ChannelBridgeManager:
                     )
                     if ok:
                         self._pending_pin_challenges.pop(s_key, None)
+                        if sentinel.store.has_security_pin():
+                            sentinel.store.add_trusted_channel_owner(channel_name, str(msg.external_user_id))
                         await adapter.send(
                             OutgoingMessage(
                                 text="🔓 Security PIN verified — proceeding now...",
@@ -500,11 +539,72 @@ class ChannelBridgeManager:
                     self._errors.pop(channel_name, None)
                     return
 
+                if cmd_token == "/pair" and sentinel is not None:
+                    parts = raw_text.split(maxsplit=1)
+                    if sentinel.store._is_group_chat_id(str(msg.external_user_id)):
+                        await adapter.send(
+                            OutgoingMessage(
+                                text="⚠️ Owner pairing is only allowed in a private 1-on-1 DM chat.",
+                                reply_to=msg.external_user_id,
+                            )
+                        )
+                        return
+                    if not sentinel.store.has_security_pin():
+                        await adapter.send(
+                            OutgoingMessage(
+                                text="ℹ️ Set a 4–8 digit Security PIN in Dashboard → SENTINEL first, then send /pair <PIN>.",
+                                reply_to=msg.external_user_id,
+                            )
+                        )
+                        return
+                    if len(parts) < 2 or not parts[1].strip():
+                        await adapter.send(OutgoingMessage(text="Usage: /pair <Security PIN>", reply_to=msg.external_user_id))
+                        return
+                    locked, wait_s = sentinel._pin_tracker.check_locked(actor_id)
+                    if locked:
+                        await adapter.send(
+                            OutgoingMessage(
+                                text=f"⚠️ Too many wrong Security PIN attempts. Wait {wait_s}s and try again.",
+                                reply_to=msg.external_user_id,
+                            )
+                        )
+                        return
+                    if sentinel.store.verify_security_pin(parts[1].strip()):
+                        sentinel._pin_tracker.reset(actor_id)
+                        sentinel.store.add_trusted_channel_owner(channel_name, str(msg.external_user_id))
+                        await adapter.send(
+                            OutgoingMessage(
+                                text=(
+                                    "🔓 Verified! This chat is now trusted as your Hermclaw owner chat.\n"
+                                    "Normal tasks will run smoothly without routine PIN prompts; critical OS/destructive actions will still ask for your PIN."
+                                ),
+                                reply_to=msg.external_user_id,
+                            )
+                        )
+                    else:
+                        rem, wait_s = sentinel._pin_tracker.record_failure(actor_id)
+                        msg_err = (
+                            f"Too many wrong Security PIN attempts. Wait {wait_s}s."
+                            if rem == 0
+                            else f"Incorrect Security PIN ({rem} attempt(s) left)."
+                        )
+                        await adapter.send(OutgoingMessage(text=f"⚠️ {msg_err}", reply_to=msg.external_user_id))
+                    return
+
+                if cmd_token == "/unpair" and sentinel is not None:
+                    sentinel.store.remove_trusted_channel_owner(channel_name, str(msg.external_user_id))
+                    await adapter.send(
+                        OutgoingMessage(text="🔒 Removed trusted owner pairing for this chat.", reply_to=msg.external_user_id)
+                    )
+                    return
+
                 if cmd_token == "/help":
                     help_text = (
                         "🤖 Hermclaw Commands\n"
                         "/new or /reset — Start a fresh conversation\n"
-                        "/status — Show active AI model & session info\n"
+                        "/status — Show active AI model, PIN & pairing status\n"
+                        "/pair <PIN> — Trust this private chat as owner (skip routine PIN prompts)\n"
+                        "/unpair — Revoke trusted owner pairing for this chat\n"
                         "/approve <id> <PIN> — Confirm a PIN-protected action\n"
                         "/help — Show this message\n\n"
                         "Send any message to chat with Hermclaw."
@@ -518,11 +618,17 @@ class ChannelBridgeManager:
                     active_provider = getattr(getattr(rt.agent, "model_config", None), "provider", "unknown")
                     sid = self._sessions.get(s_key) or "(new session)"
                     pin_state = "Configured ✓" if (sentinel and sentinel.store.has_security_pin()) else "Not set (use Dashboard → SENTINEL)"
+                    paired_state = (
+                        "Verified ✓ (smart PIN mode)"
+                        if (sentinel and sentinel.store.is_trusted_channel_owner(channel_name, str(msg.external_user_id)))
+                        else "Unpaired (send /pair <PIN>)"
+                    )
                     status_text = (
                         f"ℹ️ Hermclaw Status\n"
                         f"Channel: {channel_name}\n"
                         f"Model: {active_model} ({active_provider})\n"
                         f"Security PIN: {pin_state}\n"
+                        f"Owner Chat: {paired_state}\n"
                         f"Session: {sid}"
                     )
                     await adapter.send(OutgoingMessage(text=status_text, reply_to=msg.external_user_id))
@@ -540,6 +646,11 @@ class ChannelBridgeManager:
                 from hermclaw.sentinel.models import ExecutionContext, TrustLevel
 
                 task_id = f"ch_{channel_name}_{uuid.uuid4().hex[:8]}"
+                is_paired_owner = bool(
+                    sentinel is not None
+                    and sentinel.store.has_security_pin()
+                    and sentinel.store.is_trusted_channel_owner(channel_name, str(msg.external_user_id))
+                )
                 ctx = ExecutionContext(
                     principal_id=actor_id,
                     agent_id="primary",
@@ -547,7 +658,11 @@ class ChannelBridgeManager:
                     session_id=session_id,
                     task_id=task_id,
                     channel=channel_name,
-                    source_trust=TrustLevel.UNTRUSTED_EXTERNAL_CONTENT,
+                    source_trust=(
+                        TrustLevel.USER_AUTHORIZED
+                        if is_paired_owner
+                        else TrustLevel.UNTRUSTED_EXTERNAL_CONTENT
+                    ),
                     interactive_approver=False,
                     surface=channel_name,
                 )
@@ -586,10 +701,10 @@ class ChannelBridgeManager:
                             )
                     else:
                         prompt_txt = (
-                            f"⚠️ Approval Needed [{req.approval_id}]\n"
+                            f"⚠️ Confirmation Needed [{req.approval_id}]\n"
                             f"Process: {proc_label}\n"
                             f"Reason: {req.reason}\n\n"
-                            "Approve in Dashboard SENTINEL HUD or reply 'cancel' to deny."
+                            "Reply 'yes' to allow once, 'task' to allow for this task, or 'cancel' to deny."
                         )
                     await adapter.send(OutgoingMessage(text=prompt_txt, reply_to=msg.external_user_id))
 
@@ -630,8 +745,27 @@ class ChannelBridgeManager:
                             pass
 
                 reply_text = str(getattr(result, "text", "") or "").strip()
-                if reply_text:
-                    await adapter.send(OutgoingMessage(text=reply_text, reply_to=msg.external_user_id))
+                reply_media = [
+                    str(p) for p in (getattr(result, "media_paths", None) or []) if str(p).strip()
+                ]
+                if reply_text or reply_media:
+                    await adapter.send(
+                        OutgoingMessage(
+                            text=reply_text or "📸 Screenshot captured.",
+                            reply_to=msg.external_user_id,
+                            media_paths=reply_media,
+                        )
+                    )
+                    hub = getattr(self.svc, "_sentinel_hub", None)
+                    if hub is not None and callable(getattr(hub, "broadcast", None)):
+                        try:
+                            await hub.broadcast({
+                                "type": "chat_session_updated",
+                                "session_id": session_id,
+                                "channel": channel_name,
+                            })
+                        except Exception:
+                            pass
                 else:
                     stop_reason = str(getattr(result, "stop_reason", "") or "").strip() or "no_text"
                     await adapter.send(
