@@ -7,7 +7,7 @@ import hmac
 import re
 import secrets
 import time
-from typing import Any, Optional
+from typing import Any
 
 _PIN_PBKDF2_ITERATIONS = 200_000
 

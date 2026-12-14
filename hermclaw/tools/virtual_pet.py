@@ -10,7 +10,6 @@ A fun gamification feature that gives the agent a virtual pet with:
 
 from __future__ import annotations
 
-import json
 import random
 import sqlite3
 import time

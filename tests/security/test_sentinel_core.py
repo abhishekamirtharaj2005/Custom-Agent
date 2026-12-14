@@ -6,7 +6,6 @@ import json
 import os
 import sqlite3
 import sys
-import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,16 +14,11 @@ import httpx
 import pytest
 
 from hermclaw.body.mcp_server import MCPServer
-from hermclaw.brain.agent_loop import HermclawAgent, tool_result_block
-from hermclaw.brain.memory.store import MemoryStore
-from hermclaw.brain.parallel_exec import ToolResultCache, execute_tool_batch
-from hermclaw.brain.plan_verify import PlanVerifyEngine
-from hermclaw.brain.profiles import IdentityFiles, ProfileManager
+from hermclaw.brain.agent_loop import tool_result_block
 from hermclaw.brain.self_healing import SelfHealingEngine
-from hermclaw.brain.transports.base import AgentResponse, TransportError, Usage
-from hermclaw.brain.transports.fake import FakeTransport, text_response, tool_call_response
+from hermclaw.brain.transports.base import TransportError
 from hermclaw.brain.transports.gemini import GeminiTransport
-from hermclaw.config import HermclawConfig, ModelConfig, load_config
+from hermclaw.config import HermclawConfig, load_config
 from hermclaw.plugins import PluginManager
 from hermclaw.runtime import build_agent_runtime
 from hermclaw.security.web_policy import WebSearchPolicy
@@ -36,14 +30,11 @@ from hermclaw.sentinel.models import (
     TrustLevel,
     use_execution_context,
 )
-from hermclaw.sentinel.permissions import OpaPolicyAdapter, PermissionEngine
+from hermclaw.sentinel.permissions import OpaPolicyAdapter
 from hermclaw.sentinel.store import SentinelStore
 from hermclaw.sentinel.trust_dna import TrustDNAEngine
-from hermclaw.skills.registry import SkillRegistry
 from hermclaw.tools.approvals import build_approval_gate
 from hermclaw.tools.base import ToolABC, ToolDispatcher, ToolResult, ToolSpec
-from hermclaw.tools.browser_tool import BrowserTool
-from hermclaw.tools.clipboard_tool import ClipboardTool
 from hermclaw.tools.code_exec import CodeSandboxTool
 from hermclaw.tools.file_tools import FileReadTool, FileWriteTool
 from hermclaw.tools.plan_verify_tool import PlanVerifyTool
@@ -429,7 +420,6 @@ def test_plugin_manager_rejects_traversal_and_unsafe_git_url(tmp_path: Path, mon
 async def test_self_healing_auto_remediates_ps5_case_path_and_whitespace_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import os
     from hermclaw.tools.file_tools import FileEditTool, FileReadTool
 
     monkeypatch.setenv("HERMCLAW_HOME", str(tmp_path / ".hc"))
@@ -635,8 +625,6 @@ async def test_self_healing_auto_installs_missing_packages_and_software(
 async def test_runtime_wires_smart_classifier_and_benign_intent_verbs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hermclaw.config import HermclawConfig, load_config
-    from hermclaw.runtime import build_agent_runtime
 
     monkeypatch.setenv("HERMCLAW_HOME", str(tmp_path / ".hc"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-real-looking-demo-key-12345")

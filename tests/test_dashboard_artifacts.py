@@ -1,11 +1,7 @@
-import base64
-import os
 import pytest
-from pathlib import Path
 from fastapi.testclient import TestClient
 
 from hermclaw.dashboard.server import create_dashboard_app
-from hermclaw.dashboard.service import DashboardService
 
 
 @pytest.fixture

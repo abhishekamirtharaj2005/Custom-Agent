@@ -10,11 +10,8 @@ Coordinates:
 from __future__ import annotations
 
 import asyncio
-import os
-import platform
 import sys
-import time
-from typing import Any, Callable, Coroutine, Optional
+from typing import Any, Optional
 
 import structlog
 

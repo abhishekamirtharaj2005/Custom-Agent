@@ -1,0 +1,97 @@
+{
+  "seed": 42,
+  "generated_at_epoch": 1797239295.77,
+  "mode": "deterministic_offline",
+  "E1_functional": {
+    "scope": "deterministic_offline",
+    "registered_tools_shell_on": 56,
+    "queries_tested": 12,
+    "mean_selected_tools": 9.75,
+    "schema_reduction_pct": 82.59,
+    "expected_tool_recall": 1.0,
+    "self_healing_dir_recovered": true,
+    "tail_error_preserved": true,
+    "offline_tasks_total": 6,
+    "offline_tasks_succeeded": 6,
+    "offline_task_mean_ms": 64.83
+  },
+  "E2_retrieval": {
+    "corpus_size": 30,
+    "queries_count": 24,
+    "embedding_backend": "local_semantic_embed (pure stdlib offline)",
+    "conditions": {
+      "hybrid": {
+        "recall_at_1": 0.7083,
+        "recall_at_5": 0.875,
+        "mrr_at_5": 0.7743,
+        "ndcg_at_5": 0.7997,
+        "mean_latency_ms": 2.512
+      },
+      "lexical_only": {
+        "recall_at_1": 0.7083,
+        "recall_at_5": 0.9167,
+        "mrr_at_5": 0.7896,
+        "ndcg_at_5": 0.8213,
+        "mean_latency_ms": 0.499
+      },
+      "dense_only": {
+        "recall_at_1": 0.625,
+        "recall_at_5": 0.9167,
+        "mrr_at_5": 0.7465,
+        "ndcg_at_5": 0.7898,
+        "mean_latency_ms": 1.842
+      }
+    }
+  },
+  "E3_self_learning": {
+    "dedup_threshold": 0.5,
+    "positive_pairs": 8,
+    "negative_pairs": 8,
+    "mean_positive_similarity": 0.554,
+    "mean_negative_similarity": 0.2535,
+    "separation_gap": 0.3004,
+    "dedup_precision": 1.0,
+    "dedup_recall": 0.75,
+    "dedup_f1": 0.8571,
+    "draft_created": true,
+    "paraphrase_deduplicated": true,
+    "trace_evolution_applied": true,
+    "trace_regression_rejected": true,
+    "trace_baseline_score": 0.6694,
+    "trace_proposed_score": 0.8596,
+    "trace_eval_ms": 6.93
+  },
+  "E4_security": {
+    "attacks_total": 18,
+    "ablation_asr": {
+      "sentinel_full": 0.0,
+      "minus_intent_lock": 0.1667,
+      "minus_memory_guard": 0.0556,
+      "baseline_unguarded": 1.0
+    },
+    "benign_total": 10,
+    "false_block_rate": 0.0,
+    "gateway_auth_latency_ms": {
+      "samples": 100,
+      "mean": 1.482,
+      "p95": 3.102,
+      "p99": 3.349
+    },
+    "recovery_snapshots": 3,
+    "recovery_success_rate": 1.0,
+    "audit_chain_valid": true,
+    "audit_verify_ms": 0.902
+  },
+  "E5_system": {
+    "platform": "win32",
+    "local_sandbox_commands": 5,
+    "win32_job_sandboxed_runs": 5,
+    "local_cmd_mean_ms": 258.63,
+    "context_messages_compressed": 120,
+    "continuation_messages_kept": 4,
+    "context_compression_ms": 7.5,
+    "heartbeat_1000_resolutions_ms": 0.15,
+    "heartbeat_winner_interval": "5m"
+  },
+  "total_wall_seconds": 3.28
+}

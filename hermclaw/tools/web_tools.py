@@ -549,7 +549,7 @@ class WebReadabilityTool(ToolABC):
             import html as html_mod
             md = html_mod.unescape(md)
 
-            lines = [l.strip() for l in md.splitlines()]
+            lines = [line_text.strip() for line_text in md.splitlines()]
             body_text = "\n".join(lines)
             body_text = re.sub(r'\n{3,}', '\n\n', body_text).strip()
 

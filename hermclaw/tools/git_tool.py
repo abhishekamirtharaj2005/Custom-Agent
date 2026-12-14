@@ -178,5 +178,5 @@ class GitTool(ToolABC):
             )
         except FileNotFoundError:
             return ToolResult(ok=False, output="", error="Git not found. Install git first.")
-        except subprocess.TimeoutExpired:
-            return ToolResult(ok=False, output="", error="Git command timed out.")
+        except OSError as exc:
+            return ToolResult(ok=False, output="", error=f"Git execution error: {exc}")

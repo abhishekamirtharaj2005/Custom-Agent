@@ -9,7 +9,6 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager
 import mimetypes
-import os
 from pathlib import Path
 import sys
 from typing import Any, Optional
@@ -1004,7 +1003,6 @@ def create_dashboard_app(
     @app.websocket("/ws/voice")
     async def ws_voice(websocket: WebSocket) -> None:
         import asyncio
-        import base64
         from hermclaw.body.voice_pipeline import AudioTranscriber, synthesize_speech_bytes
 
         ok, reason = authorize_websocket(websocket, _expected_token())

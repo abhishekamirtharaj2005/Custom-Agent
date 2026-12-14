@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import logging
 import time
 import uuid
 from typing import Any, Optional
@@ -294,14 +293,13 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "sandbox": ["code_exec"],
     "javascript": ["code_exec"],
     "process": ["process"],
-    "background": ["process"],
+    "background": ["process", "computer", "shell"],
     "screenshot": ["computer", "screen_vision"],
     "screen": ["computer", "screen_vision"],
     "display": ["computer", "screen_vision"],
     "monitor": ["computer", "screen_vision"],
     "capture": ["computer", "screen_vision"],
     "wallpaper": ["computer", "shell"],
-    "background": ["computer", "shell"],
     "live screen": ["computer"],
     "see screen": ["computer"],
     "click": ["computer"],
@@ -1182,10 +1180,9 @@ class HermclawAgent:
         await self.memory_store.a_add_message(session_id, "user", user_message)
 
         # Context manager event & task state initialization
-        task_state = None
         if self.context_manager is not None:
             try:
-                task_state = self.context_manager.initialize_task_from_prompt(session_id, user_message)
+                self.context_manager.initialize_task_from_prompt(session_id, user_message)
                 await self.context_manager.record_event(
                     session_id=session_id,
                     event_type="user_message",

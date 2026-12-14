@@ -12,7 +12,7 @@ import base64
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 import structlog

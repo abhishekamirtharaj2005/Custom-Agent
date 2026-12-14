@@ -527,9 +527,9 @@ def load_config(path: Optional[Path] = None) -> ConfigLoadResult:
     if lkg.exists():
         try:
             lkg_raw = _read_yaml_dict(lkg)
-            lkg_cfg, lkg_errors = _validate_dict(lkg_raw)
+            lkg_cfg, _lkg_errors = _validate_dict(lkg_raw)
         except YAMLError as exc:
-            lkg_cfg, lkg_errors = None, [f"YAML parse error in .lkg: {exc}"]
+            lkg_cfg, _lkg_errors = None, [f"YAML parse error in .lkg: {exc}"]
         if lkg_cfg is not None:
             logger.warning(
                 "config.fell_back_to_lkg",

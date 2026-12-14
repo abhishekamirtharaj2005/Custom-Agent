@@ -14,14 +14,12 @@ Verifies all 11 core requirements:
 11. Automatic Continuation across multi-step execution and context resets
 """
 
-import asyncio
 from pathlib import Path
 import pytest
 
 from hermclaw.brain.memory.context_manager import (
     BudgetAllocation,
     ContextManager,
-    TaskState,
     classify_memory_importance,
     compact_ui_observation,
     normalize_messages,

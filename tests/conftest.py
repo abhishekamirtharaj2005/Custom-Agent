@@ -9,9 +9,7 @@ code is exercised against fakes/stubs by default."
 
 from __future__ import annotations
 
-import os
 import socket
-import tempfile
 from pathlib import Path
 from typing import Iterator
 

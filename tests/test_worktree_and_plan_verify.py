@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 from hermclaw.brain.agent_loop import select_tools_for_query
-from hermclaw.brain.plan_verify import PlanVerifyEngine
 from hermclaw.brain.transports.fake import FakeTransport, text_response, tool_call_response
 from hermclaw.config import load_config
 from hermclaw.runtime import build_agent_runtime

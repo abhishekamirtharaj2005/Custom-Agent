@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
 import pytest
 from PIL import Image
 
-from hermclaw.brain.swarm import SwarmOrchestrator, SPECIALIST_PERSONAS
+from hermclaw.brain.swarm import SwarmOrchestrator
 from hermclaw.tools.delegate_tool import DelegateTool
 from hermclaw.security.privacy_guard import PrivacyGuard, ActionRiskPolicy
 

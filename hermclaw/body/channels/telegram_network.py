@@ -16,7 +16,6 @@ import os
 import re
 import socket
 from typing import Any, Iterable, Optional, Union
-from urllib.parse import urlparse
 
 import httpx
 import structlog

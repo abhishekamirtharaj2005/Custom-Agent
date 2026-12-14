@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import difflib
 import time
-import uuid
 from pathlib import Path
 from typing import Any, Optional, Sequence
 

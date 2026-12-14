@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from hermclaw.body.channels.base import IncomingMessage, OutgoingMessage
-from hermclaw.config import HermclawConfig, ModelConfig, ToolsApprovalsConfig, ToolsConfig, load_config
+from hermclaw.config import ModelConfig, load_config
 from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
 from hermclaw.dashboard.server import create_dashboard_app
 from hermclaw.dashboard.service import DashboardService

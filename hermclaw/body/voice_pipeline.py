@@ -17,9 +17,7 @@ import os
 import platform
 import shutil
 import struct
-import subprocess
 import tempfile
-import uuid
 import wave
 from pathlib import Path
 from typing import Any, Callable, Deque, Optional

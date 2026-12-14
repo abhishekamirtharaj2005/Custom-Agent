@@ -14,8 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import re
 import time
 import hashlib
 import hmac
@@ -24,7 +22,7 @@ from typing import Any, Optional, Set
 import httpx
 import structlog
 
-from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth, IncomingMessage, OutgoingMessage
+from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth, OutgoingMessage
 
 logger = structlog.get_logger(__name__)
 

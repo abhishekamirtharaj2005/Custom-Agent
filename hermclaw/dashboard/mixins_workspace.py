@@ -2,17 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import datetime
-import json
-import mimetypes
 import os
-import platform
-import re
-import shutil
 import sqlite3
 import time
-import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -20,10 +13,6 @@ import structlog
 
 from hermclaw.brain.reflection import reflect as run_reflection
 from hermclaw.skills.registry import SkillRegistry
-from hermclaw.tools.achievements import BUILTIN_ACHIEVEMENTS
-from hermclaw.tools.goals_tool import GoalsDB
-from hermclaw.tools.task_tools import _KanbanDB
-from hermclaw.tools.virtual_pet import MOOD_EMOTES, PET_ART, VirtualPet
 
 logger = structlog.get_logger(__name__)
 

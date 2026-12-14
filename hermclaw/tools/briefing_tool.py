@@ -10,11 +10,10 @@ Provides:
 from __future__ import annotations
 
 import datetime
-import os
 import platform
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import psutil
 import structlog
@@ -129,7 +128,7 @@ class BriefingTool(ToolABC):
             pass
 
         briefing_lines = [
-            f"☀️ **Good Morning! Here is your Hermclaw Executive Briefing**",
+            "☀️ **Good Morning! Here is your Hermclaw Executive Briefing**",
             f"📅 **Date**: {date_str} | ⏰ **Time**: {time_str}",
             "",
             "💻 **System & Workstation Status**:",

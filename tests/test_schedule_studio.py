@@ -126,7 +126,6 @@ def test_dashboard_schedule_studio_crud_timers_and_run_now(tmp_path: Path, monke
 def test_schedule_studio_requires_pin_on_setup_only_and_runs_unattended_without_pin(
     tmp_path: Path, monkeypatch
 ) -> None:
-    import asyncio
     from hermclaw import config as cfg_mod
     from hermclaw.dashboard.sentinel_api import get_or_create_sentinel
     from hermclaw.sentinel.models import use_execution_context

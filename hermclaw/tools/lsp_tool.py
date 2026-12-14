@@ -13,12 +13,11 @@ Provides code intelligence:
 from __future__ import annotations
 
 import ast
-import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import structlog
 
@@ -322,11 +321,11 @@ class LSPTool(ToolABC):
 
         # Workspace/file grep fallback
         pattern = re.compile(rf"(def|class|function|const|let|var|type|struct)\s+{re.escape(target_sym)}\b")
-        for i, l in enumerate(lines, 1):
-            if pattern.search(l):
+        for i, line_text in enumerate(lines, 1):
+            if pattern.search(line_text):
                 return ToolResult(
                     ok=True,
-                    output=f"Definition of '{target_sym}': {file_path}:{i} -> {l.strip()}",
+                    output=f"Definition of '{target_sym}': {file_path}:{i} -> {line_text.strip()}",
                 )
 
         return ToolResult(ok=True, output=f"Definition for '{target_sym}' not found in current file.")
@@ -403,9 +402,9 @@ class LSPTool(ToolABC):
         pattern = re.compile(rf"\b{re.escape(symbol)}\b")
 
         references: List[str] = []
-        for i, l in enumerate(lines, 1):
-            if pattern.search(l):
-                references.append(f"Line {i}: {l.strip()}")
+        for i, line_text in enumerate(lines, 1):
+            if pattern.search(line_text):
+                references.append(f"Line {i}: {line_text.strip()}")
 
         if not references:
             return ToolResult(ok=True, output=f"No references to '{symbol}' found in {file_path.name}.")

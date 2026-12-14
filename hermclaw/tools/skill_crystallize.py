@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from hermclaw.brain.crystallizer import SkillCrystallizer
 from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec

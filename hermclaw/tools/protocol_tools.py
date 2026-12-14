@@ -950,7 +950,6 @@ class BluetoothTool(ToolABC):
         )
 
     async def execute(self, args: dict[str, Any]) -> ToolResult:
-        import asyncio
         from hermclaw.tools.smart_home_bridges import run_bluetooth_cli
 
         action = args.get("action", "list_devices")

@@ -102,5 +102,5 @@ def test_missing_config_path_gets_defaults_written(tmp_path) -> None:
     """A path that simply doesn't exist yet is not an error -- Hermclaw
     writes safe defaults there, same as the real default location."""
     fresh_path = tmp_path / "brand-new" / "hermclaw.yaml"
-    result = runner.invoke(app, ["--config", str(fresh_path), "doctor"])
+    runner.invoke(app, ["--config", str(fresh_path), "doctor"])
     assert fresh_path.exists()

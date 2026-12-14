@@ -28,6 +28,7 @@ async def run_local_command(
 ) -> ToolResult:
     """Execute `command` via PowerShell/sh in a subprocess with an explicitly
     scoped environment and OS process-tree/memory sandbox."""
+    effective_env = env if env is not None else scoped_env()
     try:
         if os.name == "nt":
             proc = await asyncio.create_subprocess_exec(
@@ -41,7 +42,7 @@ async def run_local_command(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
-                env=env if env is not None else {},
+                env=effective_env,
             )
         else:
             proc = await asyncio.create_subprocess_shell(
@@ -49,7 +50,7 @@ async def run_local_command(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
-                env=env if env is not None else {},
+                env=effective_env,
                 start_new_session=True,
             )
         sandbox = SubprocessTreeSandbox(proc.pid, max_memory_mb=2048)

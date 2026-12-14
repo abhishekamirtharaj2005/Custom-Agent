@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth, OutgoingMessage
+from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth
 from hermclaw.body.scheduler import (
     HermclawScheduler,
     ProfileRuntime,

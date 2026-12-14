@@ -153,7 +153,6 @@ def test_build_llm_smart_classifier_decisions_cache_and_fail_safe() -> None:
 def test_local_subprocess_job_sandbox_and_cloud_backends(monkeypatch) -> None:
     import asyncio
     import os
-    from types import SimpleNamespace
     from hermclaw.tools.backends.local import run_local_command, scoped_env
     from hermclaw.tools.backends.stubs import (
         run_daytona_command,

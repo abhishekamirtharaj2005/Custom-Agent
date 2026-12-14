@@ -17,14 +17,9 @@ Provides high-level access to:
 from __future__ import annotations
 
 import asyncio
-import base64
-import dataclasses
-import datetime
 import json
-import mimetypes
 import os
 import platform
-import sqlite3
 import time
 import uuid
 from pathlib import Path
@@ -36,8 +31,7 @@ import structlog
 
 from hermclaw.brain.model_catalog import ModelCatalog, ModelInfo
 from hermclaw.brain.profiles import ProfileManager
-from hermclaw.brain.reflection import reflect as run_reflection
-from hermclaw.brain.transports import MissingCredentialsError, build_transport
+from hermclaw.brain.transports import build_transport
 from hermclaw.config import (
     HermclawConfig,
     ModelConfig,
@@ -46,22 +40,15 @@ from hermclaw.config import (
     load_config,
     save_config_text,
 )
-from hermclaw.runtime import AgentRuntime, build_agent_runtime, gateway_token
-from hermclaw.security.secrets import redact, resolve_env_ref
-from hermclaw.skills.registry import SkillRegistry
-from hermclaw.tools.achievements import BUILTIN_ACHIEVEMENTS
-from hermclaw.tools.goals_tool import GoalsDB
-from hermclaw.tools.task_tools import _KanbanDB
-from hermclaw.tools.virtual_pet import MOOD_EMOTES, PET_ART, VirtualPet
-
-logger = structlog.get_logger(__name__)
-
-from hermclaw.dashboard.provider_catalog import CLOUD_PROVIDERS
-
+from hermclaw.runtime import AgentRuntime, build_agent_runtime
+from hermclaw.security.secrets import redact
 
 from hermclaw.dashboard.mixins_automation import DashboardAutomationMixin
 from hermclaw.dashboard.mixins_productivity import DashboardProductivityMixin
 from hermclaw.dashboard.mixins_workspace import DashboardWorkspaceMixin
+from hermclaw.dashboard.provider_catalog import CLOUD_PROVIDERS
+
+logger = structlog.get_logger(__name__)
 
 
 class DashboardService(DashboardWorkspaceMixin, DashboardProductivityMixin, DashboardAutomationMixin):
@@ -659,9 +646,6 @@ class DashboardService(DashboardWorkspaceMixin, DashboardProductivityMixin, Dash
         provider: Optional[str] = None,
     ) -> tuple[Any, Any, Any, str, str]:
         """Resolve provider metadata and build a ModelConfig + ProviderTransport without mutating runtime."""
-        from hermclaw.brain.model_catalog import ModelCatalog, ModelInfo
-        from hermclaw.brain.transports import build_transport
-        from hermclaw.config import ModelConfig
 
         self._ensure_env_loaded()
         model_name = model_name.strip()
@@ -1209,7 +1193,6 @@ class DashboardService(DashboardWorkspaceMixin, DashboardProductivityMixin, Dash
         from hermclaw.config import _yaml
         from hermclaw.security.file_policy import (
             FILE_ACCESS_MODES,
-            FileAccessPolicy,
             normalize_folder_list,
         )
 

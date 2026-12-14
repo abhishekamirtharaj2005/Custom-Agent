@@ -6,7 +6,6 @@ import asyncio
 import dataclasses
 import hmac
 import inspect
-import os
 import threading
 import time
 import weakref

@@ -6,12 +6,12 @@ Requires MS_TEAMS_WEBHOOK_URL or MS Graph API credentials.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 import structlog
 
-from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth, IncomingMessage, OutgoingMessage
+from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth, OutgoingMessage
 
 logger = structlog.get_logger(__name__)
 

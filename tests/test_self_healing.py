@@ -19,7 +19,7 @@ class DummyFileWriteTool(ToolABC):
             with open(p, "w", encoding="utf-8") as f:
                 f.write(args.get("content", ""))
             return ToolResult(ok=True, output=f"Successfully wrote {p.name}")
-        except FileNotFoundError as exc:
+        except FileNotFoundError:
             return ToolResult(ok=False, output="", error=f"FileNotFoundError: [Errno 2] No such file or directory: '{p}'")
 
 

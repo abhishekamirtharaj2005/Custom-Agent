@@ -12,10 +12,7 @@ Provides the agent with:
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
-import os
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional

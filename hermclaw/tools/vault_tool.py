@@ -218,7 +218,7 @@ Welcome to your synchronized Obsidian knowledge vault.
         if not tags:
             tags = ['"knowledge"', '"hermclaw"']
 
-        links = [f"[[{l.strip()}]]" for l in links_str.split(",") if l.strip()]
+        links = [f"[[{link_item.strip()}]]" for link_item in links_str.split(",") if link_item.strip()]
 
         wikilinks_section = ""
         if links:
@@ -258,7 +258,7 @@ tags: [{', '.join(tags)}]
                 if query_lower in text.lower():
                     # Extract snippet
                     lines = text.splitlines()
-                    matched_lines = [l.strip() for l in lines if query_lower in l.lower()][:3]
+                    matched_lines = [line_text.strip() for line_text in lines if query_lower in line_text.lower()][:3]
                     matches.append({
                         "file": md_file.name,
                         "title": md_file.stem,

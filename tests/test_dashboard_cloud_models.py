@@ -1,6 +1,4 @@
 import os
-import shutil
-import tempfile
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
@@ -290,10 +288,8 @@ def test_gemini_thought_signature_preservation_and_fallback():
     """Test that GeminiTransport parses thoughtSignature and serializes it back to contents,
     and falls back cleanly to descriptive text if thoughtSignature is missing."""
     from hermclaw.brain.transports.gemini import GeminiTransport
-    from hermclaw.brain.agent_loop import tool_use_block, rows_to_canonical_messages
+    from hermclaw.brain.agent_loop import tool_use_block
     from hermclaw.brain.transports.base import ToolCallRequest
-    from hermclaw.brain.memory.store import MessageRow
-    from datetime import datetime, timezone
 
     # 1. Parsing response with thoughtSignature
     transport = GeminiTransport(api_key="dummy_key", model_name="gemini-3.8-flash")

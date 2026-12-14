@@ -3,14 +3,14 @@
 </h1>
 
 <p align="center">
-  <strong>A unified, self-improving personal AI agent with 54 tools, a multi-channel gateway, Web Dashboard, live screen vision, and self-learning.</strong>
+  <strong>A unified, self-improving personal AI agent with 56 tools, a multi-channel gateway, Web Dashboard, live screen vision, and self-learning.</strong>
 </p>
 
 <p align="center">
   <a href="#what-is-hermclaw">Overview</a> •
   <a href="#install">Install & Setup</a> •
   <a href="#quick-start">Quick Start</a> •
-  <a href="#built-in-tools-54-registered">54 Tools</a> •
+  <a href="#built-in-tools-56-registered">56 Tools</a> •
   <a href="#messaging-channels">14 Channels</a> •
   <a href="#commands">Commands</a> •
   <a href="#configuration">Configuration</a>
@@ -22,15 +22,15 @@
 
 HermClaw merges the autonomous tool-calling cognitive engine of **Hermes ☤** with the multi-channel gateway and scheduler of **OpenClaw 🦞** into one local-first personal AI agent:
 
-- **Body** (`hermclaw/body`): FastAPI gateway (`127.0.0.1:18789`), 14 channel adapters, APScheduler cron & heartbeat runner, MCP client/server, and hands-free voice loop.
-- **Brain** (`hermclaw/brain`): ReAct tool-calling loop, SQLite WAL + FTS5 persistent session store, vector memory, 5-stage Context Manager, Hybrid RAG, learning graph, reflection & auto-skill generation, self-healing error recovery, and sub-agent/swarm delegation.
-- **Dashboard** (`hermclaw/dashboard`): 10-tab FastAPI + SPA control center (`127.0.0.1:18790`) with streaming chat, skills, learning graph, memory editor, Kanban/todos/goals, tool runner, artifact preview, virtual pet, and diagnostics.
+- **Body** (`hermclaw/body`): FastAPI gateway (`127.0.0.1:18789`), 14 channel adapters (with live progress updates & multimodal attachments), APScheduler cron & tiered heartbeats, MCP client/server, native Windows/desktop tray (`hermclaw tray`), and hands-free voice loop.
+- **Brain** (`hermclaw/brain`): ReAct tool-calling loop, SQLite WAL + FTS5 persistent session store, zero-server local semantic + vector memory, 5-stage Context Manager, Hybrid RAG, learning graph, reflection & trace-backed auto-skill evolution, dynamic OS/package self-healing recovery, and sub-agent/swarm delegation.
+- **Dashboard** (`hermclaw/dashboard`): Modularized FastAPI + SPA control center (`127.0.0.1:18790`) with streaming chat, Jarvis voice toggle, Execution Backend switcher, skills, learning graph, memory editor, Kanban/todos/goals, tool runner, artifact preview, virtual pet, and SENTINEL security controls.
 
 ### Key Capabilities
 
-- **Desktop & Browser Automation:** Live screen inspection (`screen_vision`), native mouse/keyboard macros (`computer`), application launching (`app_launcher`), and Playwright browser + Set-of-Mark visual grounding (`browser`, `browser_vision`).
-- **Self-Learning & Second Brain:** Periodic reflection (`hermclaw reflect`), concept graph (`learning_graph`), automatic skill drafting (`skill_growth`, `skill_crystallize`), Hybrid RAG (`rag_search`), and Markdown/Obsidian sync (`knowledge_vault`).
-- **54 Built-in Tools:** File/patch/git/LSP coding tools, DuckDuckGo/Exa/Tavily/Firecrawl/Readability web research, TTS/transcription/media, Kanban/todos/goals/briefings, and Home Assistant / Spotify / Hue / Sonos / Bluetooth integrations. *(Note: `openhue` without a bridge, `sonos`, and `blucli` control actions run in clearly marked `[SIMULATED]` fallback mode until real hardware bridges are configured; `music_generate` falls back to procedural local WAV synthesis if cloud keys are absent.)*
+- **Desktop & Browser Automation:** Live screen inspection (`screen_vision`), native mouse/keyboard/wallpaper macros (`computer`), application launching (`app_launcher`), and Playwright browser + Set-of-Mark visual grounding (`browser`, `browser_vision`).
+- **Self-Learning & Second Brain:** Periodic reflection (`hermclaw reflect`), concept graph (`learning_graph`), automatic skill drafting with semantic dedup (`skill_growth`, `skill_crystallize`), Hybrid RAG (`rag_search`), and Markdown/Obsidian sync (`knowledge_vault`).
+- **56 Built-in Tools:** File/patch/git/LSP coding tools, DuckDuckGo/Exa/Tavily/Firecrawl/Readability web research, TTS/transcription/media, Kanban/todos/goals/briefings, and Home Assistant / Spotify / Hue / Sonos / Bluetooth integrations. *(Note: `openhue` without a bridge, `sonos`, and non-paired `blucli` control actions run in clearly marked `[SIMULATED]` fallback mode until real hardware bridges are configured; `music_generate` falls back to procedural local WAV synthesis if cloud keys are absent.)*
 - **Multi-Provider LLM Support:** Runs locally with Ollama or connects to Anthropic Claude, Google Gemini, OpenAI, Groq, DeepSeek, OpenRouter, NVIDIA NIM, or AWS Bedrock.
 
 ---
@@ -94,7 +94,7 @@ hermclaw doctor --init
 
 ---
 
-## Built-in Tools (54 Registered)
+## Built-in Tools (56 Registered)
 
 ### File, Code & System (14 tools)
 `file_read`, `file_write`, `file_edit`, `list_dir`, `grep_search`, `patch`, `shell`, `code_exec`, `process`, `git`, `lsp`, `system_info`, `app_launcher`, `clipboard`
@@ -108,13 +108,13 @@ hermclaw doctor --init
 ### Media, Voice & Vision (8 tools)
 `vision`, `image_generate`, `video_generate`, `music_generate`, `tts`, `elevenlabs_tts`, `transcribe`, `pdf_read`
 
-### Desktop, Productivity & Delegation (7 tools)
-`computer`, `screen_vision`, `kanban`, `todo`, `goals`, `scheduler`, `briefing`, `notify`, `delegate`
+### Desktop, Productivity & Delegation (11 tools)
+`computer`, `screen_vision`, `kanban`, `todo`, `goals`, `scheduler`, `briefing`, `notify`, `delegate`, `plan_verify`, `playbook`
 
 ### Protocols, Smart Home & Companion (8 tools)
 `twitter_search`, `spotify`, `home_assistant`, `openhue` *(bridge or `[SIMULATED]`)*, `sonos` *(`[SIMULATED]`)*, `blucli` *(Win PnP inspect / `[SIMULATED]`)*, `pet`, `achievements`
 
-*(Core + 9 additional category tools make up all 54 registered tools dynamically routed by `select_tools_for_query`, plus any configured MCP server tools.)*
+*(56 tools registered with `shell_enabled: true`, or 55 with `shell_enabled: false`, dynamically routed by `select_tools_for_query`, plus any configured MCP server tools.)*
 
 ---
 
@@ -153,7 +153,10 @@ Configure up to 14 channels under `body.channels` in `~/.hermclaw/hermclaw.yaml`
 | `hermclaw briefing` | Morning briefing (`--debrief` for evening review) |
 | `hermclaw serve` | Start gateway, enabled channels, scheduler, and `/health` + `/config` API (`:18789`) |
 | `hermclaw dashboard` | Start FastAPI Web Dashboard (`:18790`) |
+| `hermclaw tray` | Launch desktop system tray icon & hotkeys (`Alt+Shift+H` / `Alt+Shift+V`) |
 | `hermclaw mcp-server` | Expose HermClaw tools over MCP stdio |
+| `hermclaw install-cli` | Install global `hermclaw` shim onto user `PATH` |
+| `hermclaw autostart` | Manage login auto-start (`enable`, `disable`, `status`) |
 | `hermclaw doctor` | Health checks (`--init`, `--fix`, `--json`) |
 | `hermclaw setup` | Launch interactive setup wizard |
 | `hermclaw reflect` | Manually run session reflection and skill drafting |
@@ -206,7 +209,7 @@ brain:
 tools:
   shell_enabled: true
   approvals:
-    mode: "off"
+    mode: "smart"
   backend: "local"
   filesystem_scope: "~"
 ```
@@ -218,18 +221,20 @@ tools:
 ```text
 hermclaw/
 ├── hermclaw/
-│   ├── brain/              # AgentLoop, ContextManager, HybridRAG, Reflection, SkillGrowth, Crystallizer, Transports
-│   ├── body/               # Gateway (:18789), 14 Channel adapters, Scheduler, MCP Client/Server, VoiceAssistant
-│   ├── dashboard/          # FastAPI Web Dashboard (:18790), DashboardService, SPA static UI
-│   ├── tools/              # 54 tools & execution backends (local, docker, ssh, stubs)
-│   ├── security/           # Approvals, audit, secret redaction, privacy guard, URL safety
+│   ├── brain/              # AgentLoop, ContextManager, HybridRAG, LocalEmbed, SelfHealing, SkillGrowth, Transports
+│   ├── body/               # Gateway (:18789), 14 Channel adapters, Progress streaming, Scheduler, Tray, Voice
+│   ├── dashboard/          # FastAPI Web Dashboard (:18790), DashboardService + mixins, modular JS SPA
+│   ├── tools/              # 56 tools & execution backends (local+sandbox, docker, ssh, singularity, modal, daytona)
+│   ├── sentinel/           # SENTINEL out-of-loop intent locks, TrustDNA, behavior containment, audit chain
+│   ├── security/           # Approvals, audit, secret redaction, file policy, privacy guard, URL safety
 │   ├── skills/             # SKILL.md loader & registry
 │   ├── plugins/            # Plugin manager & manifest loader
 │   ├── cli.py              # Typer CLI entrypoints
 │   ├── config.py           # Pydantic schema & hot-reloading ConfigWatcher
 │   └── runtime.py          # Profile runtime assembly
-├── docs/                   # Configuration reference, skill authoring & guides
-├── scripts/                # Schema/config helper scripts
+├── docs/                   # Configuration reference, SENTINEL guides & docs
+├── research_paper/         # IEEE-style manuscript & reproducibility notes
+├── scripts/                # Schema helpers & E1-E5 benchmark runner
 ├── tests/                  # Unit, contract, gateway, security, MCP & integration tests
 ├── Dockerfile & docker-compose.yml
 ├── hermclaw.example.yaml

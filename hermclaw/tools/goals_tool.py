@@ -7,7 +7,6 @@ in the system prompt so the agent stays aware of them.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 import uuid
@@ -106,7 +105,7 @@ class GoalsDB:
             "SELECT * FROM goal_logs WHERE goal_id = ? ORDER BY created_at DESC LIMIT 10",
             (goal_id,),
         ).fetchall()
-        result["logs"] = [dict(l) for l in logs]
+        result["logs"] = [dict(row_item) for row_item in logs]
         return result
 
     def active_summary(self) -> str:

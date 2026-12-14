@@ -6,7 +6,6 @@ in SQLite alongside the existing memory store.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 import uuid

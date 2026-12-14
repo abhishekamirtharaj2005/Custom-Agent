@@ -87,7 +87,7 @@ def test_save_config_text_refuses_large_shrink(tmp_path: Path) -> None:
 
 def test_save_config_text_refuses_dropped_agent_block(tmp_path: Path) -> None:
     path = tmp_path / "hermclaw.yaml"
-    original = config.load_config(path)
+    config.load_config(path)
     full_text = path.read_text()
     # same size roughly, but drops the agent: block entirely
     without_agent = "\n".join(line for line in full_text.splitlines() if not line.startswith("agent"))

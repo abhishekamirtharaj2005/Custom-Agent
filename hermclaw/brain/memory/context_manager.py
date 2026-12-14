@@ -30,7 +30,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 import structlog
 
@@ -197,8 +197,6 @@ _TEMPORARY_PATTERNS = [
 
 def classify_memory_importance(event_type: str, content: str, metadata: Optional[dict[str, Any]] = None) -> str:
     """Classify an event into temporary, useful, important, or critical."""
-    content_lower = content.lower()
-
     if any(p.search(content) for p in _CRITICAL_PATTERNS):
         return "critical"
 
@@ -800,7 +798,7 @@ class ContextManager:
         if summarizer_func:
             try:
                 summary = await summarizer_func(working_messages)
-            except Exception as exc:
+            except Exception:
                 summary = f"Execution progressed through {len(working_messages)} actions. Subtask: {state.current_subtask}."
         else:
             summary = f"Completed subtasks: {', '.join(state.completed_tasks[-3:])}. Files: {', '.join(state.files_modified[-3:])}."

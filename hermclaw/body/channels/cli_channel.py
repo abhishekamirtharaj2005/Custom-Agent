@@ -9,7 +9,7 @@ touching the real terminal.
 from __future__ import annotations
 
 import asyncio
-from typing import Awaitable, Callable, Optional, TextIO
+from typing import Awaitable, Callable, Optional
 
 from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth, IncomingMessage, OutgoingMessage
 

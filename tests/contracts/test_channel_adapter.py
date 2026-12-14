@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from hermclaw.body.channels.base import IncomingMessage, OutgoingMessage
+from hermclaw.body.channels.base import OutgoingMessage
 from hermclaw.body.channels.cli_channel import CliChannel
 from hermclaw.body.channels.discord import DiscordChannel
 from hermclaw.body.channels.slack import SlackChannel

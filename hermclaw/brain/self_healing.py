@@ -1298,17 +1298,17 @@ class SelfHealingEngine:
         # Rule 4: Git Repository Not Initialized
         if "not a git repository" in lower_err:
             return (
-                f"• Root Cause: Current working directory is not a Git repository.\n"
-                f"• Recommended Next Action: Run 'git init' using the shell tool or navigate to the correct project root."
+                "• Root Cause: Current working directory is not a Git repository.\n"
+                "• Recommended Next Action: Run 'git init' using the shell tool or navigate to the correct project root."
             )
 
         # Rule 5: File Permission / Access Denied
         if any(p in lower_err for p in ["permission denied", "access is denied", "[errno 13]"]):
             return (
-                f"• Root Cause: File permission or active file lock prevents modification.\n"
-                f"• Recommended Next Action:\n"
-                f"  1. Ensure the file is not currently open in another running process or application.\n"
-                f"  2. If writing a temporary file, write to $env:TEMP or within the active workspace folder."
+                "• Root Cause: File permission or active file lock prevents modification.\n"
+                "• Recommended Next Action:\n"
+                "  1. Ensure the file is not currently open in another running process or application.\n"
+                "  2. If writing a temporary file, write to $env:TEMP or within the active workspace folder."
             )
 
         # Rule 6: Python Syntax Error
@@ -1323,8 +1323,8 @@ class SelfHealingEngine:
         # Rule 7: JSON Parsing Error in arguments
         if "jsondecodeerror" in lower_err or "expecting" in lower_err:
             return (
-                f"• Root Cause: Malformed JSON argument.\n"
-                f"• Recommended Next Action: Ensure all string values are properly escaped and valid JSON format is supplied."
+                "• Root Cause: Malformed JSON argument.\n"
+                "• Recommended Next Action: Ensure all string values are properly escaped and valid JSON format is supplied."
             )
 
         # Rule 8: Port already in use

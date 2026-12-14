@@ -7,7 +7,7 @@ questions like "what model are you?", "list available models", and
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 import structlog
 
@@ -81,7 +81,7 @@ class ModelCatalogTool(ToolABC):
             info = self._catalog.resolve(self._current_model)
             if info:
                 lines = [
-                    f"Currently active model:",
+                    "Currently active model:",
                     f"  Name:           {info.name}",
                     f"  Provider:       {info.provider}",
                     f"  Description:    {info.description}",
@@ -95,7 +95,7 @@ class ModelCatalogTool(ToolABC):
                     lines.append(f"  Input cost:     ${info.input_cost_per_1m:.2f} / 1M tokens")
                     lines.append(f"  Output cost:    ${info.output_cost_per_1m:.2f} / 1M tokens")
                 else:
-                    lines.append(f"  Cost:           Free (local model)")
+                    lines.append("  Cost:           Free (local model)")
                 if info.aliases:
                     lines.append(f"  Aliases:        {', '.join(info.aliases)}")
                 return ToolResult(ok=True, output="\n".join(lines))
@@ -130,7 +130,7 @@ class ModelCatalogTool(ToolABC):
                 lines.append(f"  Input cost:     ${info.input_cost_per_1m:.2f} / 1M tokens")
                 lines.append(f"  Output cost:    ${info.output_cost_per_1m:.2f} / 1M tokens")
             else:
-                lines.append(f"  Cost:           Free (local model)")
+                lines.append("  Cost:           Free (local model)")
             if info.aliases:
                 lines.append(f"  Aliases:        {', '.join(info.aliases)}")
             if info.api_base:

@@ -11,7 +11,6 @@ import colorsys
 import html
 import ipaddress
 import json
-import os
 import platform
 import re
 import shutil

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import platform
 from unittest.mock import MagicMock, patch
 import pytest
 
-from hermclaw.tools.code_exec import ComputerUseTool, ensure_default_desktop
+from hermclaw.tools.code_exec import ComputerUseTool
 from hermclaw.brain.agent_loop import _KEYWORD_TOOLS
 
 
@@ -142,7 +141,7 @@ async def test_keyboard_actions():
 async def test_open_app_and_focus():
     tool = ComputerUseTool()
 
-    with patch("subprocess.Popen") as mock_popen:
+    with patch("subprocess.Popen"):
         # Launch WhatsApp
         res = await tool.execute({"action": "open_app", "target": "whatsapp"})
         assert res.ok is True

@@ -14,7 +14,7 @@ import asyncio
 import json
 import random
 import uuid
-from typing import Any, AsyncIterator, Callable, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 import structlog

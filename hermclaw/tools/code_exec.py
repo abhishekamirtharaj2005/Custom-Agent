@@ -680,7 +680,8 @@ class ComputerUseTool(ToolABC):
                     target.activate()
                 except Exception:
                     try:
-                        import win32gui, win32con
+                        import win32gui
+                        import win32con
                         hwnd = target._hWnd
                         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
                         win32gui.SetForegroundWindow(hwnd)

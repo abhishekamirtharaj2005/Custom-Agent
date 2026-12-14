@@ -20,7 +20,7 @@ Triggered when the live prompt crosses brain.memory.compression_threshold
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Optional
+from typing import Any
 
 import structlog
 

@@ -29,7 +29,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hermclaw.brain.agent_loop import HermclawAgent
 from hermclaw.brain.profiles import ProfileManager
 from hermclaw.brain.swarm import SPECIALIST_PERSONAS
 from hermclaw.brain.transports.fake import FakeTransport, text_response, tool_call_response

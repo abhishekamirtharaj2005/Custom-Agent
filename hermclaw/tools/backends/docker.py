@@ -8,7 +8,6 @@ Hermes Agent's own docs flag against unrestricted sandboxed execution.
 from __future__ import annotations
 
 import asyncio
-import shlex
 from typing import Optional
 
 from hermclaw.sentinel.emergency import track_live_pid, untrack_live_pid

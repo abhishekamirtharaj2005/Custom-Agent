@@ -13,7 +13,7 @@ import os
 import secrets as secretslib
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 from rich.console import Console
@@ -1150,7 +1150,6 @@ def models(ctx: typer.Context) -> None:
 
     catalog = ModelCatalog()
     if ctx.obj["json"]:
-        import json as json_mod
         console.print_json(data=[
             {"name": m.name, "provider": m.provider, "aliases": m.aliases,
              "context_window": m.context_window, "description": m.description}
@@ -1266,7 +1265,7 @@ def dashboard_command(
             if os.environ.get("HERMCLAW_AUTOSTART_QUIET") == "1":
                 return
             if is_hermclaw_dashboard_running(connect_host, port):
-                console.print(f"\n[bold green]✓ HermClaw Web Dashboard is already running in the background![/bold green]")
+                console.print("\n[bold green]✓ HermClaw Web Dashboard is already running in the background![/bold green]")
                 console.print(f"URL: [green]{url}[/green]")
                 console.print(
                     f"Operator Token: [yellow]{dash_token}[/yellow] [dim](also saved in ~/.hermclaw/.env)[/dim]"
@@ -1278,8 +1277,8 @@ def dashboard_command(
                     except Exception:
                         pass
                 console.print(
-                    f"[dim]Tip: Run [cyan]hermclaw dashboard --restart[/cyan] (or [cyan]hermclaw restart[/cyan]) "
-                    f"to reload it, or [cyan]hermclaw stop[/cyan] to stop it.[/dim]\n"
+                    "[dim]Tip: Run [cyan]hermclaw dashboard --restart[/cyan] (or [cyan]hermclaw restart[/cyan]) "
+                    "to reload it, or [cyan]hermclaw stop[/cyan] to stop it.[/dim]\n"
                 )
                 return
             console.print(
@@ -1290,7 +1289,7 @@ def dashboard_command(
 
     app_instance = create_dashboard_app(config_path=config_path, profile=profile)
 
-    console.print(f"\n[bold cyan]🦞 HermClaw Web Dashboard[/bold cyan] is launching!")
+    console.print("\n[bold cyan]🦞 HermClaw Web Dashboard[/bold cyan] is launching!")
     console.print(f"URL: [green]{url}[/green]")
     if os.environ.get("HERMCLAW_AUTOSTART_QUIET") == "1":
         console.print("Operator Token: [dim](stored safely in ~/.hermclaw/.env)[/dim]")
@@ -1515,7 +1514,7 @@ def restart_command(
         return
 
     if start_res.get("ready"):
-        console.print(f"[bold green]✓ HermClaw Web Dashboard restarted in background![/bold green]")
+        console.print("[bold green]✓ HermClaw Web Dashboard restarted in background![/bold green]")
     else:
         console.print(
             "[yellow]HermClaw background restart launched (still warming up). "

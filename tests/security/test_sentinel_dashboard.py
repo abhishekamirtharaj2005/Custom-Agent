@@ -178,7 +178,7 @@ def test_sentinel_rest_and_ws_end_to_end_controls(tmp_path: Path, monkeypatch) -
 
     # 3. Intent lock list & revoke
     locks = client.get("/api/sentinel/intent-locks").json()
-    assert any(l["lock_id"] == lock.lock_id and l["signature_valid"] for l in locks)
+    assert any(lock_row["lock_id"] == lock.lock_id and lock_row["signature_valid"] for lock_row in locks)
     assert client.post(f"/api/sentinel/intent-locks/{lock.lock_id}/revoke").status_code == 200
 
     # 4. Permission rule CRUD

@@ -6,13 +6,12 @@ Requires signal-cli to be installed and configured.
 
 from __future__ import annotations
 
-import json
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 import structlog
 
-from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth, IncomingMessage, OutgoingMessage
+from hermclaw.body.channels.base import ChannelAdapter, ChannelHealth, OutgoingMessage
 
 logger = structlog.get_logger(__name__)
 

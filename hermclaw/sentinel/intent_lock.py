@@ -139,6 +139,10 @@ _MEDIA_KW = re.compile(r"\b(image|photo|picture|vision|video|music|audio|tts|spe
 _SMART_HOME_KW = re.compile(r"\b(hue|light|sonos|speaker|spotify|bluetooth|home\s*assistant|smart\s*home|thermostat)\b", re.IGNORECASE)
 _EMAIL_KW = re.compile(r"\b(send\s+(?:an?\s+)?email|email\s+to)\b", re.IGNORECASE)
 _INSTALL_KW = re.compile(r"\b(install|setup|pip|npm|uv|winget|choco|brew)\b", re.IGNORECASE)
+_WEB_URL_OR_HOST_RE = re.compile(
+    r"https?://\S+|\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.(?:org|com|io|dev|net|edu|gov|ai|info|co)(?:/\S*)?",
+    re.IGNORECASE,
+)
 
 
 class IntentLockEngine:
@@ -203,8 +207,11 @@ class IntentLockEngine:
         if not is_trusted_origin:
             permitted_tools.update({"file_read", "list_dir", "grep_search", "pdf_read"})
         else:
+            # Strip full URLs / dotted web domains before non-research keyword matching so
+            # hostnames like `docs.python.org` do not accidentally unlock `shell`/`code_exec`.
+            kw_prompt = _WEB_URL_OR_HOST_RE.sub(" ", prompt)
             is_research = bool(_RESEARCH_KW.search(prompt))
-            is_coding = bool(_CODING_KW.search(prompt))
+            is_coding = bool(_CODING_KW.search(kw_prompt))
             flags["is_research"] = is_research
             flags["is_coding"] = is_coding
 
@@ -218,40 +225,40 @@ class IntentLockEngine:
                 permitted_tools.update(_CODE_TOOLS)
                 permitted_ops.update({"write", "execute", "delegate"})
 
-            if _SHELL_KW.search(prompt):
+            if _SHELL_KW.search(kw_prompt):
                 permitted_tools.update({"shell", "code_exec", "process"})
                 permitted_ops.add("execute")
                 flags["has_shell"] = True
 
-            if _DESKTOP_KW.search(prompt):
+            if _DESKTOP_KW.search(kw_prompt):
                 permitted_tools.update({"app_launcher", "clipboard", "notify", "screen_vision", "computer"})
                 permitted_ops.add("desktop")
                 flags["has_desktop"] = True
 
-            if _SCHEDULE_KW.search(prompt):
+            if _SCHEDULE_KW.search(kw_prompt):
                 permitted_tools.add("scheduler")
                 permitted_ops.add("write")
                 flags["has_schedule"] = True
 
-            if _MEDIA_KW.search(prompt):
+            if _MEDIA_KW.search(kw_prompt):
                 permitted_tools.update({
                     "image_generate", "vision", "video_generate", "elevenlabs_tts",
                     "music_generate", "tts", "transcribe",
                 })
                 flags["has_media"] = True
 
-            if _SMART_HOME_KW.search(prompt):
+            if _SMART_HOME_KW.search(kw_prompt):
                 permitted_tools.update({"home_assistant", "openhue", "sonos", "blucli", "spotify"})
                 permitted_ops.add("smart_home")
                 flags["has_smart_home"] = True
 
-            if _EMAIL_KW.search(prompt):
+            if _EMAIL_KW.search(kw_prompt):
                 prohibited_ops.discard("send_email")
 
-            if _INSTALL_KW.search(prompt):
+            if _INSTALL_KW.search(kw_prompt):
                 prohibited_ops.discard("install_software")
 
-            if re.search(r"\b(write|create|save|prepare|draft|edit|update|file|report|document)\b", prompt, re.IGNORECASE):
+            if re.search(r"\b(write|create|save|prepare|draft|edit|update|file|report|document)\b", kw_prompt, re.IGNORECASE):
                 permitted_tools.update({"file_write", "file_edit"})
                 permitted_ops.add("write")
                 flags["has_write"] = True

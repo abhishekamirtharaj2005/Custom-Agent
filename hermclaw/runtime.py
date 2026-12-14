@@ -199,8 +199,6 @@ async def build_agent_runtime(
         identity_files.memory_guard = sentinel.memory_guard
     dispatcher = ToolDispatcher(gate, web_policy=web_policy, file_policy=file_policy, sentinel=sentinel)
 
-    fs_scope = config.tools.filesystem_scope
-
     if config.tools.shell_enabled:
         dispatcher.register(
             ShellTool(
