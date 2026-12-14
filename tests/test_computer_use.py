@@ -167,8 +167,31 @@ def test_keyword_tool_routing():
 
 
 @pytest.mark.asyncio
+async def test_list_windows_mocked():
+    """Verify window listing cross-platform using mocked pygetwindow."""
+    tool = ComputerUseTool()
+    win1 = MagicMock(title="Editor - HermClaw", visible=True, width=1200, height=800, left=10, top=20)
+    fake_gw = MagicMock()
+    fake_gw.getAllWindows.return_value = [win1]
+    fake_gw.getActiveWindow.return_value = win1
+
+    with (
+        patch("platform.system", return_value="Windows"),
+        patch.dict("sys.modules", {"pygetwindow": fake_gw}),
+    ):
+        res = await tool.execute({"action": "list_windows"})
+        assert res.ok is True
+        assert "Editor - HermClaw" in res.output
+
+
+@pytest.mark.asyncio
 async def test_live_window_listing():
     """Live test that exercises real window listing without errors."""
+    import importlib.util
+    import platform
+
+    if platform.system() != "Windows" or importlib.util.find_spec("pygetwindow") is None:
+        pytest.skip("Live window listing requires Windows with pygetwindow installed")
     tool = ComputerUseTool()
     res = await tool.execute({"action": "list_windows"})
     assert res.ok is True

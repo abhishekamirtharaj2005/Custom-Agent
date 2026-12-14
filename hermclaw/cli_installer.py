@@ -137,7 +137,9 @@ def is_safe_workspace_cwd(path: Optional[Path] = None) -> bool:
             if norm == sys_prefix or norm.startswith(f"{sys_prefix}/"):
                 return False
     else:
-        for sys_prefix in ("/bin", "/sbin", "/usr", "/etc", "/var", "/tmp", "/System"):
+        if norm in ("/tmp", "/private/tmp"):
+            return False
+        for sys_prefix in ("/bin", "/sbin", "/usr", "/etc", "/var", "/System"):
             if norm == sys_prefix.lower() or norm.startswith(f"{sys_prefix.lower()}/"):
                 return False
     return True

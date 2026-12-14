@@ -169,7 +169,7 @@ async def test_computer_set_wallpaper_normalizes_webp_and_blocks_protected(
         )
     )
     monkeypatch.setattr(platform, "system", lambda: "Windows")
-    with patch("ctypes.WinDLL", return_value=fake_user32):
+    with patch("ctypes.WinDLL", create=True, return_value=fake_user32):
         res = await comp.execute({"action": "set_wallpaper", "path": str(webp_img)})
 
     assert res.ok is True
@@ -267,7 +267,7 @@ async def test_telegram_two_step_photo_then_set_wallpaper_end_to_end(
         SystemParametersInfoW=lambda action, u, p, f: win_calls.append(str(p)) or 1
     )
     monkeypatch.setattr(platform, "system", lambda: "Windows")
-    with patch("ctypes.WinDLL", return_value=fake_user32):
+    with patch("ctypes.WinDLL", create=True, return_value=fake_user32):
         await on_receive(
             IncomingMessage(channel="telegram", external_user_id="777", text="set it as wallpaper")
         )

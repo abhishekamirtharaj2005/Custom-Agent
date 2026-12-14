@@ -360,6 +360,13 @@ class ComputerUseTool(ToolABC):
             except Exception as exc:
                 return ToolResult(ok=False, output="", error=f"Set wallpaper failed: {exc}")
 
+        if action == "focus_window":
+            return self._focus_window(args.get("title", ""))
+        if action == "list_windows":
+            return self._list_windows()
+        if action == "open_app":
+            return self._open_app(args.get("target", ""))
+
         try:
             import pyautogui
             pyautogui.FAILSAFE = True
@@ -422,12 +429,6 @@ class ComputerUseTool(ToolABC):
                 return self._key(pyautogui, args.get("key", "enter"))
             elif action == "hotkey":
                 return self._hotkey(pyautogui, args.get("keys") or args.get("key", ""))
-            elif action == "focus_window":
-                return self._focus_window(args.get("title", ""))
-            elif action == "list_windows":
-                return self._list_windows()
-            elif action == "open_app":
-                return self._open_app(args.get("target", ""))
             else:
                 return ToolResult(ok=False, output="", error=f"Unknown action: {action}")
         except Exception as exc:
