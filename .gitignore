@@ -81,6 +81,9 @@ fullpage_*.png
 viewport_*.png
 screenshots/
 generated_images/
+inbox/
+inbound_media/
+tray_icon.ico
 
 # Caches / package managers
 .cache/

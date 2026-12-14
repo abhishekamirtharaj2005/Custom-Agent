@@ -11,8 +11,10 @@ Falls back to keyword search (FTS5) if no embedding provider is available.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import math
+import os
 import sqlite3
 import time
 import uuid
@@ -22,6 +24,7 @@ from typing import Any, Optional
 import httpx
 import structlog
 
+from hermclaw.brain.memory.local_embed import local_semantic_embed
 from hermclaw.sentinel.models import compute_integrity_hash
 from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
 
@@ -68,29 +71,35 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
 
 
 class VectorMemory:
-    """Semantic memory store with vector similarity search."""
+    """Semantic memory store with multi-backend & zero-server local vector search."""
 
-    def __init__(self, db_path: Path, embedding_provider: str = "ollama", chat_model_name: str = "gemma4:12b") -> None:
+    def __init__(self, db_path: Path, embedding_provider: str = "auto", chat_model_name: str = "gemma4:12b") -> None:
         self._db = sqlite3.connect(str(db_path))
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_VECTOR_SCHEMA)
         self._ensure_provenance_columns()
         try:
-            import os
             os.chmod(db_path, 0o600)
         except OSError:
             pass
         self.memory_guard: Optional[Any] = None
         self.profile: str = "default"
-        self._embedding_provider = embedding_provider
-        self._embedding_model = "nomic-embed-text" if embedding_provider == "ollama" else "text-embedding-3-small"
+        self._embedding_provider = (embedding_provider or "auto").lower()
+        self._embedding_model = (
+            "nomic-embed-text"
+            if self._embedding_provider in ("ollama", "auto")
+            else ("text-embedding-004" if self._embedding_provider == "gemini" else "text-embedding-3-small")
+        )
         self._chat_model_name = chat_model_name  # fallback model for embeddings
-        self._embed_warned = False  # only warn once about embedding failures
+        self._embed_warned = False  # only warn once about external embedding fallback
+        self._ollama_retry_after: float = 0.0
+        self._fastembed_model: Any = None
+        self._last_embedding_backend: str = "local-semantic"
         self._http_client: Optional[httpx.AsyncClient] = None
 
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
-            self._http_client = httpx.AsyncClient(timeout=20.0)
+            self._http_client = httpx.AsyncClient(timeout=2.0)
         return self._http_client
 
     def _ensure_provenance_columns(self) -> None:
@@ -113,18 +122,78 @@ class VectorMemory:
             self._http_client = None
         self._db.close()
 
+    async def _fastembed_embed(self, text: str) -> list[float]:
+        def _run() -> list[float]:
+            from fastembed import TextEmbedding  # type: ignore[import-not-found]
+
+            if self._fastembed_model is None:
+                self._fastembed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
+            emb = next(iter(self._fastembed_model.embed([text])))
+            return [float(x) for x in emb.tolist()]
+
+        return await asyncio.to_thread(_run)
+
+    async def _gemini_embed(self, text: str) -> list[float]:
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("GEMINI_API_KEY not set")
+        client = self._get_http_client()
+        model = self._embedding_model if "embedding" in self._embedding_model else "text-embedding-004"
+        resp = await client.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent",
+            headers={"x-goog-api-key": api_key},
+            json={"content": {"parts": [{"text": text[:6000]}]}},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        vals = (resp.json().get("embedding") or {}).get("values") or []
+        if not vals:
+            raise RuntimeError("Empty Gemini embedding response")
+        return [float(x) for x in vals]
+
     async def _get_embedding(self, text: str) -> Optional[list[float]]:
-        """Get embedding vector for text."""
+        """Get dense embedding vector via external provider or zero-server local fallback."""
+        provider = self._embedding_provider
         try:
-            if self._embedding_provider == "ollama":
-                return await self._ollama_embed(text)
-            elif self._embedding_provider == "openai":
-                return await self._openai_embed(text)
+            if provider == "local":
+                self._last_embedding_backend = "local-semantic"
+                return local_semantic_embed(text)
+            if provider == "fastembed":
+                vec = await self._fastembed_embed(text)
+                self._last_embedding_backend = "fastembed"
+                return vec
+            if provider == "openai":
+                vec = await self._openai_embed(text)
+                self._last_embedding_backend = "openai"
+                return vec
+            if provider == "gemini":
+                vec = await self._gemini_embed(text)
+                self._last_embedding_backend = "gemini"
+                return vec
+            if provider in ("auto", "ollama"):
+                if provider == "auto" and importlib.util.find_spec("fastembed") is not None:
+                    try:
+                        vec = await self._fastembed_embed(text)
+                        self._last_embedding_backend = "fastembed"
+                        return vec
+                    except Exception:
+                        pass
+                if time.monotonic() >= self._ollama_retry_after:
+                    try:
+                        vec = await self._ollama_embed(text)
+                        self._last_embedding_backend = "ollama"
+                        return vec
+                    except Exception as exc:
+                        self._ollama_retry_after = time.monotonic() + 60.0
+                        if not self._embed_warned:
+                            logger.info("vector_memory.using_local_semantic_embeddings", reason=str(exc)[:100])
+                            self._embed_warned = True
         except Exception as exc:
             if not self._embed_warned:
-                logger.info("vector_memory.using_keyword_fallback", reason=str(exc)[:100])
+                logger.info("vector_memory.using_local_semantic_embeddings", reason=str(exc)[:100])
                 self._embed_warned = True
-        return None
+        self._last_embedding_backend = "local-semantic"
+        return local_semantic_embed(text)
 
     async def _ollama_embed(self, text: str) -> list[float]:
         client = self._get_http_client()
@@ -231,14 +300,45 @@ class VectorMemory:
         return mid
 
     async def search(self, query: str, limit: int = 5, category: Optional[str] = None) -> list[dict]:
-        """Search memories semantically (vector) or by keyword (FTS5 fallback), filtering poisoned entries."""
+        """Hybrid search blending vector cosine similarity and FTS5 keyword relevance."""
         query_embedding = await self._get_embedding(query)
+        vec_rows = self._vector_search(query_embedding, limit * 2, category) if query_embedding else []
+        kw_rows = self._keyword_search(query, limit * 2, category)
 
-        if query_embedding:
-            raw = self._vector_search(query_embedding, limit * 2, category)
-        else:
-            raw = self._keyword_search(query, limit * 2, category)
+        merged: dict[str, dict] = {}
+        for item in vec_rows:
+            mid = str(item["id"])
+            vec_score = float(item.get("similarity") or 0.0)
+            copied = dict(item)
+            copied["_vec"] = vec_score
+            copied["_kw"] = 0.0
+            merged[mid] = copied
 
+        for rank, item in enumerate(kw_rows):
+            mid = str(item["id"])
+            kw_score = 1.0 / (1.0 + rank)
+            if mid in merged:
+                merged[mid]["_kw"] = kw_score
+            else:
+                copied = dict(item)
+                copied["_vec"] = 0.0
+                copied["_kw"] = kw_score
+                merged[mid] = copied
+
+        raw: list[dict] = []
+        for entry in merged.values():
+            vec_s = entry.pop("_vec", 0.0)
+            kw_s = entry.pop("_kw", 0.0)
+            if vec_s > 0.0 and kw_s > 0.0:
+                score = (0.65 * vec_s) + (0.35 * kw_s)
+            else:
+                score = vec_s if vec_s > 0.0 else (kw_s * 0.6)
+            if score < 0.08:
+                continue
+            entry["similarity"] = round(score, 4)
+            raw.append(entry)
+
+        raw.sort(key=lambda r: float(r.get("similarity") or 0.0), reverse=True)
         if self.memory_guard is not None:
             raw = self.memory_guard.filter_retrieved_memories(raw, text_key="content")
         return raw[:limit]
@@ -354,6 +454,8 @@ class VectorMemory:
         return {
             "total_memories": total,
             "with_embeddings": with_vectors,
+            "embedding_provider": self._embedding_provider,
+            "embedding_backend": self._last_embedding_backend,
             "categories": [r["category"] for r in categories],
         }
 

@@ -55,17 +55,29 @@ def parse_duration(text: str) -> int:
     return seconds
 
 
+def resolve_heartbeat_config(
+    channel_default: Any,
+    profile_override: Optional[Any] = None,
+    channel_override: Optional[Any] = None,
+    account_override: Optional[Any] = None,
+) -> Any:
+    """Return the highest-precedence HeartbeatConfig object across tiers.
+
+    Precedence: per-account > per-channel > profile > global default.
+    """
+    for cfg in (account_override, channel_override, profile_override, channel_default):
+        if cfg is not None:
+            return cfg
+    return channel_default
+
+
 def resolve_heartbeat_interval_s(
     channel_default: Any,
     profile_override: Optional[Any] = None,
     channel_override: Optional[Any] = None,
     account_override: Optional[Any] = None,
 ) -> int:
-    """Precedence: per-account > per-channel > profile > global default >
-    built-in fallback. Only the global tier (body.scheduler.heartbeat) is
-    populated by Hermclaw's current config schema; the per-channel and
-    per-account parameters are accepted as forward-compatible hooks for a
-    future config extension -- see MERGE_DECISIONS.md."""
+    """Precedence: per-account > per-channel > profile > global default > built-in fallback."""
     for cfg in (account_override, channel_override, profile_override, channel_default):
         if cfg is not None and getattr(cfg, "every", None):
             return parse_duration(cfg.every)
@@ -108,15 +120,35 @@ class HermclawScheduler:
         if self._scheduler.running:
             self._scheduler.shutdown(wait=False)
 
-    def register_profile(self, runtime: ProfileRuntime, heartbeat_config: Any, jobs: list[Any]) -> None:
+    def register_profile(
+        self,
+        runtime: ProfileRuntime,
+        heartbeat_config: Any,
+        jobs: list[Any],
+        *,
+        profile_override: Optional[Any] = None,
+        channel_override: Optional[Any] = None,
+        account_override: Optional[Any] = None,
+    ) -> None:
         self._profiles[runtime.profile] = runtime
         hb_id = f"heartbeat:{runtime.profile}"
+        active_hb = resolve_heartbeat_config(
+            heartbeat_config,
+            profile_override=profile_override,
+            channel_override=channel_override,
+            account_override=account_override,
+        )
 
-        if heartbeat_config.enabled:
-            interval_s = resolve_heartbeat_interval_s(heartbeat_config)
+        if active_hb is not None and active_hb.enabled:
+            interval_s = resolve_heartbeat_interval_s(
+                heartbeat_config,
+                profile_override=profile_override,
+                channel_override=channel_override,
+                account_override=account_override,
+            )
             self._scheduler.add_job(
                 self._run_heartbeat, "interval", seconds=interval_s,
-                args=[runtime.profile, heartbeat_config], id=hb_id, replace_existing=True,
+                args=[runtime.profile, active_hb], id=hb_id, replace_existing=True,
             )
             self._heartbeat_job_ids[runtime.profile] = hb_id
         else:

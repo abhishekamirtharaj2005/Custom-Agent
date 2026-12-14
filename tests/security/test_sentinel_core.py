@@ -629,3 +629,47 @@ async def test_self_healing_auto_installs_missing_packages_and_software(
         assert "evil_pkg" not in installed
     finally:
         gw.store.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_wires_smart_classifier_and_benign_intent_verbs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hermclaw.config import HermclawConfig, load_config
+    from hermclaw.runtime import build_agent_runtime
+
+    monkeypatch.setenv("HERMCLAW_HOME", str(tmp_path / ".hc"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-real-looking-demo-key-12345")
+    cfg_path = tmp_path / ".hc" / "hermclaw.yaml"
+    cfg = load_config(cfg_path).config
+    cfg = HermclawConfig.model_validate({
+        **cfg.model_dump(by_alias=True),
+        "tools": {**cfg.tools.model_dump(), "approvals": {"mode": "smart"}},
+    })
+
+    rt = await build_agent_runtime("default", cfg)
+    try:
+        assert getattr(rt.tool_dispatcher._approval_gate, "_smart_classifier", None) is not None
+        assert getattr(rt.sentinel, "_legacy_smart_classifier", None) is not None
+
+        # Everyday benign verbs permit shell/execute naturally inside IntentLock
+        ctx = ExecutionContext(
+            principal_id="owner:local",
+            agent_id="primary",
+            profile="default",
+            session_id="s_intent_1",
+            task_id="t_intent_1",
+            channel="web-dashboard",
+            source_trust=TrustLevel.USER_AUTHORIZED,
+        )
+        for benign_prompt in ("Convert clip.mp4 to mp3", "Resize poster.png to 800x600", "Bundle dist artifacts"):
+            lock = rt.sentinel.begin_task_lock(
+                user_prompt=benign_prompt,
+                context=ctx,
+                workspace=str(rt.paths.workspace_dir),
+                registered_tools=list(rt.tool_dispatcher._tools.keys()),
+            )
+            assert "shell" in lock.permitted_tools
+            assert "execute" in lock.permitted_operations
+    finally:
+        await rt.aclose()

@@ -956,7 +956,7 @@ class BluetoothTool(ToolABC):
         action = args.get("action", "list_devices")
         device_id = args.get("device_id", "")
 
-        # Cross-platform native Bluetooth CLI (Linux bluetoothctl / macOS blueutil & system_profiler)
+        # Cross-platform native Bluetooth bridge (Linux bluetoothctl / macOS blueutil / Windows PnP)
         cli_res = await run_bluetooth_cli(action, device_id)
         if cli_res is not None:
             if cli_res.get("ok"):
@@ -967,35 +967,7 @@ class BluetoothTool(ToolABC):
                 )
             return ToolResult(ok=False, output="", error=cli_res.get("error", "Bluetooth CLI error."))
 
-        # Windows PowerShell Get-PnpDevice inspection (async so event loop stays responsive)
-        if os.name == "nt":
-            try:
-                ps_cmd = 'Get-PnpDevice -Class Bluetooth | Select-Object -Property FriendlyName, Status, InstanceId | Format-Table -AutoSize'
-                proc = await asyncio.create_subprocess_exec(
-                    "powershell", "-NoProfile", "-Command", ps_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
-                out = (stdout_b or b"").decode(errors="replace").strip()
-                if proc.returncode == 0 and out:
-                    if action in ("scan", "list_devices"):
-                        return ToolResult(ok=True, output=f"📡 Bluetooth Devices (Windows PnP):\n{out}")
-                    elif action in ("connect", "disconnect", "pair"):
-                        return ToolResult(
-                            ok=True,
-                            output=f"[SIMULATED — Windows PnP inspection is read-only] 📡 Bluetooth {action} request for '{device_id}' simulated",
-                            metadata={"simulated": True},
-                        )
-                    elif action == "device_info":
-                        matching = [line for line in out.splitlines() if device_id.lower() in line.lower()]
-                        if matching:
-                            return ToolResult(ok=True, output="\n".join(matching))
-                        return ToolResult(ok=True, output=f"Device '{device_id}' found in system registry.")
-            except Exception:
-                pass
-
-        # Fallback / cross-platform simulated response
+        # Fallback / cross-platform simulated response when no hardware adapter exists
         sim_meta = {"simulated": True}
         notice = "[SIMULATED — No Bluetooth control CLI/adapter active]"
         if action in ("scan", "list_devices"):

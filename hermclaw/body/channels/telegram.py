@@ -14,6 +14,8 @@ import asyncio
 import contextlib
 import inspect
 import os
+import re
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -30,6 +32,7 @@ from hermclaw.body.channels.telegram_network import (
     platform_httpx_limits,
     resolve_telegram_proxy_url,
 )
+from hermclaw.config import hermclaw_home
 
 logger = structlog.get_logger(__name__)
 
@@ -128,16 +131,126 @@ class TelegramChannel(ChannelAdapter):
             .build()
         )
 
+    @staticmethod
+    def _pick_telegram_attachment(message: Any) -> tuple[Any, str]:
+        """Select the highest-priority downloadable attachment and file extension from a Telegram message."""
+        from hermclaw.tools.media_utils import ALLOWED_INBOUND_EXTENSIONS, IMAGE_EXTENSIONS
+
+        mime_to_ext = {
+            "image/jpeg": ".jpg",
+            "image/png": ".png",
+            "image/webp": ".webp",
+            "image/gif": ".gif",
+            "image/bmp": ".bmp",
+            "audio/ogg": ".ogg",
+            "audio/opus": ".ogg",
+            "audio/mpeg": ".mp3",
+            "audio/mp3": ".mp3",
+            "audio/mp4": ".m4a",
+            "audio/x-m4a": ".m4a",
+            "audio/wav": ".wav",
+            "audio/x-wav": ".wav",
+            "audio/flac": ".flac",
+            "audio/aac": ".aac",
+            "audio/webm": ".webm",
+            "application/pdf": ".pdf",
+            "text/plain": ".txt",
+            "text/markdown": ".md",
+            "text/csv": ".csv",
+            "application/json": ".json",
+        }
+
+        photos = getattr(message, "photo", None)
+        if isinstance(photos, (list, tuple)) and len(photos) > 0:
+            return photos[-1], ".jpg"
+
+        voice = getattr(message, "voice", None)
+        if voice is not None:
+            mime = str(getattr(voice, "mime_type", "") or "").lower()
+            return voice, mime_to_ext.get(mime, ".ogg")
+
+        audio = getattr(message, "audio", None)
+        if audio is not None:
+            mime = str(getattr(audio, "mime_type", "") or "").lower()
+            name = str(getattr(audio, "file_name", "") or "")
+            ext = Path(name).suffix.lower()
+            if ext in ALLOWED_INBOUND_EXTENSIONS:
+                return audio, ext
+            return audio, mime_to_ext.get(mime, ".mp3")
+
+        doc = getattr(message, "document", None)
+        if doc is not None:
+            mime = str(getattr(doc, "mime_type", "") or "").lower()
+            doc_name = str(getattr(doc, "file_name", "") or "")
+            doc_ext = Path(doc_name).suffix.lower()
+            if doc_ext in ALLOWED_INBOUND_EXTENSIONS:
+                return doc, doc_ext
+            if mime in mime_to_ext:
+                return doc, mime_to_ext[mime]
+            if mime.startswith("image/"):
+                guessed = f".{mime.split('/', 1)[1].split(';', 1)[0]}"
+                return doc, guessed if guessed in IMAGE_EXTENSIONS else ".jpg"
+            if mime.startswith("audio/"):
+                return doc, ".mp3"
+            if mime.startswith("text/"):
+                return doc, ".txt"
+
+        return None, ""
+
+    async def _download_inbound_media(self, message: Any, chat_id: str) -> list[str]:
+        """Download Telegram photo, voice note, audio, or supported document attachments."""
+        from hermclaw.tools.media_utils import build_inbox_attachment_path
+
+        target_obj, ext = self._pick_telegram_attachment(message)
+        if target_obj is None:
+            return []
+
+        file_size = int(getattr(target_obj, "file_size", 0) or 0)
+        if file_size > 25 * 1024 * 1024:
+            logger.warning("telegram.inbound_media_too_large", chat_id=chat_id, bytes=file_size)
+            return []
+
+        try:
+            tg_file = None
+            get_file_fn = getattr(target_obj, "get_file", None)
+            if callable(get_file_fn):
+                tg_file = await get_file_fn()
+            elif self._application is not None and getattr(getattr(self._application, "bot", None), "get_file", None):
+                file_id = getattr(target_obj, "file_id", None)
+                if file_id:
+                    tg_file = await self._application.bot.get_file(file_id)
+            if tg_file is None:
+                return []
+
+            dest = build_inbox_attachment_path("telegram", chat_id, ext, home_dir=hermclaw_home())
+
+            dl_drive = getattr(tg_file, "download_to_drive", None)
+            dl_bytes = getattr(tg_file, "download_as_bytearray", None)
+            if callable(dl_drive):
+                await dl_drive(custom_path=dest)
+            elif callable(dl_bytes):
+                raw_bytes = await dl_bytes()
+                dest.write_bytes(bytes(raw_bytes))
+            else:
+                return []
+
+            if dest.is_file():
+                logger.info("telegram.inbound_media_saved", chat_id=chat_id, path=str(dest))
+                return [str(dest.resolve())]
+        except Exception as exc:
+            logger.warning("telegram.inbound_media_download_failed", chat_id=chat_id, error=str(exc))
+        return []
+
     async def _handle_update(self, update: Any, context: Any) -> None:
         message = getattr(update, "message", None) or getattr(update, "effective_message", None)
-        raw_text = getattr(message, "text", None) or getattr(message, "caption", None) if message is not None else None
-        if message is None or not raw_text:
+        if message is None:
             return
-        text = str(raw_text).strip()
+        raw_text = getattr(message, "text", None) or getattr(message, "caption", None)
+        text = str(raw_text or "").strip()
         if text.startswith("/start"):
             if callable(getattr(message, "reply_text", None)):
                 await message.reply_text(
-                    "👋 Connected to Hermclaw! Send me any message to chat with your AI agent.\n"
+                    "👋 Connected to Hermclaw! Send me any message or image to chat with your AI agent.\n"
                     "Useful commands: /new (fresh session), /status, /help"
                 )
             return
@@ -145,7 +258,18 @@ class TelegramChannel(ChannelAdapter):
         if chat is None:
             return
         chat_id = str(chat.id)
-        await self._emit(IncomingMessage(channel="telegram", external_user_id=chat_id, text=text, raw=update))
+        media_paths = await self._download_inbound_media(message, chat_id)
+        if not text and not media_paths:
+            return
+        await self._emit(
+            IncomingMessage(
+                channel="telegram",
+                external_user_id=chat_id,
+                text=text,
+                raw=update,
+                media_paths=media_paths,
+            )
+        )
 
     async def _delete_webhook_best_effort(self) -> None:
         if self._application is None or getattr(self._application, "bot", None) is None:
@@ -258,7 +382,12 @@ class TelegramChannel(ChannelAdapter):
         if self._application is None:
             self._application = await self._build_application_async()
 
-        self._application.add_handler(MessageHandler(filters.TEXT, self._handle_update))
+        self._application.add_handler(
+            MessageHandler(
+                filters.TEXT | filters.PHOTO | filters.Document.ALL | filters.VOICE | filters.AUDIO,
+                self._handle_update,
+            )
+        )
 
         # Resilient initialize() retry ladder (only retries network errors on real PTB Application)
         max_attempts = 1 if custom_app else 4
@@ -323,6 +452,45 @@ class TelegramChannel(ChannelAdapter):
             return
         with contextlib.suppress(Exception):
             await bot.send_chat_action(chat_id=normalize_telegram_chat_id(chat_id), action="typing")
+
+    async def send_progress_handle(self, reply_to: str, initial_text: str) -> Optional[str]:
+        if self._application is None:
+            return None
+        bot = getattr(self._application, "bot", None)
+        send_fn = getattr(bot, "send_message", None)
+        if not callable(send_fn):
+            return None
+        target = normalize_telegram_chat_id(reply_to)
+        with contextlib.suppress(Exception):
+            sent = await send_fn(chat_id=target, text=initial_text[:4000])
+            msg_id = getattr(sent, "message_id", None)
+            if msg_id is not None:
+                return str(msg_id)
+        return None
+
+    async def update_progress_handle(self, reply_to: str, handle: str, text: str) -> bool:
+        if self._application is None:
+            return False
+        bot = getattr(self._application, "bot", None)
+        edit_fn = getattr(bot, "edit_message_text", None)
+        if not callable(edit_fn):
+            return False
+        target = normalize_telegram_chat_id(reply_to)
+        try:
+            await edit_fn(chat_id=target, message_id=int(handle), text=text[:4000])
+            return True
+        except Exception:
+            return False
+
+    async def delete_progress_handle(self, reply_to: str, handle: str) -> None:
+        if self._application is None:
+            return
+        bot = getattr(self._application, "bot", None)
+        del_fn = getattr(bot, "delete_message", None)
+        if callable(del_fn):
+            target = normalize_telegram_chat_id(reply_to)
+            with contextlib.suppress(Exception):
+                await del_fn(chat_id=target, message_id=int(handle))
 
     async def send(self, message: OutgoingMessage) -> None:
         if self._application is None:

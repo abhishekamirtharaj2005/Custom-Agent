@@ -335,6 +335,7 @@
                 <select id="chat-model-select" class="model-picker-select" title="Switch Model">
                   <option value="gemma4:12b">gemma4:12b (Ollama)</option>
                 </select>
+                <button class="btn btn-sm btn-outline" id="btn-voice-jarvis" type="button" title="Toggle hands-free Jarvis voice assistant">🎙️ Jarvis: Off</button>
                 <button class="btn btn-sm btn-outline" id="btn-voice-autospeak" type="button" title="Toggle Auto-Speak replies">🔊 Auto-Speak: Off</button>
                 <button class="btn btn-sm btn-danger-ghost hidden" id="btn-voice-stop" type="button" title="Stop speaking (barge-in)">⏹ Stop Audio</button>
                 <button class="btn btn-sm btn-outline" id="btn-export-session" title="Export session to JSON">Export</button>
@@ -1222,6 +1223,52 @@
             <div class="engine-buttons-wrap">
               <span id="fileaccess-toast" class="text-xs text-cyan hidden"></span>
               <button type="button" class="btn-cyber btn-primary-solid" id="btn-save-fileaccess-config">Save File Access Settings</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Execution Sandbox & Backend Card -->
+        <div class="ai-engine-config-card" id="card-execution-backend" style="margin-bottom: 1.5rem;">
+          <div class="ai-engine-header" style="flex-wrap:wrap; gap:0.75rem;">
+            <div class="ai-engine-title-wrap">
+              <span class="ai-engine-icon" style="background: rgba(168,85,247,0.14); border: 1px solid rgba(168,85,247,0.35); border-radius: 10px; width: 40px; height: 40px; display:flex; align-items:center; justify-content:center; font-size:1.25rem;">
+                📦
+              </span>
+              <div>
+                <h3 class="ai-engine-title">Command Execution Sandbox Backend</h3>
+                <span class="engine-field-desc">Choose where shell commands execute: isolated local OS process-tree guard (<code>local</code>), hardened Docker container (<code>docker</code>), SSH, or cloud sandboxes.</span>
+              </div>
+            </div>
+            <span class="badge" id="exec-backend-badge">LOCAL SANDBOX</span>
+          </div>
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; margin-top: 0.9rem;">
+            <div>
+              <label class="engine-field-label" for="exec-backend-select">Execution Backend</label>
+              <select id="exec-backend-select" class="form-control">
+                <option value="local">local (OS Job Sandbox — Fast Default)</option>
+                <option value="docker">docker (Hardened Isolated Container)</option>
+                <option value="ssh">ssh (Remote Host)</option>
+                <option value="singularity">singularity (Apptainer Container)</option>
+                <option value="modal">modal (Modal Cloud Sandbox)</option>
+                <option value="daytona">daytona (Daytona Cloud Workspace)</option>
+              </select>
+            </div>
+            <div>
+              <label class="engine-field-label" for="exec-docker-image">Docker Image</label>
+              <input type="text" id="exec-docker-image" class="engine-input" value="python:3.11-slim" placeholder="python:3.11-slim" />
+            </div>
+            <div>
+              <label class="engine-field-label" for="exec-docker-network">Docker Network</label>
+              <select id="exec-docker-network" class="form-control">
+                <option value="none">none (No Internet — Safest)</option>
+                <option value="bridge">bridge (Internet Allowed)</option>
+              </select>
+            </div>
+          </div>
+          <div class="engine-actions-bar" style="margin-top:0.85rem;">
+            <span class="text-xs text-muted font-mono" id="exec-backend-meta">Checking local &amp; container sandbox readiness...</span>
+            <div class="engine-buttons-wrap">
+              <button type="button" class="btn-cyber btn-primary-solid" id="btn-save-exec-backend">Save Execution Backend</button>
             </div>
           </div>
         </div>

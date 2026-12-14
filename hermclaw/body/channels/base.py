@@ -21,6 +21,7 @@ class IncomingMessage:
     text: str
     account: Optional[str] = None  # which configured account/bot this arrived on, for multi-identity setups
     raw: Any = None
+    media_paths: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -61,6 +62,18 @@ class ChannelAdapter(ABC):
     def health(self) -> ChannelHealth:
         """Synchronous, side-effect-free status check -- used by
         `hermclaw doctor` and the gateway's /status endpoint."""
+
+    async def send_progress_handle(self, reply_to: str, initial_text: str) -> Optional[str]:
+        """Optionally send an editable status message and return its handle."""
+        return None
+
+    async def update_progress_handle(self, reply_to: str, handle: str, text: str) -> bool:
+        """Optionally update a previously created status message in place."""
+        return False
+
+    async def delete_progress_handle(self, reply_to: str, handle: str) -> None:
+        """Optionally delete a temporary progress message once the final reply is ready."""
+        return None
 
     async def _emit(self, message: IncomingMessage) -> None:
         """Adapters call this from their platform-specific event handlers

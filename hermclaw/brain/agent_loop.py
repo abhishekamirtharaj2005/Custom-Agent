@@ -31,6 +31,8 @@ from hermclaw.tools.base import ToolDispatcher, ToolResult
 logger = structlog.get_logger(__name__)
 
 DEFAULT_MAX_TOOL_ITERATIONS = 0  # 0 or None means unlimited tool iterations per turn
+DEFAULT_MAX_RECOVERY_NUDGES = 4
+MAX_TOOL_RESULT = 4000
 
 
 # ---------------------------------------------------------------------------
@@ -52,6 +54,47 @@ def tool_use_block(tc: ToolCallRequest) -> dict[str, Any]:
     return block
 
 
+def _head_tail_slice(text: str, max_chars: int, note: str = "preserved head + tail") -> str:
+    """Keep both the beginning and ending of oversized text within *max_chars*."""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 80:
+        return text[-max_chars:]
+    head_len = min(1200, max(120, max_chars // 3))
+    prelim_omitted = max(1, len(text) - max_chars)
+    marker = f"\n\n... [{prelim_omitted} chars omitted — {note}] ...\n\n"
+    tail_len = max(120, max_chars - head_len - len(marker))
+    omitted = max(1, len(text) - head_len - tail_len)
+    marker = f"\n\n... [{omitted} chars omitted — {note}] ...\n\n"
+    return f"{text[:head_len]}{marker}{text[-tail_len:]}"
+
+
+def _compact_error_summary(err_text: str, max_len: int = 450) -> str:
+    """Summarize a tool failure while preserving self-healing diagnosis or trailing root cause."""
+    cleaned = (err_text or "Tool execution failed").strip()
+    if len(cleaned) <= max_len:
+        return cleaned
+    diag_marker = "[AUTONOMOUS SELF-HEALING DIAGNOSIS]"
+    idx = cleaned.find(diag_marker)
+    if idx > 0:
+        head_slice = cleaned[:140].rstrip()
+        avail = max(160, max_len - len(head_slice) - 8)
+        diag_tail = cleaned[idx:].strip()[:avail]
+        return f"{head_slice}\n...\n{diag_tail}"
+    head_len = min(160, max_len // 3)
+    tail_len = max(120, max_len - head_len - 7)
+    return f"{cleaned[:head_len].rstrip()} ... {cleaned[-tail_len:].lstrip()}"
+
+
+def _truncate_tool_content(content: str, *, is_error: bool, max_chars: int = MAX_TOOL_RESULT) -> str:
+    """Truncate tool output safely while preserving tail tracebacks/diagnoses on failure."""
+    if len(content) <= max_chars:
+        return content
+    if not is_error:
+        return content[:max_chars] + "\n... [output truncated]"
+    return _head_tail_slice(content, max_chars, note="preserved head + tail with final error")
+
+
 def tool_result_block(tool_use_id: str, result: ToolResult, extra_note: str = "") -> dict[str, Any]:
     if result.ok:
         content = result.output
@@ -59,6 +102,12 @@ def tool_result_block(tool_use_id: str, result: ToolResult, extra_note: str = ""
         err_part = (result.error or "").strip()
         out_part = (result.output or "").strip()
         if err_part and out_part and out_part not in err_part:
+            if len(err_part) + len(out_part) + 12 > MAX_TOOL_RESULT:
+                # Preserve both stderr diagnosis/tail and stdout tail when combined output overflows
+                err_budget = min(len(err_part), int(MAX_TOOL_RESULT * 0.65))
+                out_budget = max(800, MAX_TOOL_RESULT - err_budget - 16)
+                err_part = _head_tail_slice(err_part, err_budget, note="stderr head + tail")
+                out_part = _head_tail_slice(out_part, out_budget, note="stdout head + tail")
             content = f"{err_part}\n\n[stdout]\n{out_part}"
         elif err_part:
             content = err_part
@@ -78,11 +127,8 @@ def tool_result_block(tool_use_id: str, result: ToolResult, extra_note: str = ""
     if extra_note:
         content = f"{content}\n\n{extra_note}"
     # Truncate large tool outputs to prevent overwhelming small models.
-    # gemma4:26b spends reasoning tokens proportional to context size;
-    # 50K char PDF outputs cause max_tokens exhaustion.
-    MAX_TOOL_RESULT = 4000
-    if len(content) > MAX_TOOL_RESULT:
-        content = content[:MAX_TOOL_RESULT] + "\n... [output truncated]"
+    # On errors, preserve both head and tail so root tracebacks & diagnoses are never lost.
+    content = _truncate_tool_content(content, is_error=not result.ok, max_chars=MAX_TOOL_RESULT)
     return {"type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": not result.ok}
 
 
@@ -190,8 +236,9 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "website": ["url_read", "browser", "web_search"],
     "browse": ["browser", "url_read"],
     "pdf": ["pdf_read"],
-    "image": ["image_generate", "vision"],
-    "photo": ["vision", "image_generate"],
+    "image": ["image_generate", "vision", "computer"],
+    "photo": ["vision", "image_generate", "computer"],
+    "picture": ["computer", "vision", "screen_vision"],
     "generate": ["image_generate"],
     "see": ["vision"],
     "look": ["vision"],
@@ -253,6 +300,8 @@ _KEYWORD_TOOLS: dict[str, list[str]] = {
     "display": ["computer", "screen_vision"],
     "monitor": ["computer", "screen_vision"],
     "capture": ["computer", "screen_vision"],
+    "wallpaper": ["computer", "shell"],
+    "background": ["computer", "shell"],
     "live screen": ["computer"],
     "see screen": ["computer"],
     "click": ["computer"],
@@ -654,6 +703,7 @@ class HermclawAgent:
         context_manager: Optional[Any] = None,  # ContextManager for unlimited context management
         rag_engine: Optional[Any] = None,  # Hybrid RAG Engine
         crystallizer: Optional[Any] = None,  # Skill Crystallizer
+        max_recovery_nudges: int = DEFAULT_MAX_RECOVERY_NUDGES,
     ) -> None:
         self.profile = profile
         self.memory_store = memory_store
@@ -665,6 +715,7 @@ class HermclawAgent:
         self.fallbacks = fallbacks or []
         self.compressor = compressor
         self.max_tool_iterations = max_tool_iterations
+        self.max_recovery_nudges = max(0, int(max_recovery_nudges))
         self.vector_memory = vector_memory
         self.context_manager = context_manager
         self.rag_engine = rag_engine
@@ -1060,6 +1111,7 @@ class HermclawAgent:
         stream: bool = False,
         *,
         execution_context: Optional[Any] = None,
+        on_tool_event: Optional[Any] = None,
     ) -> AgentTurnResult:
         sentinel = getattr(self.tool_dispatcher, "sentinel", None)
         if execution_context is not None:
@@ -1115,9 +1167,18 @@ class HermclawAgent:
         from hermclaw.sentinel.models import use_execution_context
 
         with use_execution_context(ctx):
-            return await self._run_turn_inner(session_id, user_message, stream=stream)
+            return await self._run_turn_inner(
+                session_id, user_message, stream=stream, on_tool_event=on_tool_event,
+            )
 
-    async def _run_turn_inner(self, session_id: str, user_message: str, stream: bool = False) -> AgentTurnResult:
+    async def _run_turn_inner(
+        self,
+        session_id: str,
+        user_message: str,
+        stream: bool = False,
+        *,
+        on_tool_event: Optional[Any] = None,
+    ) -> AgentTurnResult:
         await self.memory_store.a_add_message(session_id, "user", user_message)
 
         # Context manager event & task state initialization
@@ -1282,7 +1343,7 @@ class HermclawAgent:
         last_signature: Optional[tuple] = None
         last_batch_recoverable_errors: list[tuple[str, str]] = []
         recovery_nudges_used = 0
-        MAX_RECOVERY_NUDGES = 2
+        max_recovery_nudges = self.max_recovery_nudges
 
         while True:
             # If an explicit positive limit is set, stop when reached.
@@ -1492,14 +1553,14 @@ class HermclawAgent:
                     batch_calls,
                     cache=session_cache,
                     max_concurrent=5,
-                    on_event=self.on_tool_event,
+                    on_event=on_tool_event if on_tool_event is not None else self.on_tool_event,
                 )
                 turn_tool_cache_hits += par_result.cache_hits
                 batch_recoverable_errors: list[tuple[str, str]] = []
                 for tc, pr in zip(response.tool_calls, par_result.results):
                     result = pr["result"]
                     if not result.ok and not _is_policy_block_result(result):
-                        err_hint = (result.error or result.output or "Tool execution failed").strip()[:300]
+                        err_hint = _compact_error_summary(result.error or result.output or "Tool execution failed")
                         batch_recoverable_errors.append((tc.name, err_hint))
                     tool_records.append(ToolCallRecord(name=tc.name, arguments=tc.arguments, result=result))
                     result_blocks.append(tool_result_block(tc.id, result, extra_note=loop_steering_note))
@@ -1534,7 +1595,7 @@ class HermclawAgent:
             if (
                 last_batch_recoverable_errors
                 and tools
-                and recovery_nudges_used < MAX_RECOVERY_NUDGES
+                and recovery_nudges_used < max_recovery_nudges
                 and has_more_iters
                 and not is_fake_exhausted
             ):
@@ -1543,12 +1604,13 @@ class HermclawAgent:
                 logger.info(
                     "agent.autonomous_error_recovery_nudge",
                     attempt=recovery_nudges_used,
+                    max_attempts=max_recovery_nudges,
                     errors=err_summary[:200],
                 )
                 if response.text.strip():
                     messages.append({"role": "assistant", "content": response.text})
                 nudge = (
-                    f"[AUTONOMOUS ERROR RECOVERY - Attempt {recovery_nudges_used}/{MAX_RECOVERY_NUDGES}]\n"
+                    f"[AUTONOMOUS ERROR RECOVERY - Attempt {recovery_nudges_used}/{max_recovery_nudges}]\n"
                     f"The last tool step failed with: {err_summary}\n\n"
                     "Do NOT stop or hand an unresolved error back to the user. Diagnose the root cause "
                     "with your tools (`file_read`, `list_dir`, `grep_search`, `shell`), apply the fix "

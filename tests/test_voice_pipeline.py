@@ -347,3 +347,94 @@ async def test_transcription_tool_delegates_to_audio_transcriber(monkeypatch, tm
     assert res.ok is True
     assert "delegated stt works" in res.output
     assert res.metadata.get("backend") == "mock-stt"
+
+
+def test_tray_icon_hotkeys_and_voice_assistant_dashboard_endpoints(monkeypatch, tmp_path: Path):
+    import asyncio
+    from typer.testing import CliRunner
+    from hermclaw.body.tray import (
+        HermclawTrayRunner,
+        _CMD_OPEN_DASHBOARD,
+        _CMD_TOGGLE_VOICE,
+        build_dashboard_url,
+        create_tray_icon_file,
+        resolve_hotkey_bindings,
+    )
+    from hermclaw.cli import app as cli_app
+
+    # 1. Multi-size .ico badge generation + URL/hotkey helpers
+    ico = create_tray_icon_file(tmp_path / "hermclaw.ico")
+    assert ico.is_file() and ico.stat().st_size > 100
+    assert build_dashboard_url(host="0.0.0.0", port=18790, token="tok123") == "http://127.0.0.1:18790/#token=tok123"
+    hotkeys = resolve_hotkey_bindings()
+    assert any(h["keys"] == "Alt+Shift+H" for h in hotkeys)
+    assert any(h["keys"] == "Alt+Shift+V" for h in hotkeys)
+
+    opened = []
+    toggled = []
+    tray = HermclawTrayRunner(
+        host="127.0.0.1",
+        port=18790,
+        token="tok123",
+        on_open_dashboard=lambda: opened.append(True),
+        on_toggle_voice=lambda: toggled.append(True),
+    )
+    tray.handle_command(_CMD_OPEN_DASHBOARD)
+    tray.handle_command(_CMD_TOGGLE_VOICE)
+    assert opened == [True] and toggled == [True]
+
+    # 2. CLI `hermclaw tray --help` & `hermclaw dashboard --help` include --tray
+    runner = CliRunner()
+    r_tray = runner.invoke(cli_app, ["tray", "--help"])
+    assert r_tray.exit_code == 0 and "system tray" in r_tray.output.lower()
+    r_dash = runner.invoke(cli_app, ["dashboard", "--help"])
+    assert r_dash.exit_code == 0 and "--tray" in r_dash.output
+
+    # 3. Dashboard UI button + REST voice assistant lifecycle endpoints
+    ui_html = (Path(__file__).resolve().parents[1] / "hermclaw" / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "btn-voice-jarvis" in ui_html
+
+    monkeypatch.setattr("hermclaw.dashboard.service.hermclaw_home", lambda: tmp_path)
+    svc = DashboardService()
+    app = create_dashboard_app(service=svc)
+    with TestClient(app, headers={"Authorization": f"Bearer {app.state.token_getter()}"}) as client:
+        st0 = client.get("/api/voice/assistant/status")
+        assert st0.status_code == 200 and st0.json()["running"] is False
+
+        # Graceful error when no mic/STT backend is installed
+        monkeypatch.setattr(
+            "hermclaw.body.voice_pipeline.detect_voice_capabilities",
+            lambda: {"has_live_mic": False, "has_stt": False, "has_tts": False, "vad_backends": ["energy"]},
+        )
+        start_nomic = client.post("/api/voice/assistant/start", json={})
+        assert start_nomic.status_code == 200
+        assert start_nomic.json()["ok"] is False and start_nomic.json()["running"] is False
+
+        # Active background session start & clean stop
+        async def _fake_get_runtime():
+            return object()
+
+        class _FakeVoiceSession:
+            def __init__(self) -> None:
+                self.is_running = False
+                self.player = None
+
+            async def run_voice_loop(self) -> None:
+                while self.is_running:
+                    await asyncio.sleep(0.05)
+
+        monkeypatch.setattr(svc, "get_runtime", _fake_get_runtime)
+        monkeypatch.setattr(
+            "hermclaw.body.voice_pipeline.detect_voice_capabilities",
+            lambda: {"has_live_mic": True, "has_stt": True, "has_tts": True, "vad_backends": ["energy"]},
+        )
+        fake_sess = _FakeVoiceSession()
+        monkeypatch.setattr("hermclaw.body.voice_assistant.VoiceAssistantSession", lambda *a, **kw: fake_sess)
+
+        started = client.post("/api/voice/assistant/start", json={"voice_preset": "en-male"})
+        assert started.status_code == 200
+        assert started.json()["ok"] is True and started.json()["running"] is True
+        assert client.get("/api/voice/assistant/status").json()["running"] is True
+
+        stopped = client.post("/api/voice/assistant/stop")
+        assert stopped.status_code == 200 and stopped.json()["running"] is False

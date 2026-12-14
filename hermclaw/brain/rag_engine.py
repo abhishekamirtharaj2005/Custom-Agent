@@ -123,10 +123,14 @@ class HybridRAGEngine:
     async def _embed(self, text: str) -> Optional[list[float]]:
         if self.vector_memory and hasattr(self.vector_memory, "_get_embedding"):
             try:
-                return await self.vector_memory._get_embedding(text)
+                emb = await self.vector_memory._get_embedding(text)
+                if emb:
+                    return emb
             except Exception as e:
                 logger.debug("rag.embed_failed", error=str(e))
-        return None
+        from hermclaw.brain.memory.local_embed import local_semantic_embed
+
+        return local_semantic_embed(text)
 
     # -------------------------------------------------------------------------
     # Indexing API

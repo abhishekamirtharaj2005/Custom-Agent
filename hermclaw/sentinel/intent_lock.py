@@ -119,12 +119,14 @@ _SHELL_KW = re.compile(
     r"shutdown|shut\s*down|restart|reboot|power\s*off|turn\s+off|hibernate|"
     r"sleep\s+(?:my\s+)?(?:pc|laptop|computer)|kill\s+\w+|terminate\s+\w+|"
     r"clean(?:\s+up)?|temp|recycle|disk|storage|memory|cpu|network|port|ping|"
-    r"zip|unzip|extract|compress|archive|backup|sync|service|docker|git|"
-    r"python|node|npm|npx|pip|uv|ffmpeg|schtasks|diagnose|logs?|status|version)\b",
+    r"zip|unzip|extract|compress|archive|unarchive|backup|sync|service|docker|git|"
+    r"convert|transcode|resize|crop|merge|split|format|lint|check|package|bundle|"
+    r"benchmark|profile|serve|rename|sort|dedup|"
+    r"python|node|npm|npx|pip|uv|ffmpeg|pandoc|magick|7z|jq|curl|schtasks|diagnose|logs?|status|version)\b",
     re.IGNORECASE,
 )
 _DESKTOP_KW = re.compile(
-    r"\b(click|type|hotkey|screenshot|screen|display|monitor|capture|window|apps?|open\s+\w+|close\s+\w+|quit\s+\w+|"
+    r"\b(click|type|hotkey|screenshot|screen|display|monitor|capture|wallpaper|background|window|apps?|open\s+\w+|close\s+\w+|quit\s+\w+|"
     r"launch\s+\w+|start\s+\w+|clipboard|notify|computer|desktop|volume|mute|unmute|"
     r"brightness|minimize|maximize|focus|switch\s+to|play|pause|music|browser|chrome|edge|firefox|notepad|explorer)\b",
     re.IGNORECASE,

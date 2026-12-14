@@ -1228,6 +1228,11 @@ def dashboard_command(
         "-r",
         help="Stop any existing Hermclaw dashboard on this port before starting a fresh instance",
     ),
+    tray: bool = typer.Option(
+        False,
+        "--tray/--no-tray",
+        help="Show a desktop system tray icon & global hotkeys alongside the dashboard",
+    ),
 ) -> None:
     """Start the Hermclaw Unified Web Dashboard."""
     import errno
@@ -1306,6 +1311,17 @@ def dashboard_command(
                 pass
         threading.Thread(target=_open, daemon=True).start()
 
+    tray_runner = None
+    if tray and os.environ.get("HERMCLAW_AUTOSTART_QUIET") != "1":
+        try:
+            from hermclaw.body.tray import HermclawTrayRunner
+
+            tray_runner = HermclawTrayRunner(host=connect_host, port=port, token=dash_token)
+            tray_runner.start_in_thread()
+            console.print("[dim]System tray icon active (Alt+Shift+H dashboard, Alt+Shift+V Jarvis voice).[/dim]\n")
+        except Exception as exc:
+            console.print(f"[yellow]Tray icon skipped: {exc}[/yellow]")
+
     try:
         uvicorn.run(app_instance, host=host, port=port, log_level="warning")
     except OSError as exc:
@@ -1317,6 +1333,9 @@ def dashboard_command(
             )
             raise typer.Exit(1) from exc
         raise
+    finally:
+        if tray_runner is not None:
+            tray_runner.stop()
 
 
 @app.command("telemetry")
@@ -1509,6 +1528,37 @@ def restart_command(
             webbrowser.open(boot_url)
         except Exception:
             pass
+
+
+@app.command("tray")
+def tray_command(
+    ctx: typer.Context,
+    host: str = typer.Option("127.0.0.1", "--host", help="Hermclaw dashboard host"),
+    port: int = typer.Option(18790, "--port", help="Hermclaw dashboard port"),
+    ensure_server: bool = typer.Option(True, "--ensure-server/--no-ensure-server", help="Start background dashboard if not already running"),
+) -> None:
+    """Launch the Hermclaw desktop system tray icon & global hotkeys."""
+    from hermclaw.autostart import _connect_host, _is_tcp_port_open, start_background_dashboard
+    from hermclaw.body.tray import HermclawTrayRunner
+    from hermclaw.dashboard.sentinel_api import ensure_dashboard_token
+
+    connect_host = _connect_host(host)
+    if ensure_server and not _is_tcp_port_open(connect_host, port, timeout=0.25):
+        start_background_dashboard(
+            mode="dashboard",
+            profile=ctx.obj["profile"],
+            config_path=ctx.obj["config_path"],
+            host=connect_host,
+            port=port,
+        )
+
+    token = ensure_dashboard_token()
+    console.print(
+        f"[cyan]HermClaw Tray active[/cyan] ({connect_host}:{port}) — "
+        "Hotkeys: [bold]Alt+Shift+H[/bold] Dashboard, [bold]Alt+Shift+V[/bold] Jarvis Voice."
+    )
+    runner = HermclawTrayRunner(host=connect_host, port=port, token=token)
+    runner.run_blocking()
 
 
 def main_entrypoint() -> None:

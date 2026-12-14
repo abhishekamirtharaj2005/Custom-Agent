@@ -207,6 +207,8 @@ class SchedulerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
     jobs: list[SchedulerJobConfig] = Field(default_factory=list)
+    per_channel: dict[str, HeartbeatConfig] = Field(default_factory=dict)
+    per_account: dict[str, HeartbeatConfig] = Field(default_factory=dict)
 
 
 class BodyConfig(BaseModel):
@@ -264,6 +266,7 @@ class BrainConfig(BaseModel):
     model: ModelConfig = Field(default_factory=ModelConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     reflection: ReflectionConfig = Field(default_factory=ReflectionConfig)
+    max_recovery_nudges: int = Field(default=4, ge=0, le=12)
 
 
 class McpServerConfig(BaseModel):
@@ -406,6 +409,7 @@ class AgentListEntry(BaseModel):
     id: str
     identity: AgentIdentity
     profile: str = "default"
+    heartbeat: Optional[HeartbeatConfig] = None
 
 
 class AgentConfig(BaseModel):

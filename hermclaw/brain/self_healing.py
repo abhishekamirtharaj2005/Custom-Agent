@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import sys
+import sysconfig
 from pathlib import Path
 from typing import Any, Optional
 
@@ -27,6 +28,17 @@ logger = structlog.get_logger(__name__)
 _SAFE_PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SAFE_NPM_PKG_RE = re.compile(r"^(?:@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]{0,127}$")
 _SAFE_CLI_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,48}$")
+_WINGET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{2,96}$")
+
+_NON_INSTALLABLE_COMMANDS = frozenset({
+    "cd", "dir", "ls", "echo", "pwd", "set", "export", "unset", "alias", "source",
+    "exit", "cls", "clear", "cat", "type", "head", "tail", "grep", "rm", "del",
+    "cp", "copy", "mv", "move", "mkdir", "rmdir", "chmod", "chown", "sudo", "su",
+    "ps", "kill", "pkill", "whoami", "which", "where", "true", "false", "test",
+    "eval", "exec", "cmd", "powershell", "pwsh", "bash", "sh", "zsh", "fish",
+    "python", "python3", "pip", "pip3", "winget", "brew", "apt", "apt-get",
+    "choco", "scoop",
+})
 
 _PYTHON_IMPORT_TO_PKG: dict[str, str] = {
     "cv2": "opencv-python",
@@ -72,6 +84,27 @@ _PYPI_CLI_TOOLS: dict[str, str] = {
     "playwright": "playwright",
     "poetry": "poetry",
     "pipx": "pipx",
+    "rich": "rich-cli",
+    "csvlook": "csvkit",
+    "csvcut": "csvkit",
+    "csvstat": "csvkit",
+    "markitdown": "markitdown",
+    "spotdl": "spotdl",
+    "mkdocs": "mkdocs",
+    "huggingface-cli": "huggingface_hub",
+    "hf": "huggingface_hub",
+}
+
+_NPM_CLI_TOOLS: dict[str, str] = {
+    "tsc": "typescript",
+    "tsserver": "typescript",
+    "eslint": "eslint",
+    "prettier": "prettier",
+    "vite": "vite",
+    "tsx": "tsx",
+    "nodemon": "nodemon",
+    "serve": "serve",
+    "http-server": "http-server",
 }
 
 _WINGET_APP_IDS: dict[str, str] = {
@@ -90,6 +123,7 @@ _WINGET_APP_IDS: dict[str, str] = {
     "curl": "cURL.cURL",
     "wget": "JernejSimoncic.Wget",
     "7z": "7zip.7zip",
+    "7zz": "7zip.7zip",
     "pandoc": "JohnMacFarlane.Pandoc",
     "magick": "ImageMagick.ImageMagick",
     "sqlite3": "SQLite.SQLite",
@@ -99,6 +133,12 @@ _WINGET_APP_IDS: dict[str, str] = {
     "go": "GoLang.Go",
     "deno": "DenoLand.Deno",
     "bun": "Oven-sh.Bun",
+    "aria2c": "aria2.aria2",
+    "rclone": "Rclone.Rclone",
+    "tesseract": "tesseract-ocr.tesseract",
+    "gs": "ArtifexSoftware.Ghostscript",
+    "pdftoppm": "oschwartz10612.Poppler",
+    "pdftotext": "oschwartz10612.Poppler",
 }
 
 _BREW_FORMULAS: dict[str, str] = {
@@ -158,6 +198,8 @@ class SelfHealingEngine:
         self.auto_healed: int = 0
         self.diagnoses_injected: int = 0
         self.healing_history: list[dict[str, Any]] = []
+        self._failed_pkg_lookups: set[str] = set()
+        self._last_lookup_candidates: dict[str, list[tuple[str, str]]] = {}
 
     async def heal_or_diagnose(
         self,
@@ -718,6 +760,31 @@ class SelfHealingEngine:
                 if seg.lower() not in seen_lower:
                     seen_lower.add(seg.lower())
                     merged.append(seg)
+            # Also include user/system CLI bin directories created by winget, npm, scoop, and Python Scripts
+            extra_bins: list[Path] = []
+            py_exe_dir = Path(sys.executable).resolve().parent
+            extra_bins.extend([py_exe_dir, py_exe_dir / "Scripts"])
+            scripts_path = sysconfig.get_path("scripts")
+            if scripts_path:
+                extra_bins.append(Path(scripts_path))
+            local_app = os.environ.get("LOCALAPPDATA", "")
+            if local_app:
+                extra_bins.append(Path(local_app) / "Microsoft" / "WinGet" / "Links")
+            app_data = os.environ.get("APPDATA", "")
+            if app_data:
+                extra_bins.append(Path(app_data) / "npm")
+            user_prof = os.environ.get("USERPROFILE", "")
+            if user_prof:
+                extra_bins.append(Path(user_prof) / "scoop" / "shims")
+            for bin_dir in extra_bins:
+                try:
+                    if bin_dir.is_dir():
+                        s = str(bin_dir)
+                        if s.lower() not in seen_lower:
+                            seen_lower.add(s.lower())
+                            merged.append(s)
+                except OSError:
+                    continue
             os.environ["PATH"] = ";".join(merged)
         except Exception as exc:
             logger.debug("self_healing.refresh_path_failed", error=str(exc))
@@ -759,17 +826,222 @@ class SelfHealingEngine:
         tool_name: str,
         tool: ToolABC,
         dispatcher: Optional[Any],
+        timeout_s: int = 180,
     ) -> Optional[ToolResult]:
-        """Execute an install command through SENTINEL-gated dispatcher when available."""
+        """Execute an install or package-lookup command through SENTINEL-gated dispatcher when available."""
         if dispatcher is not None and callable(getattr(dispatcher, "dispatch", None)):
             if "shell" in getattr(dispatcher, "_tools", {}):
                 return await dispatcher.dispatch(
                     "shell",
-                    {"command": install_cmd, "_sentinel_healed": True, "timeout_s": 180},
+                    {"command": install_cmd, "_sentinel_healed": True, "timeout_s": timeout_s},
                 )
         if tool_name == "shell":
-            return await tool.execute({"command": install_cmd, "timeout_s": 180})
+            return await tool.execute({"command": install_cmd, "timeout_s": timeout_s})
         return None
+
+    @staticmethod
+    def _is_valid_winget_id(candidate: str) -> bool:
+        """Return True when *candidate* looks like a valid WinGet package ID (not a pure version number)."""
+        return bool(
+            candidate
+            and "." in candidate
+            and any(ch.isalpha() for ch in candidate)
+            and _WINGET_ID_RE.match(candidate)
+        )
+
+    @classmethod
+    def _parse_winget_search_table(
+        cls,
+        output: str,
+        target_cli: str,
+    ) -> tuple[Optional[tuple[str, str]], list[tuple[str, str]]]:
+        """Parse `winget search` tabular output and return (confident_winner, all_candidates).
+
+        Cleanly handles carriage-return spinners and wide CJK characters in package names.
+        """
+        lines = [ln.rsplit("\r", 1)[-1].strip() for ln in (output or "").splitlines()]
+        sep_idx = -1
+        for i in range(1, len(lines)):
+            hdr = lines[i - 1]
+            if lines[i].startswith("---") and "Name" in hdr and "Id" in hdr:
+                sep_idx = i
+                break
+        if sep_idx < 0:
+            return None, []
+
+        rows: list[tuple[str, str, str]] = []
+        seen_ids: set[str] = set()
+        for row in lines[sep_idx + 1 :]:
+            if not row or row.startswith("--"):
+                continue
+            chunks = re.split(r"\s{2,}", row)
+            if len(chunks) < 2:
+                continue
+            name = chunks[0].strip()
+            app_id = chunks[1].strip()
+            rest = " ".join(chunks[2:]).strip()
+            if not cls._is_valid_winget_id(app_id):
+                # Wide Unicode names can collapse spacing before the Id column into 1 space
+                name_parts = chunks[0].rsplit(None, 1)
+                if len(name_parts) == 2 and cls._is_valid_winget_id(name_parts[1]):
+                    name = name_parts[0].strip()
+                    app_id = name_parts[1].strip()
+                    rest = " ".join(chunks[1:]).strip()
+                else:
+                    continue
+            id_low = app_id.lower()
+            if id_low in seen_ids:
+                continue
+            seen_ids.add(id_low)
+            rows.append((name, app_id, rest))
+
+        if not rows:
+            return None, []
+
+        target_low = target_cli.lower()
+        norm_target = re.sub(r"[^a-z0-9]", "", target_low)
+        scored: list[tuple[int, str, str]] = []
+        for name, app_id, rest in rows:
+            id_parts = app_id.split(".")
+            pub_low = id_parts[0].lower()
+            leaf_low = id_parts[-1].lower()
+            name_low = name.lower()
+            norm_name = re.sub(r"[^a-z0-9]", "", name_low)
+            norm_leaf = re.sub(r"[^a-z0-9]", "", leaf_low)
+
+            score = 0
+            if name_low == target_low:
+                score += 55
+            elif norm_name == norm_target:
+                score += 45
+
+            if leaf_low == target_low:
+                score += 55
+            elif norm_leaf == norm_target:
+                score += 45
+            elif len(id_parts) >= 2 and id_parts[-2].lower() == target_low and leaf_low in ("cli", f"{target_low}-cli"):
+                score += 45
+
+            if re.search(rf"\bCommand:\s*{re.escape(target_low)}\b", rest, re.IGNORECASE):
+                score += 80
+            elif re.search(rf"\bMoniker:\s*{re.escape(target_low)}\b", rest, re.IGNORECASE):
+                score += 75
+            elif re.search(rf"\bTag:\s*{re.escape(target_low)}\b", rest, re.IGNORECASE):
+                score += 40
+
+            if pub_low == target_low and score > 0:
+                score += 5
+
+            scored.append((score, name, app_id))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        candidates = [(name, app_id) for _, name, app_id in scored[:5]]
+        top_score, top_name, top_id = scored[0]
+        if top_score < 75:
+            return None, candidates
+        if len(scored) > 1 and scored[1][0] == top_score and top_score < 105:
+            return None, candidates
+        return (top_name, top_id), candidates
+
+    async def _resolve_dynamic_cli_install(
+        self,
+        cli_name: str,
+        *,
+        prior_pkgs: tuple[str, ...],
+        tool_name: str,
+        tool: ToolABC,
+        dispatcher: Optional[Any],
+    ) -> tuple[Optional[tuple[str, str, str, bool]], bool]:
+        """Dynamically search OS package registries for an unknown missing CLI tool.
+
+        Returns ((install_cmd, pkg_key, label, refresh_path), blocked_by_policy).
+        """
+        cli_low = cli_name.lower()
+        cache_key = f"{os.name}:{cli_low}"
+        if cache_key in self._failed_pkg_lookups or cli_low in _NON_INSTALLABLE_COMMANDS:
+            return None, False
+
+        def _is_blocked(res: Optional[ToolResult]) -> bool:
+            if res is None:
+                return False
+            meta = getattr(res, "metadata", None) or {}
+            return meta.get("blocked_by") in ("sentinel", "web_policy", "hardline", "approval_gate")
+
+        if os.name == "nt":
+            if shutil.which("winget"):
+                all_candidates: list[tuple[str, str]] = []
+                winner: Optional[tuple[str, str]] = None
+                for search_cmd in (
+                    f'winget search "{cli_name}" --source winget --count 10 --accept-source-agreements --disable-interactivity',
+                    f'winget search --cmd "{cli_name}" --source winget --count 8 --accept-source-agreements --disable-interactivity',
+                ):
+                    search_res = await self._run_shell_install(
+                        search_cmd, tool_name=tool_name, tool=tool, dispatcher=dispatcher, timeout_s=25
+                    )
+                    if _is_blocked(search_res):
+                        return None, True
+                    if search_res is None or not search_res.ok:
+                        continue
+                    found_winner, cands = self._parse_winget_search_table(search_res.output or "", cli_name)
+                    for cand in cands:
+                        if cand not in all_candidates:
+                            all_candidates.append(cand)
+                    if found_winner is not None:
+                        winner = found_winner
+                        break
+
+                if all_candidates:
+                    self._last_lookup_candidates[cli_low] = all_candidates[:5]
+                if winner is not None:
+                    app_name, app_id = winner
+                    pkg_key = f"winget:{app_id.lower()}"
+                    if pkg_key not in prior_pkgs:
+                        cmd = (
+                            f"winget install --id {app_id} -e --source winget "
+                            "--accept-package-agreements --accept-source-agreements --disable-interactivity"
+                        )
+                        return (cmd, pkg_key, f"software '{app_name}' ({app_id})", True), False
+
+            if shutil.which("scoop"):
+                scoop_res = await self._run_shell_install(
+                    f"scoop search {cli_name}", tool_name=tool_name, tool=tool, dispatcher=dispatcher, timeout_s=25
+                )
+                if _is_blocked(scoop_res):
+                    return None, True
+                if scoop_res is not None and scoop_res.ok:
+                    for raw_ln in (scoop_res.output or "").splitlines():
+                        toks = raw_ln.strip().split()
+                        if toks and toks[0].lower() == cli_low:
+                            pkg_key = f"scoop:{cli_low}"
+                            if pkg_key not in prior_pkgs:
+                                return (f"scoop install {cli_low}", pkg_key, f"software '{cli_low}' via Scoop", True), False
+
+        elif sys.platform == "darwin" and shutil.which("brew"):
+            brew_res = await self._run_shell_install(
+                f"brew info --formula {cli_low}", tool_name=tool_name, tool=tool, dispatcher=dispatcher, timeout_s=20
+            )
+            if _is_blocked(brew_res):
+                return None, True
+            if brew_res is not None and brew_res.ok:
+                pkg_key = f"brew:{cli_low}"
+                if pkg_key not in prior_pkgs:
+                    return (f"brew install {cli_low}", pkg_key, f"software '{cli_low}' via Homebrew", False), False
+
+        elif os.name != "nt" and getattr(os, "geteuid", lambda: 1)() == 0:
+            if shutil.which("apt-cache") and shutil.which("apt-get"):
+                apt_res = await self._run_shell_install(
+                    f"apt-cache show {cli_low}", tool_name=tool_name, tool=tool, dispatcher=dispatcher, timeout_s=15
+                )
+                if _is_blocked(apt_res):
+                    return None, True
+                if apt_res is not None and apt_res.ok:
+                    pkg_key = f"apt:{cli_low}"
+                    if pkg_key not in prior_pkgs:
+                        cmd = f"DEBIAN_FRONTEND=noninteractive apt-get install -y {cli_low}"
+                        return (cmd, pkg_key, f"software '{cli_low}' via apt", False), False
+
+        self._failed_pkg_lookups.add(cache_key)
+        return None, False
 
     async def _heal_missing_software(
         self,
@@ -785,7 +1057,7 @@ class SelfHealingEngine:
             return None
 
         prior_pkgs = tuple(str(x) for x in (args.get("_healed_pkgs") or ()))
-        if len(prior_pkgs) >= 3:
+        if len(prior_pkgs) >= 4:
             return None
 
         orig_cmd = str(args.get("command") or args.get("code") or "")
@@ -845,10 +1117,10 @@ class SelfHealingEngine:
                         install_cmd = f"npm install {pkg_name}"
                         label = f"Node package '{pkg_name}'"
 
-        # 4. Missing CLI software (`ffmpeg`, `yt-dlp`, `jq`, `git`, `node`, etc.)
+        # 4. Missing CLI software (`ffmpeg`, `yt-dlp`, `tsc`, dynamic winget/scoop/brew/apt lookup)
         if install_cmd is None and tool_name == "shell":
             cli_name = self._extract_missing_cli_name(orig_cmd, err_str)
-            if cli_name:
+            if cli_name and cli_name.lower() not in _NON_INSTALLABLE_COMMANDS:
                 cli_low = cli_name.lower()
                 if cli_low in _PYPI_CLI_TOOLS:
                     pkg_name = _PYPI_CLI_TOOLS[cli_low]
@@ -860,6 +1132,14 @@ class SelfHealingEngine:
                             uv_py = f'"{sys.executable}"' if os.name == "nt" else shlex.quote(sys.executable)
                             fallback_install_cmd = f"uv pip install --python {uv_py} {pkg_name}"
                         label = f"CLI tool '{pkg_name}' via pip"
+                        refresh_path = os.name == "nt"
+                elif cli_low in _NPM_CLI_TOOLS and shutil.which("npm"):
+                    pkg_name = _NPM_CLI_TOOLS[cli_low]
+                    pkg_key = f"npm:{pkg_name}"
+                    if pkg_key not in prior_pkgs:
+                        install_cmd = f"npm install -g {pkg_name}"
+                        label = f"Node CLI '{pkg_name}' via npm"
+                        refresh_path = os.name == "nt"
                 elif os.name == "nt" and cli_low in _WINGET_APP_IDS and shutil.which("winget"):
                     app_id = _WINGET_APP_IDS[cli_low]
                     pkg_key = f"winget:{app_id.lower()}"
@@ -883,6 +1163,18 @@ class SelfHealingEngine:
                         if pkg_key not in prior_pkgs:
                             install_cmd = f"DEBIAN_FRONTEND=noninteractive apt-get install -y {pkg_name}"
                             label = f"software '{pkg_name}' via apt"
+                else:
+                    dyn_res, blocked = await self._resolve_dynamic_cli_install(
+                        cli_name,
+                        prior_pkgs=prior_pkgs,
+                        tool_name=tool_name,
+                        tool=tool,
+                        dispatcher=dispatcher,
+                    )
+                    if blocked:
+                        return None
+                    if dyn_res is not None:
+                        install_cmd, pkg_key, label, refresh_path = dyn_res
 
         if not install_cmd or not pkg_key:
             return None
@@ -986,13 +1278,18 @@ class SelfHealingEngine:
             cmd_name = self._extract_missing_cli_name(str(args.get("command") or ""), err_str) or (
                 str(args.get("command") or "").split()[0] if args.get("command") else "command"
             )
+            cands = self._last_lookup_candidates.get(cmd_name.lower(), [])
+            cand_note = ""
+            if cands:
+                formatted = ", ".join(f"{cname} (`{cid}`)" for cname, cid in cands[:4])
+                cand_note = f"\n  • Discovered WinGet candidates: {formatted}"
             winget_hint = (
                 f"winget search {cmd_name} -> winget install --id <ID> -e --accept-package-agreements --accept-source-agreements --disable-interactivity"
                 if os.name == "nt"
                 else f"brew install {cmd_name} / apt-get install -y {cmd_name}"
             )
             return (
-                f"• Root Cause: Software or CLI executable '{cmd_name}' is not in the system PATH or is not installed.\n"
+                f"• Root Cause: Software or CLI executable '{cmd_name}' is not in the system PATH or is not installed.{cand_note}\n"
                 f"• Recommended Next Action:\n"
                 f"  1. Install '{cmd_name}' using the 'shell' tool (try `python -m pip install {cmd_name}`, `npm install -g {cmd_name}`, or `{winget_hint}`).\n"
                 f"  2. After installation, refresh PATH or invoke its installed executable path and immediately continue the task."

@@ -65,6 +65,7 @@ class Gateway:
         self.runtimes: dict[str, AgentRuntime] = {}
         self._last_contact: dict[str, tuple[str, str]] = {}  # profile -> (channel, external_user_id)
         self._sessions: dict[tuple[str, str, str], str] = {}  # (profile, channel, external_user_id) -> session_id
+        self._recent_inbound_media: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._watcher: Optional[ConfigWatcher] = None
         self._watcher_task: Optional[asyncio.Task] = None
         self._started_at: Optional[datetime.datetime] = None
@@ -303,29 +304,41 @@ class Gateway:
 
     def _apply_scheduler(self, new_config: HermclawConfig, previous: Optional[HermclawConfig]) -> None:
         assert self.agents_registry is not None
+        sched_cfg = new_config.body.scheduler
         heartbeat_interval_only = (
             previous is not None
-            and new_config.body.scheduler.jobs == previous.body.scheduler.jobs
-            and new_config.body.scheduler.heartbeat.enabled == previous.body.scheduler.heartbeat.enabled
-            and new_config.body.scheduler.heartbeat.show_ok == previous.body.scheduler.heartbeat.show_ok
-            and new_config.body.scheduler.heartbeat.show_alerts == previous.body.scheduler.heartbeat.show_alerts
-            and new_config.body.scheduler.heartbeat.every != previous.body.scheduler.heartbeat.every
+            and sched_cfg.jobs == previous.body.scheduler.jobs
+            and sched_cfg.per_channel == previous.body.scheduler.per_channel
+            and sched_cfg.per_account == previous.body.scheduler.per_account
+            and sched_cfg.heartbeat.enabled == previous.body.scheduler.heartbeat.enabled
+            and sched_cfg.heartbeat.show_ok == previous.body.scheduler.heartbeat.show_ok
+            and sched_cfg.heartbeat.show_alerts == previous.body.scheduler.heartbeat.show_alerts
+            and sched_cfg.heartbeat.every != previous.body.scheduler.heartbeat.every
         )
 
+        default_ch = self._default_channel_name()
         for entry in self.agents_registry.all_agents():
             runtime = self.runtimes.get(entry.profile)
             if runtime is None:
                 continue
             prof_runtime = ProfileRuntime(
                 profile=entry.profile, agent=runtime.agent, channels=self.channels,
-                default_channel=self._default_channel_name(),
+                default_channel=default_ch,
                 default_reply_to=self._default_reply_to(entry.profile),
             )
+            chan_ovr = sched_cfg.per_channel.get(default_ch)
+            acct_ovr = getattr(entry, "heartbeat", None) or sched_cfg.per_account.get(entry.id)
             if heartbeat_interval_only and entry.profile in self.scheduler._profiles:
                 self.scheduler._profiles[entry.profile] = prof_runtime
-                self.scheduler.update_heartbeat_interval(entry.profile, new_config.body.scheduler.heartbeat.every)
+                self.scheduler.update_heartbeat_interval(entry.profile, sched_cfg.heartbeat.every)
             else:
-                self.scheduler.register_profile(prof_runtime, new_config.body.scheduler.heartbeat, new_config.body.scheduler.jobs)
+                self.scheduler.register_profile(
+                    prof_runtime,
+                    sched_cfg.heartbeat,
+                    sched_cfg.jobs,
+                    channel_override=chan_ovr,
+                    account_override=acct_ovr,
+                )
 
     # ------------------------------------------------------------------
     # Message routing
@@ -362,6 +375,21 @@ class Gateway:
                 return
 
             session_key = (agent_entry.profile, channel_name, msg.external_user_id)
+            from hermclaw.tools.media_utils import async_prepare_inbound_channel_prompt
+
+            prompt_text, direct_ack = await async_prepare_inbound_channel_prompt(
+                channel_name,
+                str(getattr(msg, "text", "") or ""),
+                list(getattr(msg, "media_paths", None) or []),
+                session_key,
+                self._recent_inbound_media,
+            )
+            if direct_ack is not None:
+                await self.channels[channel_name].send(OutgoingMessage(text=direct_ack, reply_to=msg.external_user_id))
+                return
+            if not prompt_text:
+                return
+
             session_id = self._sessions.get(session_key)
             if session_id is None or await runtime.memory_store.a_get_session(session_id) is None:
                 session_id = await runtime.memory_store.a_create_session(
@@ -383,7 +411,16 @@ class Gateway:
                 interactive_approver=is_cli,
                 surface=channel_name,
             )
-            result = await runtime.agent.run_turn(session_id, msg.text, execution_context=ctx)
+            from hermclaw.body.channels.progress import run_turn_with_channel_progress
+
+            result = await run_turn_with_channel_progress(
+                runtime.agent,
+                self.channels[channel_name],
+                session_id=session_id,
+                prompt_text=prompt_text,
+                reply_to=msg.external_user_id,
+                execution_context=ctx,
+            )
             reply_media = [str(p) for p in (getattr(result, "media_paths", None) or []) if str(p).strip()]
             if result.text.strip() or reply_media:
                 await self.channels[channel_name].send(

@@ -194,3 +194,55 @@ async def test_bluetooth_cross_platform_cli_helper(monkeypatch):
     tool_res = await tool.execute({"action": "list_devices"})
     assert tool_res.ok is True
     assert "Sony WH-1000XM5" in tool_res.output
+
+
+@pytest.mark.asyncio
+async def test_windows_bluetooth_pnp_bridge_and_injection_guard(monkeypatch):
+    import json
+
+    monkeypatch.setattr("hermclaw.tools.smart_home_bridges.platform.system", lambda: "Windows")
+    monkeypatch.setattr("hermclaw.tools.smart_home_bridges.shutil.which", lambda cmd: r"C:\Windows\System32\pnputil.exe" if cmd == "pnputil" else None)
+
+    sample_devs = [
+        {"FriendlyName": "Intel(R) Wireless Bluetooth(R)", "Status": "OK", "InstanceId": r"USB\VID_8087&PID_0032\5&1234"},
+        {"FriendlyName": "Pixel Buds Pro", "Status": "OK", "InstanceId": r"BTHENUM\DEV_AA1122334455\7&9876"},
+    ]
+
+    class _FakeProc:
+        def __init__(self, rc: int, out: bytes, err: bytes = b"") -> None:
+            self.returncode = rc
+            self._out = out
+            self._err = err
+
+        async def communicate(self):
+            return self._out, self._err
+
+    async def _fake_exec(*cmd, **kwargs):
+        if cmd[0] == "powershell":
+            return _FakeProc(0, json.dumps(sample_devs).encode("utf-8"))
+        if cmd[0] == "pnputil":
+            return _FakeProc(0, b"Device enabled successfully.")
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    monkeypatch.setattr("hermclaw.tools.smart_home_bridges.asyncio.create_subprocess_exec", _fake_exec)
+
+    # Reject unsafe shell metacharacters in device_id
+    bad = await run_bluetooth_cli("connect", "dev; rm -rf /")
+    assert bad is not None and bad["ok"] is False
+
+    # Real Windows hardware discovery
+    listed = await run_bluetooth_cli("list_devices")
+    assert listed is not None and listed["ok"] is True
+    assert listed["backend"] == "windows-bluetooth"
+    assert "Pixel Buds Pro" in listed["output"]
+
+    # Real device_info filtering
+    info = await run_bluetooth_cli("device_info", "Pixel Buds")
+    assert info is not None and info["ok"] is True and "BTHENUM" in info["output"]
+
+    # Connect triggers real pnputil call with non-simulated metadata via BluetoothTool
+    tool = BluetoothTool()
+    conn = await tool.execute({"action": "connect", "device_id": "Pixel Buds"})
+    assert conn.ok is True
+    assert conn.metadata.get("simulated") is False
+    assert conn.metadata.get("backend") == "windows-bluetooth"

@@ -286,7 +286,8 @@ class ComputerUseTool(ToolABC):
                 "'move_mouse' (to x,y), 'drag' (from x,y to to_x,to_y), 'scroll' (up/down). "
                 "Keyboard Control: 'type' (keystroke typing), 'paste' (fast clipboard paste for emojis, unicode, long text), "
                 "'key' (single key press like 'enter', 'tab', 'esc'), 'hotkey' (shortcut combo like 'ctrl+f', 'win+r', 'ctrl+v', 'alt+tab'). "
-                "Window & App Management: 'focus_window' (bring window to front by title substring), 'open_app' (launch app or protocol like 'whatsapp', 'notepad', 'calc')."
+                "Window & App Management: 'focus_window' (bring window to front by title substring), 'open_app' (launch app or protocol like 'whatsapp', 'notepad', 'calc'), "
+                "'set_wallpaper' (set the desktop background image from a local image file via path)."
             ),
             parameters={
                 "type": "object",
@@ -309,6 +310,7 @@ class ComputerUseTool(ToolABC):
                             "focus_window",
                             "list_windows",
                             "open_app",
+                            "set_wallpaper",
                         ],
                         "description": "Action to perform.",
                     },
@@ -330,6 +332,7 @@ class ComputerUseTool(ToolABC):
                     "clicks": {"type": "integer", "description": "Number of scroll clicks or mouse clicks. Default 3 for scroll, 1 for click."},
                     "duration": {"type": "number", "description": "Duration in seconds for mouse movements (default 0.2)."},
                     "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button for click (default 'left')."},
+                    "path": {"type": "string", "description": "Local image file path (for set_wallpaper)."},
                     "output_path": {
                         "type": "string",
                         "description": "Optional path to save screenshot (leave empty to auto-save and attach in chat).",
@@ -343,6 +346,19 @@ class ComputerUseTool(ToolABC):
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         action = args["action"]
         ensure_default_desktop()
+
+        if action == "set_wallpaper":
+            try:
+                wp_path = str(
+                    args.get("path")
+                    or args.get("image_path")
+                    or args.get("output_path")
+                    or args.get("target")
+                    or ""
+                ).strip()
+                return self._set_wallpaper(wp_path)
+            except Exception as exc:
+                return ToolResult(ok=False, output="", error=f"Set wallpaper failed: {exc}")
 
         try:
             import pyautogui
@@ -733,3 +749,80 @@ class ComputerUseTool(ToolABC):
         else:
             subprocess.Popen(["xdg-open", target_clean], env=env)
             return ToolResult(ok=True, output=f"Launched application '{target_clean}'.")
+
+    def _set_wallpaper(self, raw_path: str) -> ToolResult:
+        """Set the desktop wallpaper natively on Windows, macOS, or Linux."""
+        import shutil
+        import subprocess
+        from hermclaw.config import hermclaw_home
+        from hermclaw.sentinel.permissions import is_protected_path
+        from hermclaw.tools.media_utils import IMAGE_EXTENSIONS
+
+        if not raw_path:
+            return ToolResult(ok=False, output="", error="'path' (local image file) is required for set_wallpaper.")
+
+        resolved = Path(os.path.expanduser(raw_path.strip().strip('"').strip("'"))).resolve()
+        protected, prot_reason = is_protected_path(str(resolved))
+        if protected:
+            return ToolResult(ok=False, output="", error=prot_reason or "Protected path cannot be used as wallpaper.")
+        if not resolved.is_file():
+            return ToolResult(ok=False, output="", error=f"Wallpaper image file not found: {resolved}")
+        if resolved.suffix.lower() not in IMAGE_EXTENSIONS:
+            return ToolResult(ok=False, output="", error=f"Unsupported wallpaper file type '{resolved.suffix}'.")
+
+        target_path = resolved
+        try:
+            from PIL import Image
+
+            with Image.open(resolved) as im:
+                im.load()
+                if resolved.suffix.lower() not in (".jpg", ".jpeg", ".png", ".bmp"):
+                    wp_dir = hermclaw_home() / "wallpapers"
+                    wp_dir.mkdir(parents=True, exist_ok=True)
+                    target_path = (wp_dir / f"wallpaper_{uuid.uuid4().hex[:8]}.png").resolve()
+                    im.convert("RGB").save(target_path, format="PNG")
+        except Exception as exc:
+            return ToolResult(ok=False, output="", error=f"Invalid image file '{resolved}': {exc}")
+
+        sys_name = platform.system()
+        if sys_name == "Windows":
+            import ctypes
+
+            SPI_SETDESKWALLPAPER = 0x0014
+            SPIF_UPDATEINIFILE = 0x01
+            SPIF_SENDCHANGE = 0x02
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            ok = user32.SystemParametersInfoW(
+                SPI_SETDESKWALLPAPER,
+                0,
+                str(target_path),
+                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+            )
+            if not ok:
+                err_code = ctypes.get_last_error()
+                return ToolResult(ok=False, output="", error=f"Windows SystemParametersInfoW failed (error={err_code}).")
+        elif sys_name == "Darwin":
+            script = (
+                "on run argv\n"
+                'tell application "System Events" to tell every desktop to set picture to POSIX file (item 1 of argv)\n'
+                "end run"
+            )
+            subprocess.run(["osascript", "-e", script, "--", str(target_path)], check=True, timeout=15)
+        else:
+            if shutil.which("gsettings"):
+                uri = target_path.as_uri()
+                subprocess.run(
+                    ["gsettings", "set", "org.gnome.desktop.background", "picture-uri", uri],
+                    check=True,
+                    timeout=10,
+                )
+            elif shutil.which("feh"):
+                subprocess.run(["feh", "--bg-fill", str(target_path)], check=True, timeout=10)
+            else:
+                return ToolResult(ok=False, output="", error="No supported wallpaper setter found (gsettings/feh).")
+
+        return ToolResult(
+            ok=True,
+            output=f"Desktop wallpaper set successfully to: {target_path}",
+            metadata={"path": str(target_path), "wallpaper_path": str(target_path)},
+        )

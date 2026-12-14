@@ -68,6 +68,7 @@ brain:
   reflection:
     enabled: true
     trigger_every_n_turns: 10
+  max_recovery_nudges: 4
 
 skills:
   directory: "~/.hermclaw/profiles/default/skills"

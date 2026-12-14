@@ -25,7 +25,7 @@ from hermclaw.security.file_policy import FileAccessPolicy
 from hermclaw.security.secrets import resolve_env_ref
 from hermclaw.security.web_policy import WebSearchPolicy
 from hermclaw.skills.registry import SkillRegistry
-from hermclaw.tools.approvals import build_approval_gate
+from hermclaw.tools.approvals import build_approval_gate, build_llm_smart_classifier
 from hermclaw.tools.base import ToolDispatcher
 from hermclaw.tools.browser_tool import BrowserTool
 from hermclaw.tools.delegate_tool import DelegateTool
@@ -395,6 +395,27 @@ async def build_agent_runtime(
         except MissingCredentialsError as exc:
             logger.warning("runtime.fallback_unavailable", provider=fb.provider, error=str(exc))
 
+    # Wire fast AI smart_classifier when approvals.mode == "smart" (skip test placeholder keys)
+    if config.tools.approvals.mode == "smart" and getattr(gate, "_smart_classifier", None) is None:
+        try:
+            from hermclaw.brain.model_catalog import ModelCatalog
+            from hermclaw.brain.model_router import score_model_capability
+
+            catalog = ModelCatalog()
+            candidates = [(transport, config.brain.model), *((fb.transport, fb.model_config) for fb in fallbacks)]
+            clf_tr, clf_cfg = min(
+                candidates,
+                key=lambda item: score_model_capability(item[1].model_name, catalog),
+            )
+            key_val = (resolve_env_ref(clf_cfg.api_key_env) or "").strip() if clf_cfg.api_key_env else ""
+            is_dummy_test_key = key_val.endswith("-test-only") or clf_cfg.model_name == "fake"
+            if not is_dummy_test_key:
+                smart_clf = build_llm_smart_classifier(clf_tr)
+                gate._smart_classifier = smart_clf
+                sentinel._legacy_smart_classifier = smart_clf
+        except Exception as exc:
+            logger.debug("runtime.smart_classifier_wire_skipped", error=str(exc))
+
     compressor = ContextCompressor(
         memory_store, identity_files,
         compression_threshold=config.brain.memory.compression_threshold,
@@ -422,6 +443,7 @@ async def build_agent_runtime(
         model_config=config.brain.model, fallbacks=fallbacks, compressor=compressor,
         vector_memory=vector_memory, context_manager=context_manager,
         rag_engine=rag_engine, crystallizer=crystallizer,
+        max_recovery_nudges=config.brain.max_recovery_nudges,
     )
     # Wire skill growth & reflection into the agent loop so it can auto-generate
     # skills from repeated procedures without requiring the CLI `hermclaw reflect`.

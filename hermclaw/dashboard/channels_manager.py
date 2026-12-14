@@ -315,6 +315,7 @@ class ChannelBridgeManager:
         self._meta: dict[str, dict[str, Any]] = {}
         self._sessions: dict[tuple[str, str], str] = {}
         self._pending_pin_challenges: dict[tuple[str, str], str] = {}
+        self._recent_inbound_media: dict[tuple[str, str], dict[str, Any]] = {}
         self._connecting: set[str] = set()
         self._auto_start_task: Optional[asyncio.Task[Any]] = None
 
@@ -410,7 +411,8 @@ class ChannelBridgeManager:
                 return
 
             raw_text = str(getattr(msg, "text", "") or "").strip()
-            if not raw_text:
+            msg_media = list(getattr(msg, "media_paths", None) or [])
+            if not raw_text and not msg_media:
                 return
 
             s_key = (channel_name, str(msg.external_user_id))
@@ -535,6 +537,7 @@ class ChannelBridgeManager:
                 if cmd_token in ("/new", "/reset"):
                     self._sessions.pop(s_key, None)
                     self._pending_pin_challenges.pop(s_key, None)
+                    self._recent_inbound_media.pop(s_key, None)
                     await adapter.send(OutgoingMessage(text="🧹 Started a fresh Hermclaw session.", reply_to=msg.external_user_id))
                     self._errors.pop(channel_name, None)
                     return
@@ -635,6 +638,22 @@ class ChannelBridgeManager:
                     self._errors.pop(channel_name, None)
                     return
 
+                from hermclaw.tools.media_utils import async_prepare_inbound_channel_prompt
+
+                prompt_text, direct_ack = await async_prepare_inbound_channel_prompt(
+                    channel_name,
+                    raw_text,
+                    msg_media,
+                    s_key,
+                    self._recent_inbound_media,
+                )
+                if direct_ack is not None:
+                    await adapter.send(OutgoingMessage(text=direct_ack, reply_to=msg.external_user_id))
+                    self._errors.pop(channel_name, None)
+                    return
+                if not prompt_text:
+                    return
+
                 session_id = self._sessions.get(s_key)
                 if session_id is None or await rt.memory_store.a_get_session(session_id) is None:
                     session_id = await rt.memory_store.a_create_session(
@@ -711,38 +730,22 @@ class ChannelBridgeManager:
                 if sentinel is not None and hasattr(sentinel, "register_task_approval_notifier"):
                     sentinel.register_task_approval_notifier(task_id, _notify_channel_approval)
 
-                async def _send_typing_once() -> None:
-                    send_typing = getattr(adapter, "send_typing", None)
-                    if callable(send_typing):
-                        try:
-                            await send_typing(msg.external_user_id)
-                        except Exception:
-                            pass
+                from hermclaw.body.channels.progress import run_turn_with_channel_progress
 
-                async def _typing_keepalive() -> None:
-                    while True:
-                        await asyncio.sleep(4.2)
-                        await _send_typing_once()
-
-                await _send_typing_once()
-                typing_task = (
-                    asyncio.create_task(_typing_keepalive())
-                    if callable(getattr(adapter, "send_typing", None))
-                    else None
-                )
                 try:
-                    result = await rt.agent.run_turn(session_id, msg.text, execution_context=ctx)
+                    result = await run_turn_with_channel_progress(
+                        rt.agent,
+                        adapter,
+                        session_id=session_id,
+                        prompt_text=prompt_text,
+                        reply_to=msg.external_user_id,
+                        execution_context=ctx,
+                    )
                 finally:
                     if sentinel is not None and hasattr(sentinel, "unregister_task_approval_notifier"):
                         sentinel.unregister_task_approval_notifier(task_id)
                     if self._pending_pin_challenges.get(s_key) in notified_ap_ids:
                         self._pending_pin_challenges.pop(s_key, None)
-                    if typing_task is not None and not typing_task.done():
-                        typing_task.cancel()
-                        try:
-                            await typing_task
-                        except (asyncio.CancelledError, Exception):
-                            pass
 
                 reply_text = str(getattr(result, "text", "") or "").strip()
                 reply_media = [

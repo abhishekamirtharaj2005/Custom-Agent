@@ -218,3 +218,45 @@ def test_dashboard_crystallize_and_rag_endpoints():
     rag_data = rag_res.json()
     assert "results" in rag_data
     assert rag_data["count"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_local_semantic_embeddings_retrieve_synonyms_without_ollama(tmp_path: Path) -> None:
+    from hermclaw.brain.memory.vector_memory import VectorMemory
+
+    vm = VectorMemory(tmp_path / "vec_local.db", embedding_provider="local")
+    await vm.store("User authentication relies on signed JWT session tokens.", category="fact")
+    await vm.store("Daily spend quota and billing alerts protect API budgets.", category="fact")
+    await vm.store("Telegram wallpaper converter resizes WebP images cleanly.", category="fact")
+
+    stats = vm.stats()
+    assert stats["embedding_provider"] == "local"
+    assert stats["embedding_backend"] == "local-semantic"
+    assert stats["with_embeddings"] == 3
+
+    # Concept/semantic recall across non-overlapping exact words ("login credential check" -> "authentication ... JWT ...")
+    auth_hits = await vm.search("login credential check", limit=2)
+    assert len(auth_hits) >= 1
+    assert "JWT" in auth_hits[0]["content"]
+
+    budget_hits = await vm.search("cost pricing limit", limit=2)
+    assert len(budget_hits) >= 1
+    assert "spend quota" in budget_hits[0]["content"]
+    vm.close()
+
+    # Gemini provider cleanly falls back to local-semantic when key is missing
+    vm_gem = VectorMemory(tmp_path / "vec_gem.db", embedding_provider="gemini")
+    mid = await vm_gem.store("Cron timer schedule checks morning briefings.", category="fact")
+    assert mid
+    assert vm_gem.stats()["embedding_backend"] == "local-semantic"
+    vm_gem.close()
+
+    # Standalone HybridRAGEngine also populates local semantic vectors automatically
+    rag = HybridRAGEngine(tmp_path / "rag_semantic.db")
+    await rag.index_solution(
+        goal="Reduce cloud billing price spikes",
+        solution_summary="Configure daily budget cost quota in SENTINEL settings.",
+    )
+    hits = await rag.query("api expense limit", sources=["solutions"])
+    assert len(hits) >= 1
+    rag.close()

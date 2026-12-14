@@ -130,3 +130,72 @@ async def test_heartbeat_hot_reload_reschedules_same_job(profile_manager) -> Non
         assert job_after.trigger.interval.total_seconds() == 300
     finally:
         scheduler.shutdown()
+
+
+async def test_per_channel_and_per_account_heartbeat_overrides_in_config_and_scheduler(profile_manager) -> None:
+    from hermclaw.body.scheduler import resolve_heartbeat_config
+    from hermclaw.config import HermclawConfig
+
+    cfg = HermclawConfig.model_validate({
+        "agent": {
+            "name": "hermclaw",
+            "default_profile": "default",
+            "list": [
+                {
+                    "id": "vip",
+                    "identity": {"name": "VIP", "emoji": "⭐"},
+                    "profile": "default",
+                    "heartbeat": {"enabled": True, "every": "5m", "show_ok": True, "show_alerts": True},
+                }
+            ],
+        },
+        "body": {
+            "scheduler": {
+                "heartbeat": {"enabled": True, "every": "30m", "show_ok": False, "show_alerts": True},
+                "per_channel": {
+                    "telegram": {"enabled": True, "every": "10m", "show_ok": False, "show_alerts": True},
+                    "slack": {"enabled": False, "every": "1h"},
+                },
+                "per_account": {
+                    "support": {"enabled": True, "every": "2m"},
+                },
+            }
+        },
+    })
+    assert cfg.body.scheduler.per_channel["telegram"].every == "10m"
+    assert cfg.body.scheduler.per_account["support"].every == "2m"
+    assert cfg.agent.entries[0].heartbeat is not None and cfg.agent.entries[0].heartbeat.every == "5m"
+
+    # Precedence: account > channel > default
+    resolved = resolve_heartbeat_config(
+        cfg.body.scheduler.heartbeat,
+        channel_override=cfg.body.scheduler.per_channel["telegram"],
+        account_override=cfg.agent.entries[0].heartbeat,
+    )
+    assert resolved.every == "5m" and resolved.show_ok is True
+
+    runtime, _channel = _build_runtime(profile_manager, "hb_ovr", [text_response("HEARTBEAT_OK")])
+    scheduler = HermclawScheduler()
+    scheduler.register_profile(
+        runtime,
+        cfg.body.scheduler.heartbeat,
+        [],
+        channel_override=cfg.body.scheduler.per_channel["telegram"],
+    )
+    scheduler.start()
+    try:
+        job = scheduler._scheduler.get_job("heartbeat:hb_ovr")
+        assert job is not None
+        assert job.trigger.interval.total_seconds() == 600  # 10m telegram override
+
+        # Account override with enabled=False removes the heartbeat job cleanly
+        scheduler.register_profile(
+            runtime,
+            cfg.body.scheduler.heartbeat,
+            [],
+            channel_override=cfg.body.scheduler.per_channel["telegram"],
+            account_override=HeartbeatConfig(enabled=False, every="1m"),
+        )
+        assert scheduler._scheduler.get_job("heartbeat:hb_ovr") is None
+    finally:
+        scheduler.shutdown()

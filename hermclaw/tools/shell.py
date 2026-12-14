@@ -114,10 +114,10 @@ class ShellTool(ToolABC):
                 command, host=self.ssh_host, user=self.ssh_user, identity_file=self.ssh_identity_file
             )
         if self.backend == "singularity":
-            return await run_singularity_command(command)
+            return await run_singularity_command(command, workspace_host_path=self.filesystem_scope, timeout_s=max(60, timeout_s))
         if self.backend == "modal":
-            return await run_modal_command(command)
+            return await run_modal_command(command, timeout_s=max(60, timeout_s))
         if self.backend == "daytona":
-            return await run_daytona_command(command)
+            return await run_daytona_command(command, timeout_s=max(60, timeout_s))
 
         return ToolResult(ok=False, output="", error=f"Unsupported backend: {self.backend}")

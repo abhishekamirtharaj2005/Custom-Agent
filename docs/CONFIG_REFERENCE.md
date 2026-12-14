@@ -12,7 +12,7 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 |---|---|---|---|
 | `agent.name` | string | `"hermclaw"` | Hermclaw-original |
 | `agent.default_profile` | string | `"default"` | Hermclaw-original |
-| `agent.list` | list of identity entries (`id`, `identity.name`, `identity.emoji`, `profile`) | `[]` | Hermclaw-original -- multi-identity routing to unify Body's channel model with Brain's profile isolation |
+| `agent.list` | list of identity entries (`id`, `identity.name`, `identity.emoji`, `profile`, `heartbeat?`) | `[]` | Hermclaw-original -- multi-identity routing to unify Body's channel model with Brain's profile isolation |
 
 ## body.gateway
 
@@ -75,6 +75,8 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 | `body.scheduler.heartbeat.show_ok` | bool | `false` | Body / OpenClaw |
 | `body.scheduler.heartbeat.show_alerts` | bool | `true` | Body / OpenClaw |
 | `body.scheduler.jobs` | list of `{cron, prompt, id?}` | `[]` | Body / OpenClaw |
+| `body.scheduler.per_channel` | map of `channel_id -> HeartbeatConfig` overrides | `{}` | Hermclaw-original -- per-channel heartbeat interval/visibility overrides |
+| `body.scheduler.per_account` | map of `account_id -> HeartbeatConfig` overrides | `{}` | Hermclaw-original -- per-account heartbeat interval/visibility overrides |
 
 ## brain.model
 
@@ -109,6 +111,12 @@ Every `*_env` field names an **environment variable**, never a literal secret --
 |---|---|---|---|
 | `brain.reflection.enabled` | bool | `true` | Brain / Hermes Agent |
 | `brain.reflection.trigger_every_n_turns` | int | `20` | Brain / Hermes Agent |
+
+## brain (recovery & agent loop)
+
+| Field | Type | Default | Source |
+|---|---|---|---|
+| `brain.max_recovery_nudges` | int (`0..12`) | `4` | Hermclaw-original -- max autonomous error-recovery retries per turn |
 
 ## skills
 

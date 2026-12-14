@@ -80,6 +80,7 @@ brain:
   reflection:
     enabled: true
     trigger_every_n_turns: 10        # learn faster from conversations
+  max_recovery_nudges: 4             # deeper autonomous error solve-and-retry attempts per turn
 
 skills:
   directory: "~/.hermclaw/profiles/default/skills"

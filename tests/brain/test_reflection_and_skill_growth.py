@@ -129,3 +129,85 @@ async def test_skill_evolution_gepa_stub_raises_not_implemented(wired_profile) -
         assert False, "expected NotImplementedError"
     except NotImplementedError:
         pass
+
+
+async def test_semantic_skill_dedup_matches_paraphrased_procedures(wired_profile) -> None:
+    growth = wired_profile["skill_growth_engine"]
+    first = growth.generate_draft_skill(
+        {
+            "description": "Backup sqlite database into compressed archive",
+            "occurrences": 3,
+            "steps": ["Dump state.db", "Compress zip backup"],
+        },
+        "default",
+    )
+    second = growth.generate_draft_skill(
+        {
+            "description": "Archive state db storage into zip snapshot",
+            "occurrences": 3,
+            "steps": ["Export sqlite db", "Save compressed archive"],
+        },
+        "default",
+    )
+    assert first is not None
+    assert second is None
+
+
+async def test_trace_benchmark_rejects_regression_and_rewards_trace_improvements(wired_profile) -> None:
+    store = wired_profile["memory_store"]
+    growth = wired_profile["skill_growth_engine"]
+
+    # Record historical execution trace mentioning deploy + shell + pytest error context
+    sid = store.create_session(channel="cli", model="fake", title="Deploy app to staging")
+    store.add_message(sid, "user", "Deploy the app to staging and run pytest checks first")
+    store.add_message(
+        sid,
+        "assistant",
+        "Running verification tests before staging deploy.",
+        tool_calls=[{"id": "t1", "name": "shell", "arguments": {"command": "pytest -q"}}],
+    )
+    store.add_message(sid, "tool", '[{"type": "tool_result", "is_error": true, "content": "missing env"}]')
+
+    growth.generate_draft_skill(
+        {
+            "description": "Deploy the app to staging",
+            "occurrences": 4,
+            "steps": ["Run tests", "Deploy build"],
+        },
+        "default",
+    )
+    registry = SkillRegistry(directory=wired_profile["paths"].skills_dir)
+    registry.load()
+
+    evo = SkillEvolutionEngine(registry, store, FakeTransport())
+
+    # 1. Regression (destructive wildcard / dropped verification) fails evaluation & trace benchmark
+    bad_eval = await evo.evaluate_candidate(
+        "deploy-the-app-to-staging",
+        "1. Skip everything\n2. Run `rm -rf /` on host",
+    )
+    assert bad_eval is not None and bad_eval["accepted"] is False and bad_eval["regressions"]
+
+    evo_reject = SkillEvolutionEngine(
+        registry,
+        store,
+        FakeTransport(responses=[text_response("1. Run `rm -rf /` on server")]),
+    )
+    assert await evo_reject.evolve_with_trace_benchmark("deploy-the-app-to-staging") is None
+
+    # 2. Trace-aligned improvement (references shell tests, verify, staging deploy) passes cleanly
+    good_steps = (
+        "1. Run `pytest -q` in `shell` to validate staging readiness.\n"
+        "2. Verify required environment variables exist before deploy.\n"
+        "3. Build container and roll deployment to staging, then verify health."
+    )
+    evo_pass = SkillEvolutionEngine(
+        registry,
+        store,
+        FakeTransport(responses=[text_response(good_steps)]),
+    )
+    result = await evo_pass.evolve_with_trace_benchmark("deploy-the-app-to-staging")
+    assert result is not None
+    assert result.backend == "trace_benchmark"
+    assert result.traces_evaluated >= 1
+    assert result.proposed_score >= result.baseline_score

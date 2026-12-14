@@ -436,5 +436,105 @@ async def test_tool_result_block_and_malformed_or_transient_recovery(wired_profi
     assert len(t_policy.calls) == 2
 
 
+async def test_error_tool_result_preserves_head_and_tail_traceback(wired_profile) -> None:
+    from hermclaw.brain.agent_loop import MAX_TOOL_RESULT, _compact_error_summary, tool_result_block
+    from hermclaw.tools.base import ToolResult
+
+    # Long build/install log where the fatal error & self-healing diagnosis live at the bottom
+    preamble = "BUILD STEP OK: compiling module...\n" * 250  # > 7500 chars
+    fatal_tail = (
+        "Traceback (most recent call last):\n"
+        "  File 'app.py', line 99, in <module>\n"
+        "RuntimeError: FINAL_ROOT_CAUSE_LINE_999\n"
+        "[AUTONOMOUS SELF-HEALING DIAGNOSIS]\n"
+        "• Root Cause: Missing native codec.\n"
+    )
+    err_res = ToolResult(ok=False, output="", error=f"{preamble}{fatal_tail}")
+    blk = tool_result_block("c_err", err_res)
+    assert blk["is_error"] is True
+    assert len(blk["content"]) <= MAX_TOOL_RESULT
+    assert "BUILD STEP OK" in blk["content"]
+    assert "FINAL_ROOT_CAUSE_LINE_999" in blk["content"]
+    assert "[AUTONOMOUS SELF-HEALING DIAGNOSIS]" in blk["content"]
+    assert "chars omitted" in blk["content"]
+
+    # Combined error + very long stdout still preserves error diagnosis + final stdout error
+    combined = ToolResult(
+        ok=False,
+        output=("stdout line ...\n" * 400) + "PYTEST_FAIL_SUMMARY_AT_TAIL",
+        error=f"{preamble}{fatal_tail}",
+    )
+    blk_comb = tool_result_block("c_comb", combined)
+    assert "[AUTONOMOUS SELF-HEALING DIAGNOSIS]" in blk_comb["content"]
+    assert "PYTEST_FAIL_SUMMARY_AT_TAIL" in blk_comb["content"]
+
+    # Compact error summary prioritizes diagnosis / root cause over early noise
+    summary = _compact_error_summary(f"{preamble}{fatal_tail}")
+    assert "[AUTONOMOUS SELF-HEALING DIAGNOSIS]" in summary
+    assert "Missing native codec" in summary
+
+    # Normal (non-error) output still truncates from the head as before
+    ok_blk = tool_result_block("c_ok", ToolResult(ok=True, output="X" * (MAX_TOOL_RESULT + 500)))
+    assert ok_blk["content"].endswith("[output truncated]")
+
+
+async def test_configurable_max_recovery_nudges(wired_profile) -> None:
+    from hermclaw.brain.agent_loop import HermclawAgent
+    from hermclaw.config import BrainConfig, HermclawConfig, ModelConfig
+
+    assert HermclawConfig().brain.max_recovery_nudges == 4
+    assert BrainConfig(max_recovery_nudges=6).max_recovery_nudges == 6
+
+    from hermclaw.tools.base import ToolABC, ToolResult, ToolSpec
+
+    disp = wired_profile["tool_dispatcher"]
+
+    class _CountingFailTool(ToolABC):
+        def spec(self):
+            return ToolSpec(name="flaky_cmd", description="fails 3 times then works", parameters={"type": "object", "properties": {}})
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def execute(self, args: dict):
+            self.calls += 1
+            if self.calls <= 3:
+                return ToolResult(ok=False, output="", error=f"Transient compile failure #{self.calls}")
+            return ToolResult(ok=True, output="BUILD_GREEN")
+
+    disp.register(_CountingFailTool())
+
+    transport = FakeTransport(responses=[
+        tool_call_response("flaky_cmd", {"step": 1}, call_id="f1"),
+        text_response("Attempt 1 failed, giving up."),
+        tool_call_response("flaky_cmd", {"step": 2}, call_id="f2"),
+        text_response("Attempt 2 failed, giving up."),
+        tool_call_response("flaky_cmd", {"step": 3}, call_id="f3"),
+        text_response("Attempt 3 failed, giving up."),
+        tool_call_response("flaky_cmd", {"step": 4}, call_id="f4"),
+        text_response("Solved after 3 recovery nudges!"),
+    ])
+    agent = HermclawAgent(
+        profile="default",
+        memory_store=wired_profile["memory_store"],
+        identity_files=wired_profile["identity_files"],
+        skill_registry=wired_profile["skill_registry"],
+        tool_dispatcher=disp,
+        transport=transport,
+        model_config=ModelConfig(model_name="fake"),
+        max_recovery_nudges=3,
+    )
+    sid = wired_profile["memory_store"].create_session(channel="cli", model="fake")
+    result = await agent.run_turn(sid, "Build project with flaky_cmd")
+    assert result.text == "Solved after 3 recovery nudges!"
+    all_nudge_msgs = [
+        str(m.get("content", ""))
+        for call in transport.calls
+        for m in call["messages"]
+        if "[AUTONOMOUS ERROR RECOVERY - Attempt " in str(m.get("content", ""))
+    ]
+    assert any("Attempt 3/3]" in msg for msg in all_nudge_msgs)
+
+
 
 

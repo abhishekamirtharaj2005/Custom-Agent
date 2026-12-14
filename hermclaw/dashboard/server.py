@@ -247,6 +247,10 @@ def create_dashboard_app(
             except Exception:
                 pass
             try:
+                await svc.stop_voice_assistant_session()
+            except Exception:
+                pass
+            try:
                 await svc._channel_manager.stop_all()
             except Exception:
                 pass
@@ -479,6 +483,21 @@ def create_dashboard_app(
                 enforce_on_fetch=req.enforce_on_fetch,
             )
         except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/settings/execution-backend")
+    async def get_execution_backend_api() -> dict[str, Any]:
+        return svc.get_execution_backend_settings()
+
+    @app.post("/api/settings/execution-backend")
+    async def save_execution_backend_api(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        try:
+            return svc.save_execution_backend_settings(
+                backend=str(payload.get("backend") or "local"),
+                docker_image=payload.get("docker_image"),
+                docker_network=payload.get("docker_network"),
+            )
+        except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/settings/websearch/test")
@@ -928,6 +947,23 @@ def create_dashboard_app(
 
         return detect_voice_capabilities()
 
+    @app.get("/api/voice/assistant/status")
+    async def get_voice_assistant_status_api() -> dict[str, Any]:
+        return svc.get_voice_assistant_status()
+
+    @app.post("/api/voice/assistant/start")
+    async def start_voice_assistant_api(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+        return await svc.start_voice_assistant_session(
+            voice_preset=str(payload.get("voice_preset") or "en-female"),
+            use_mic=bool(payload.get("use_mic", True)),
+            barge_in=bool(payload.get("barge_in", True)),
+            vad_threshold=float(payload.get("vad_threshold") or 450.0),
+        )
+
+    @app.post("/api/voice/assistant/stop")
+    async def stop_voice_assistant_api() -> dict[str, Any]:
+        return await svc.stop_voice_assistant_session()
+
     @app.post("/api/voice/transcribe")
     async def post_voice_transcribe(
         file: UploadFile = File(...),
@@ -1371,6 +1407,24 @@ def create_dashboard_app(
     # ------------------------------------------------------------------
 
     if static_dir.exists():
+        @app.get("/static/js/dashboard.js")
+        async def serve_modular_dashboard_js() -> Response:
+            mod_dir = static_dir / "js" / "modules"
+            if mod_dir.is_dir():
+                parts = [
+                    p.read_text(encoding="utf-8")
+                    for p in sorted(mod_dir.glob("*.js"))
+                ]
+                return Response(
+                    content="\n".join(parts),
+                    media_type="application/javascript",
+                    headers={"Cache-Control": "no-cache, no-store, must-revalidate, max-age=0"},
+                )
+            fallback_js = static_dir / "js" / "dashboard.js"
+            if fallback_js.is_file():
+                return FileResponse(fallback_js, media_type="application/javascript")
+            return Response(content="", media_type="application/javascript", status_code=404)
+
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     @app.get("/")

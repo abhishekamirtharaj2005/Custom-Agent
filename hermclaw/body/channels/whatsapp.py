@@ -81,8 +81,22 @@ class WhatsAppChannel(ChannelAdapter):
         method = msg.get("method")
         params = msg.get("params") or {}
         if method == "message":
+            from hermclaw.tools.media_utils import resolve_safe_attachment_file
+
+            raw_media = list(params.get("media_paths") or [])
+            if params.get("media_path"):
+                raw_media.append(params["media_path"])
+            safe_media = [
+                str(r) for rp in raw_media if (r := resolve_safe_attachment_file(rp)) is not None
+            ]
             await self._emit(
-                IncomingMessage(channel="whatsapp", external_user_id=str(params.get("from", "")), text=str(params.get("text", "")), raw=msg)
+                IncomingMessage(
+                    channel="whatsapp",
+                    external_user_id=str(params.get("from", "")),
+                    text=str(params.get("text", "")),
+                    raw=msg,
+                    media_paths=safe_media,
+                )
             )
         elif method == "status":
             self._connected = bool(params.get("connected", False))
@@ -107,7 +121,17 @@ class WhatsAppChannel(ChannelAdapter):
         return await asyncio.wait_for(fut, timeout=CALL_TIMEOUT_S)
 
     async def send(self, message: OutgoingMessage) -> None:
-        await self._call("send", {"to": message.reply_to, "text": message.text})
+        from hermclaw.tools.media_utils import resolve_safe_media_file
+
+        payload: dict[str, Any] = {"to": message.reply_to, "text": message.text}
+        raw_media = getattr(message, "media_paths", None) or []
+        if raw_media:
+            safe_media = [
+                str(r) for rp in raw_media if (r := resolve_safe_media_file(rp, allow_svg=True)) is not None
+            ]
+            if safe_media:
+                payload["media_paths"] = safe_media
+        await self._call("send", payload)
 
     async def stop(self) -> None:
         if self._read_task is not None:

@@ -279,9 +279,107 @@ def parse_sonos_didl_titles(didl_xml: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+_SAFE_BT_ID_RE = re.compile(r"^[A-Za-z0-9._:@\\() -]{1,128}$")
+
+
+def _format_windows_bt_devices(devices: list[dict[str, Any]]) -> str:
+    lines = ["📡 Windows Bluetooth Devices (Real Hardware):"]
+    for idx, d in enumerate(devices, 1):
+        name = str(d.get("FriendlyName") or "Bluetooth Device").strip()
+        status = str(d.get("Status") or "Unknown").strip()
+        inst = str(d.get("InstanceId") or "").strip()
+        lines.append(f"{idx}. {name} — Status: {status}" + (f" [{inst}]" if inst else ""))
+    return "\n".join(lines)
+
+
 async def run_bluetooth_cli(action: str, device_id: str = "") -> Optional[dict[str, Any]]:
-    """Run native OS Bluetooth management CLI when present; return None to trigger fallback."""
+    """Run native OS Bluetooth management bridge when present; return None to trigger fallback."""
     system = platform.system()
+    clean_dev = (device_id or "").strip()
+    if clean_dev and not _SAFE_BT_ID_RE.match(clean_dev):
+        return {"ok": False, "backend": "bluetooth", "error": f"Invalid Bluetooth device identifier: {clean_dev!r}"}
+
+    if system == "Windows":
+        ps_list = (
+            "$devs = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | "
+            "Select-Object FriendlyName, Status, InstanceId); "
+            "if ($devs.Count -eq 0) { '[]' } else { $devs | ConvertTo-Json -Compress }"
+        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "powershell", "-NoProfile", "-NonInteractive", "-Command", ps_list,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
+            raw_json = (stdout or b"").decode(errors="replace").strip()
+            parsed: Any = json.loads(raw_json) if raw_json else []
+            devices = [parsed] if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+        except Exception:
+            devices = []
+
+        if not devices:
+            return None
+
+        if action in ("scan", "list_devices"):
+            return {"ok": True, "backend": "windows-bluetooth", "output": _format_windows_bt_devices(devices)}
+
+        if action == "device_info":
+            if clean_dev:
+                matches = [
+                    d for d in devices
+                    if clean_dev.lower() in str(d.get("FriendlyName") or "").lower()
+                    or clean_dev.lower() in str(d.get("InstanceId") or "").lower()
+                ]
+                if not matches:
+                    return {
+                        "ok": False,
+                        "backend": "windows-bluetooth",
+                        "error": f"Bluetooth device '{clean_dev}' not found among {len(devices)} Windows PnP entries.",
+                    }
+                return {"ok": True, "backend": "windows-bluetooth", "output": _format_windows_bt_devices(matches)}
+            return {"ok": True, "backend": "windows-bluetooth", "output": _format_windows_bt_devices(devices)}
+
+        if action in ("connect", "disconnect", "pair"):
+            if not clean_dev:
+                return {"ok": False, "backend": "windows-bluetooth", "error": f"device_id is required for '{action}'."}
+            matches = [
+                d for d in devices
+                if clean_dev.lower() in str(d.get("FriendlyName") or "").lower()
+                or clean_dev.lower() in str(d.get("InstanceId") or "").lower()
+            ]
+            if not matches:
+                # Device not paired on local Windows hardware -> allow caller simulated fallback
+                return None
+            target_inst = str(matches[0].get("InstanceId") or "")
+            target_name = str(matches[0].get("FriendlyName") or clean_dev)
+            if action in ("connect", "disconnect") and target_inst and shutil.which("pnputil"):
+                sub = "/enable-device" if action == "connect" else "/disable-device"
+                p_act = await asyncio.create_subprocess_exec(
+                    "pnputil", sub, target_inst,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out_b, err_b = await asyncio.wait_for(p_act.communicate(), timeout=8)
+                msg = (out_b or err_b or b"").decode(errors="replace").strip()
+                if p_act.returncode == 0:
+                    return {
+                        "ok": True,
+                        "backend": "windows-bluetooth",
+                        "output": f"📡 Bluetooth {action} applied to '{target_name}' ({target_inst}).\n{msg}".strip(),
+                    }
+                return {
+                    "ok": False,
+                    "backend": "windows-bluetooth",
+                    "error": (
+                        f"Windows rejected `{sub}` on '{target_name}' (administrator rights or Settings pairing required): {msg}"
+                    ),
+                }
+            return {
+                "ok": True,
+                "backend": "windows-bluetooth",
+                "output": f"📡 Bluetooth device '{target_name}' status={matches[0].get('Status')} ({target_inst}).",
+            }
 
     if system == "Linux" and shutil.which("bluetoothctl"):
         cmd_map = {
