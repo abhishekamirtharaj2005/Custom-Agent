@@ -99,7 +99,7 @@ class VectorMemory:
 
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
-            self._http_client = httpx.AsyncClient(timeout=2.0)
+            self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(2.0, connect=0.4))
         return self._http_client
 
     def _ensure_provenance_columns(self) -> None:

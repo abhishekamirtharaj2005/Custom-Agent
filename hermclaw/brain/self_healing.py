@@ -25,6 +25,11 @@ from hermclaw.tools.base import ToolABC, ToolResult
 
 logger = structlog.get_logger(__name__)
 
+
+def _is_windows() -> bool:
+    """Indirection around os.name so cross-platform tests can simulate Windows safely."""
+    return os.name == "nt"
+
 _SAFE_PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SAFE_NPM_PKG_RE = re.compile(r"^(?:@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]{0,127}$")
 _SAFE_CLI_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,48}$")
@@ -474,7 +479,7 @@ class SelfHealingEngine:
         dispatcher: Optional[Any] = None,
     ) -> Optional[ToolResult]:
         """Normalize mixed or escaped slashes in paths on Windows."""
-        if os.name != "nt":
+        if not _is_windows():
             return None
 
         target_path_str = args.get("path") or args.get("file_path") or args.get("target_file")
@@ -514,7 +519,7 @@ class SelfHealingEngine:
         dispatcher: Optional[Any] = None,
     ) -> Optional[ToolResult]:
         """Auto-translate common bash/POSIX idioms that fail on Windows PowerShell 5.1."""
-        if os.name != "nt" or tool_name != "shell":
+        if not _is_windows() or tool_name != "shell":
             return None
         cmd = str(args.get("command") or "")
         if not cmd.strip():
@@ -736,7 +741,7 @@ class SelfHealingEngine:
     @staticmethod
     def _refresh_windows_process_path() -> None:
         """Merge latest Machine & User Registry PATH into os.environ['PATH'] after installs."""
-        if os.name != "nt":
+        if not _is_windows():
             return
         try:
             import winreg
@@ -795,7 +800,7 @@ class SelfHealingEngine:
         quoted_py = re.search(r'["\']([^"\']*python(?:3(?:\.\d+)?)?(?:\.exe)?)["\']', command, re.IGNORECASE)
         bare_py = re.search(r'(?:^|\s)([^\s"\']*python(?:3(?:\.\d+)?)?(?:\.exe)?)(?:\s|$)', command, re.IGNORECASE)
         py_exe = (quoted_py.group(1) if quoted_py else (bare_py.group(1) if bare_py else "")) or sys.executable
-        if os.name == "nt":
+        if _is_windows():
             if py_exe.lower() in ("python", "python.exe"):
                 return "python"
             return f'& "{py_exe}"' if (" " in py_exe or "\\" in py_exe or "/" in py_exe) else py_exe
@@ -957,7 +962,7 @@ class SelfHealingEngine:
         Returns ((install_cmd, pkg_key, label, refresh_path), blocked_by_policy).
         """
         cli_low = cli_name.lower()
-        cache_key = f"{os.name}:{cli_low}"
+        cache_key = f"{'nt' if _is_windows() else os.name}:{cli_low}"
         if cache_key in self._failed_pkg_lookups or cli_low in _NON_INSTALLABLE_COMMANDS:
             return None, False
 
@@ -967,7 +972,7 @@ class SelfHealingEngine:
             meta = getattr(res, "metadata", None) or {}
             return meta.get("blocked_by") in ("sentinel", "web_policy", "hardline", "approval_gate")
 
-        if os.name == "nt":
+        if _is_windows():
             if shutil.which("winget"):
                 all_candidates: list[tuple[str, str]] = []
                 winner: Optional[tuple[str, str]] = None
@@ -1027,7 +1032,7 @@ class SelfHealingEngine:
                 if pkg_key not in prior_pkgs:
                     return (f"brew install {cli_low}", pkg_key, f"software '{cli_low}' via Homebrew", False), False
 
-        elif os.name != "nt" and getattr(os, "geteuid", lambda: 1)() == 0:
+        elif not _is_windows() and getattr(os, "geteuid", lambda: 1)() == 0:
             if shutil.which("apt-cache") and shutil.which("apt-get"):
                 apt_res = await self._run_shell_install(
                     f"apt-cache show {cli_low}", tool_name=tool_name, tool=tool, dispatcher=dispatcher, timeout_s=15
@@ -1093,7 +1098,7 @@ class SelfHealingEngine:
                         install_cmd = f"{py_invoker} -m pip install {pkg_name}"
                         if shutil.which("uv"):
                             py_raw = sys.executable
-                            uv_py = f'"{py_raw}"' if os.name == "nt" else shlex.quote(py_raw)
+                            uv_py = f'"{py_raw}"' if _is_windows() else shlex.quote(py_raw)
                             fallback_install_cmd = f"uv pip install --python {uv_py} {pkg_name}"
                         label = f"Python package '{pkg_name}'"
 
@@ -1129,18 +1134,18 @@ class SelfHealingEngine:
                         py_invoker = self._format_python_command("")
                         install_cmd = f"{py_invoker} -m pip install {pkg_name}"
                         if shutil.which("uv"):
-                            uv_py = f'"{sys.executable}"' if os.name == "nt" else shlex.quote(sys.executable)
+                            uv_py = f'"{sys.executable}"' if _is_windows() else shlex.quote(sys.executable)
                             fallback_install_cmd = f"uv pip install --python {uv_py} {pkg_name}"
                         label = f"CLI tool '{pkg_name}' via pip"
-                        refresh_path = os.name == "nt"
+                        refresh_path = _is_windows()
                 elif cli_low in _NPM_CLI_TOOLS and shutil.which("npm"):
                     pkg_name = _NPM_CLI_TOOLS[cli_low]
                     pkg_key = f"npm:{pkg_name}"
                     if pkg_key not in prior_pkgs:
                         install_cmd = f"npm install -g {pkg_name}"
                         label = f"Node CLI '{pkg_name}' via npm"
-                        refresh_path = os.name == "nt"
-                elif os.name == "nt" and cli_low in _WINGET_APP_IDS and shutil.which("winget"):
+                        refresh_path = _is_windows()
+                elif _is_windows() and cli_low in _WINGET_APP_IDS and shutil.which("winget"):
                     app_id = _WINGET_APP_IDS[cli_low]
                     pkg_key = f"winget:{app_id.lower()}"
                     if pkg_key not in prior_pkgs:
@@ -1156,7 +1161,7 @@ class SelfHealingEngine:
                     if pkg_key not in prior_pkgs:
                         install_cmd = f"brew install {formula}"
                         label = f"software '{formula}' via Homebrew"
-                elif os.name != "nt" and cli_low in _APT_PACKAGES and shutil.which("apt-get"):
+                elif not _is_windows() and cli_low in _APT_PACKAGES and shutil.which("apt-get"):
                     if getattr(os, "geteuid", lambda: 1)() == 0:
                         pkg_name = _APT_PACKAGES[cli_low]
                         pkg_key = f"apt:{pkg_name}"
@@ -1285,7 +1290,7 @@ class SelfHealingEngine:
                 cand_note = f"\n  • Discovered WinGet candidates: {formatted}"
             winget_hint = (
                 f"winget search {cmd_name} -> winget install --id <ID> -e --accept-package-agreements --accept-source-agreements --disable-interactivity"
-                if os.name == "nt"
+                if _is_windows()
                 else f"brew install {cmd_name} / apt-get install -y {cmd_name}"
             )
             return (

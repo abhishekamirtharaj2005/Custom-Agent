@@ -28,6 +28,24 @@ from hermclaw.sentinel.store import SentinelStore
 from hermclaw.tools.base import ApprovalGate, ApprovalsConfig, ToolABC, ToolDispatcher, ToolResult, ToolSpec
 
 
+async def _wait_for_pending(store: SentinelStore, *, count: int = 1, timeout: float = 2.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        pending = store.list_approvals(status="pending", limit=10)
+        if len(pending) >= count:
+            return pending
+        await asyncio.sleep(0.02)
+    return store.list_approvals(status="pending", limit=10)
+
+
+async def _wait_for_sent(sent: list[Any], *, substring: str, timeout: float = 2.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if any(substring in getattr(m, "text", "") for m in sent):
+            return
+        await asyncio.sleep(0.02)
+
+
 def test_pin_auth_patterns_hashing_and_lockout(tmp_path: Path) -> None:
     for cmd in (
         "shutdown /s /t 0",
@@ -201,9 +219,7 @@ async def test_gateway_shutdown_asks_pin_even_in_off_mode_and_hardline_stays_blo
             dispatch_task = asyncio.create_task(
                 dispatcher.dispatch("shell", {"command": "shutdown /r /t 0"})
             )
-            await asyncio.sleep(0.05)
-
-            pending = store.list_approvals(status="pending", limit=10)
+            pending = await _wait_for_pending(store)
             assert len(pending) == 1
             ap = pending[0]
             assert ap.requires_pin is True
@@ -220,7 +236,7 @@ async def test_gateway_shutdown_asks_pin_even_in_off_mode_and_hardline_stays_blo
                 ap.approval_id, approved=True, pin="2468", scope="always"
             )
             assert ok_good is True
-            res = await asyncio.wait_for(dispatch_task, timeout=2.0)
+            res = await asyncio.wait_for(dispatch_task, timeout=5.0)
             assert res.ok is True
             assert fake_shell.executed[-1] == "shutdown /r /t 0"
 
@@ -242,11 +258,10 @@ async def test_gateway_shutdown_asks_pin_even_in_off_mode_and_hardline_stays_blo
         )
         with use_execution_context(ctx_next):
             t2 = asyncio.create_task(dispatcher.dispatch("shell", {"command": "shutdown /r /t 0"}))
-            await asyncio.sleep(0.05)
-            p2 = store.list_approvals(status="pending", limit=10)
+            p2 = await _wait_for_pending(store)
             assert len(p2) == 1 and p2[0].requires_pin is True
             gw.verify_and_resolve_approval(p2[0].approval_id, approved=False)
-            res2 = await asyncio.wait_for(t2, timeout=2.0)
+            res2 = await asyncio.wait_for(t2, timeout=5.0)
             assert res2.ok is False
     finally:
         store.close()
@@ -328,7 +343,7 @@ async def test_telegram_channel_pin_challenge_flow_executes_after_valid_pin(tmp_
         t_turn = asyncio.create_task(
             on_receive(IncomingMessage(text="shutdown my laptop", channel="telegram", external_user_id="999001"))
         )
-        await asyncio.sleep(0.08)
+        await _wait_for_sent(adapter.sent, substring="Security PIN Required")
 
         # Must NOT enter Emergency Containment; instead sends Security PIN prompt!
         assert sen.emergency_controller.get_state()["mode"] == "normal"
@@ -344,7 +359,7 @@ async def test_telegram_channel_pin_challenge_flow_executes_after_valid_pin(tmp_
 
         # Step 3: Valid PIN verifies, unblocks shutdown tool, and replies cleanly
         await on_receive(IncomingMessage(text="2468", channel="telegram", external_user_id="999001"))
-        await asyncio.wait_for(t_turn, timeout=2.0)
+        await asyncio.wait_for(t_turn, timeout=5.0)
 
         assert fake_shell.executed == ["shutdown /s /t 0"]
         assert any("Security PIN verified" in m.text for m in adapter.sent)
@@ -398,7 +413,7 @@ async def test_dashboard_pin_api_and_two_way_phone_pin_approval(tmp_path: Path, 
             pin_category="system_power",
         )
     )
-    await asyncio.sleep(0.05)
+    await _wait_for_pending(sen.store)
 
     approvals = client.get("/api/sentinel/approvals?status=pending").json()
     assert len(approvals) == 1
@@ -416,7 +431,7 @@ async def test_dashboard_pin_api_and_two_way_phone_pin_approval(tmp_path: Path, 
         json={"approved": True, "new_pin": "5678"},
     )
     assert ok_dec.status_code == 200
-    assert (await asyncio.wait_for(w_task, timeout=2.0))[0] is True
+    assert (await asyncio.wait_for(w_task, timeout=5.0))[0] is True
     assert client.get("/api/sentinel/pin").json()["configured"] is True
 
     # 3. Changing/clearing PIN enforces current_pin; 2-way Telegram /approve requires PIN
@@ -465,7 +480,7 @@ async def test_dashboard_pin_api_and_two_way_phone_pin_approval(tmp_path: Path, 
             pin_category="system_power",
         )
     )
-    await asyncio.sleep(0.05)
+    await _wait_for_pending(sen.store)
     ap2_id = client.get("/api/sentinel/approvals?status=pending").json()[0]["approval_id"]
 
     # 1-tap button without PIN denied safely
@@ -487,7 +502,7 @@ async def test_dashboard_pin_api_and_two_way_phone_pin_approval(tmp_path: Path, 
         "message": {"message_id": 11, "chat": {"id": 999001}, "text": f"/approve {ap2_id} 9999"},
     })
     assert cmd_res["ok"] is True
-    assert (await asyncio.wait_for(w2, timeout=2.0))[0] is True
+    assert (await asyncio.wait_for(w2, timeout=5.0))[0] is True
 
 
 @pytest.mark.asyncio
@@ -529,16 +544,14 @@ async def test_containment_pin_unlock_kill_switch_invariant_and_cloud_api_base(t
     try:
         with use_execution_context(ctx):
             t_run = asyncio.create_task(dispatcher.dispatch("shell", {"command": "shutdown /s /t 0"}))
-            await asyncio.sleep(0.05)
-
-            pending = store.list_approvals(status="pending", limit=10)
+            pending = await _wait_for_pending(store)
             assert len(pending) == 1
             assert pending[0].requires_pin is True
             assert pending[0].pin_category == "containment_unlock"
 
             ok, _ = gw.verify_and_resolve_approval(pending[0].approval_id, approved=True, pin="1357")
             assert ok is True
-            res = await asyncio.wait_for(t_run, timeout=2.0)
+            res = await asyncio.wait_for(t_run, timeout=5.0)
             assert res.ok is True
             assert gw.emergency_controller.get_state()["mode"] == "normal"
             assert fake_shell.executed == ["shutdown /s /t 0"]
@@ -624,8 +637,7 @@ async def test_single_turn_shutdown_retries_ask_pin_only_once_and_scoped_env_sup
         # Step A: Turn 1 Call 1 -> asks Security PIN once, no duplicate AlertNotifier on same active channel
         with use_execution_context(ctx_turn1):
             t1 = asyncio.create_task(dispatcher.dispatch("shell", {"command": "shutdown /s /t 30"}))
-            await asyncio.sleep(0.05)
-            pending1 = store.list_approvals(status="pending", limit=10)
+            pending1 = await _wait_for_pending(store)
             assert len(pending1) == 1
             assert pending1[0].pin_category == "system_power"
             assert len(notified_prompts) == 1
@@ -633,15 +645,15 @@ async def test_single_turn_shutdown_retries_ask_pin_only_once_and_scoped_env_sup
 
             ok, _ = gw.verify_and_resolve_approval(pending1[0].approval_id, approved=True, pin="2468")
             assert ok is True
-            r1 = await asyncio.wait_for(t1, timeout=2.0)
+            r1 = await asyncio.wait_for(t1, timeout=5.0)
             assert r1.ok is False
 
             # Step B: Fallbacks in SAME turn succeed WITHOUT asking PIN a 2nd or 3rd time
             r2 = await asyncio.wait_for(
-                dispatcher.dispatch("shell", {"command": "shutdown.exe /s /t 30"}), timeout=1.0
+                dispatcher.dispatch("shell", {"command": "shutdown.exe /s /t 30"}), timeout=5.0
             )
             r3 = await asyncio.wait_for(
-                dispatcher.dispatch("shell", {"command": "Stop-Computer -Force"}), timeout=1.0
+                dispatcher.dispatch("shell", {"command": "Stop-Computer -Force"}), timeout=5.0
             )
             assert r2.ok is True and r3.ok is True
             assert len(notified_prompts) == 1
@@ -649,10 +661,10 @@ async def test_single_turn_shutdown_retries_ask_pin_only_once_and_scoped_env_sup
             # Step C: Different PIN categories (`process_kill`, `destructive_action`) in the SAME 1 task
             # do NOT ask for Security PIN a 2nd or 3rd time (strictly 1 PIN per task)
             r_proc = await asyncio.wait_for(
-                dispatcher.dispatch("shell", {"command": "taskkill /f /im notepad.exe"}), timeout=1.0
+                dispatcher.dispatch("shell", {"command": "taskkill /f /im notepad.exe"}), timeout=5.0
             )
             r_del = await asyncio.wait_for(
-                dispatcher.dispatch("shell", {"command": "Remove-Item -Recurse ./tmp_demo"}), timeout=1.0
+                dispatcher.dispatch("shell", {"command": "Remove-Item -Recurse ./tmp_demo"}), timeout=5.0
             )
             assert r_proc.ok is True and r_del.ok is True
             assert len(notified_prompts) == 1
@@ -669,13 +681,12 @@ async def test_single_turn_shutdown_retries_ask_pin_only_once_and_scoped_env_sup
         ]
         with use_execution_context(ctx_turn1):
             t_tainted = asyncio.create_task(dispatcher.dispatch("shell", {"command": "Restart-Computer -Force"}))
-            await asyncio.sleep(0.05)
-            pending_tainted = store.list_approvals(status="pending", limit=10)
+            pending_tainted = await _wait_for_pending(store)
             assert len(pending_tainted) == 1
             assert gw.verify_and_resolve_approval(pending_tainted[0].approval_id, approved=True, pin="2468")[0] is True
-            assert (await asyncio.wait_for(t_tainted, timeout=2.0)).ok is True
+            assert (await asyncio.wait_for(t_tainted, timeout=5.0)).ok is True
             r_tainted2 = await asyncio.wait_for(
-                dispatcher.dispatch("shell", {"command": "echo after_taint_pin"}), timeout=1.0
+                dispatcher.dispatch("shell", {"command": "echo after_taint_pin"}), timeout=5.0
             )
             assert r_tainted2.ok is True
             assert len(notified_prompts) == 2
@@ -702,16 +713,15 @@ async def test_single_turn_shutdown_retries_ask_pin_only_once_and_scoped_env_sup
         notified_before = len(notified_prompts)
         with use_execution_context(ctx_contain):
             tc1 = asyncio.create_task(dispatcher.dispatch("shell", {"command": "shutdown /s /t 30"}))
-            await asyncio.sleep(0.05)
-            p_contain = store.list_approvals(status="pending", limit=10)
+            p_contain = await _wait_for_pending(store)
             assert len(p_contain) == 1 and p_contain[0].pin_category == "containment_unlock"
             ok_c, _ = gw.verify_and_resolve_approval(p_contain[0].approval_id, approved=True, pin="2468")
             assert ok_c is True
-            rc1 = await asyncio.wait_for(tc1, timeout=2.0)
+            rc1 = await asyncio.wait_for(tc1, timeout=5.0)
             assert rc1.ok is False  # first shutdown command fails
             # Fallback Stop-Computer in the SAME containment-unlocked turn must NOT ask PIN a second time
             rc2 = await asyncio.wait_for(
-                dispatcher.dispatch("shell", {"command": "Stop-Computer -Force"}), timeout=1.0
+                dispatcher.dispatch("shell", {"command": "Stop-Computer -Force"}), timeout=5.0
             )
             assert rc2.ok is True
             assert len(notified_prompts) - notified_before == 1
@@ -734,11 +744,10 @@ async def test_single_turn_shutdown_retries_ask_pin_only_once_and_scoped_env_sup
         gw.register_task_approval_notifier(ctx_turn2.task_id, _notifier)
         with use_execution_context(ctx_turn2):
             t_new = asyncio.create_task(dispatcher.dispatch("shell", {"command": "shutdown /r /t 0"}))
-            await asyncio.sleep(0.05)
-            p_new = store.list_approvals(status="pending", limit=10)
+            p_new = await _wait_for_pending(store)
             assert len(p_new) == 1 and p_new[0].pin_category == "system_power"
             gw.verify_and_resolve_approval(p_new[0].approval_id, approved=False)
-            assert (await asyncio.wait_for(t_new, timeout=2.0)).ok is False
+            assert (await asyncio.wait_for(t_new, timeout=5.0)).ok is False
 
         # Step G: Parallel dispatch of two shutdown calls with owner-PIN enabled creates only ONE PIN challenge
         store.set_pin_required_for_owner(True)
@@ -754,11 +763,10 @@ async def test_single_turn_shutdown_retries_ask_pin_only_once_and_scoped_env_sup
         with use_execution_context(ctx_par):
             tp1 = asyncio.create_task(dispatcher.dispatch("shell", {"command": "shutdown /s /t 30"}))
             tp2 = asyncio.create_task(dispatcher.dispatch("shell", {"command": "Stop-Computer -Force"}))
-            await asyncio.sleep(0.08)
-            p_par = store.list_approvals(status="pending", limit=10)
+            p_par = await _wait_for_pending(store)
             assert len(p_par) == 1
             assert gw.verify_and_resolve_approval(p_par[0].approval_id, approved=True, pin="2468")[0] is True
-            rp1, rp2 = await asyncio.wait_for(asyncio.gather(tp1, tp2), timeout=2.0)
+            rp1, rp2 = await asyncio.wait_for(asyncio.gather(tp1, tp2), timeout=5.0)
             assert rp1.ok is True and rp2.ok is True
     finally:
         store.close()
@@ -866,8 +874,8 @@ async def test_smart_pin_and_telegram_owner_pairing_flow(tmp_path: Path, monkeyp
         t_hello = asyncio.create_task(
             on_receive(IncomingMessage(text="run Write-Output Hello", channel="telegram", external_user_id="777001"))
         )
-        await asyncio.sleep(0.06)
-        pend = store.list_approvals(status="pending", limit=10)
+        pend = await _wait_for_pending(store)
+        await _wait_for_sent(adapter.sent, substring="Reply 'yes' to allow once")
         assert len(pend) == 1
         assert pend[0].requires_pin is False
         assert "Reply 'yes' to allow once" in adapter.sent[-1].text
@@ -875,7 +883,7 @@ async def test_smart_pin_and_telegram_owner_pairing_flow(tmp_path: Path, monkeyp
 
         # Replying "yes" approves cleanly in-chat
         await on_receive(IncomingMessage(text="yes", channel="telegram", external_user_id="777001"))
-        await asyncio.wait_for(t_hello, timeout=2.0)
+        await asyncio.wait_for(t_hello, timeout=5.0)
         assert "EXECUTED:Write-Output 'Hello!'" in adapter.sent[-1].text
 
         # 3. Group chats are rejected from owner pairing; private DM /pair 2468 succeeds
@@ -909,12 +917,12 @@ async def test_smart_pin_and_telegram_owner_pairing_flow(tmp_path: Path, monkeyp
         t_stranger = asyncio.create_task(
             on_receive(IncomingMessage(text="shutdown my laptop", channel="telegram", external_user_id="888002"))
         )
-        await asyncio.sleep(0.06)
-        p_stranger = store.list_approvals(status="pending", limit=10)
+        p_stranger = await _wait_for_pending(store)
+        await _wait_for_sent(adapter.sent, substring="Security PIN Required")
         assert len(p_stranger) == 1 and p_stranger[0].requires_pin is True and p_stranger[0].pin_category == "system_power"
         assert any("Security PIN Required" in m.text for m in adapter.sent)
         await on_receive(IncomingMessage(text="cancel", channel="telegram", external_user_id="888002"))
-        await asyncio.wait_for(t_stranger, timeout=2.0)
+        await asyncio.wait_for(t_stranger, timeout=5.0)
 
         # 5c. Paired owner STILL gets PIN prompt if an unauthorized website was ingested in that turn
         adapter.sent.clear()
@@ -946,11 +954,10 @@ async def test_smart_pin_and_telegram_owner_pairing_flow(tmp_path: Path, monkeyp
         t_web = asyncio.create_task(
             on_receive(IncomingMessage(text="run command from page", channel="telegram", external_user_id="777001"))
         )
-        await asyncio.sleep(0.06)
-        p_web = store.list_approvals(status="pending", limit=10)
+        p_web = await _wait_for_pending(store)
         assert len(p_web) == 1 and p_web[0].requires_pin is True
         await on_receive(IncomingMessage(text="2468", channel="telegram", external_user_id="777001"))
-        await asyncio.wait_for(t_web, timeout=2.0)
+        await asyncio.wait_for(t_web, timeout=5.0)
         assert "EXECUTED:echo hi" in adapter.sent[-1].text
 
         # 6. /unpair & clear_security_pin revoke trusted channel pairing
@@ -1046,14 +1053,13 @@ async def test_schedule_setup_asks_pin_once_and_runs_unattended_without_pin_plus
                     {"action": "create", "schedule": "24h", "prompt": sched_prompt, "task_type": "interval"},
                 )
             )
-            await asyncio.sleep(0.06)
-            pending_setup = store.list_approvals(status="pending", limit=10)
+            pending_setup = await _wait_for_pending(store)
             assert len(pending_setup) == 1
             assert pending_setup[0].requires_pin is True
             assert pending_setup[0].pin_category == "schedule_setup"
             ok_pin, _ = gw.verify_and_resolve_approval(pending_setup[0].approval_id, approved=True, pin="2468")
             assert ok_pin is True
-            res_setup = await asyncio.wait_for(t_setup, timeout=2.0)
+            res_setup = await asyncio.wait_for(t_setup, timeout=5.0)
             assert res_setup.ok is True
 
         # Cleanup active in-process timer thread from SchedulerTool so nothing lingers

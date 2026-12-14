@@ -300,6 +300,7 @@ async def test_empty_responses_surface_specific_root_causes(wired_profile) -> No
 
 
 async def test_autonomous_error_recovery_solves_tool_error_without_giving_up(wired_profile, tmp_path) -> None:
+    import os
     import sys
     from hermclaw.tools.file_tools import FileEditTool
     from hermclaw.tools.shell import ShellTool
@@ -313,17 +314,19 @@ async def test_autonomous_error_recovery_solves_tool_error_without_giving_up(wir
     script = script_dir / "calc.py"
     script.write_text("print(1 + unknown_var)\n", encoding="utf-8")
 
+    py_cmd = f'& "{sys.executable}" "{script}"' if os.name == "nt" else f'"{sys.executable}" "{script}"'
+
     # Model first runs broken script (writes error), tries to quit with an error reply,
     # gets pushed by Autonomous Error Recovery, fixes calc.py, re-runs it, and succeeds!
     transport = FakeTransport(responses=[
-        tool_call_response("shell", {"command": f'& "{sys.executable}" "{script}"'}, call_id="c1"),
+        tool_call_response("shell", {"command": py_cmd}, call_id="c1"),
         text_response("Sorry, the script failed with NameError."),
         tool_call_response(
             "file_edit",
             {"path": str(script), "old_text": "print(1 + unknown_var)", "new_text": "print(1 + 41)"},
             call_id="c2",
         ),
-        tool_call_response("shell", {"command": f'& "{sys.executable}" "{script}"'}, call_id="c3"),
+        tool_call_response("shell", {"command": py_cmd}, call_id="c3"),
         text_response("Fixed calc.py and ran it cleanly — output is 42."),
     ])
     agent = HermclawAgent(

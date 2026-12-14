@@ -131,7 +131,6 @@ def test_parse_winget_search_table_handles_cjk_and_ambiguity() -> None:
 
 @pytest.mark.asyncio
 async def test_dynamic_winget_search_and_npm_auto_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import os
     import shutil
 
     installed: set[str] = set()
@@ -189,7 +188,7 @@ async def test_dynamic_winget_search_and_npm_auto_install(tmp_path: Path, monkey
                 return ToolResult(ok=False, output="", error="'cd' is not recognized as an internal or external command")
             return ToolResult(ok=True, output="OK")
 
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr("hermclaw.brain.self_healing._is_windows", lambda: True)
     real_which = shutil.which
     monkeypatch.setattr(
         shutil,
@@ -234,7 +233,6 @@ async def test_dynamic_winget_search_and_npm_auto_install(tmp_path: Path, monkey
 
 @pytest.mark.asyncio
 async def test_dynamic_install_respects_sentinel_policy_block(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import os
     import shutil
 
     search_calls = 0
@@ -262,7 +260,7 @@ async def test_dynamic_install_respects_sentinel_policy_block(tmp_path: Path, mo
         async def execute(self, args: dict) -> ToolResult:
             return ToolResult(ok=False, output="", error="'mysterycli' is not recognized as an internal or external command")
 
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr("hermclaw.brain.self_healing._is_windows", lambda: True)
     monkeypatch.setattr(shutil, "which", lambda n: r"C:\Windows\System32\winget.exe" if n == "winget" else None)
 
     engine = SelfHealingEngine()

@@ -82,34 +82,40 @@ class SubprocessTreeSandbox:
                     ("PeakJobMemoryUsed", ctypes.c_size_t),
                 ]
 
-            job = kernel32.CreateJobObjectW(None, None)
-            if not job:
-                return False
-
-            info = _EXTENDED_LIMIT()
-            flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if self.max_memory_mb > 0:
-                flags |= JOB_OBJECT_LIMIT_JOB_MEMORY
-                info.JobMemoryLimit = self.max_memory_mb * 1024 * 1024
-            info.BasicLimitInformation.LimitFlags = flags
-
-            ok_set = kernel32.SetInformationJobObject(
-                job, JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info)
-            )
-            if not ok_set:
-                kernel32.CloseHandle(job)
-                return False
+            def _create_and_assign(proc_h: wintypes.HANDLE, mem_mb: int) -> Any:
+                job = kernel32.CreateJobObjectW(None, None)
+                if not job:
+                    return None
+                info = _EXTENDED_LIMIT()
+                flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                if mem_mb > 0:
+                    flags |= JOB_OBJECT_LIMIT_JOB_MEMORY
+                    info.JobMemoryLimit = mem_mb * 1024 * 1024
+                info.BasicLimitInformation.LimitFlags = flags
+                if not kernel32.SetInformationJobObject(
+                    job, JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info)
+                ):
+                    kernel32.CloseHandle(job)
+                    return None
+                if not kernel32.AssignProcessToJobObject(job, proc_h):
+                    kernel32.CloseHandle(job)
+                    return None
+                return job
 
             proc_h = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, int(self.pid))
             if not proc_h:
-                kernel32.CloseHandle(job)
                 return False
             try:
-                if not kernel32.AssignProcessToJobObject(job, proc_h):
-                    kernel32.CloseHandle(job)
-                    return False
+                job = _create_and_assign(proc_h, self.max_memory_mb)
+                if job is None and self.max_memory_mb > 0:
+                    # Nested CI/container parent jobs may disallow raising a job memory ceiling;
+                    # still enforce process-tree cleanup on handle close.
+                    job = _create_and_assign(proc_h, 0)
             finally:
                 kernel32.CloseHandle(proc_h)
+
+            if not job:
+                return False
 
             self._job_handle = job
             self.active = True

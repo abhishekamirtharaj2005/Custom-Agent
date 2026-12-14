@@ -674,7 +674,7 @@ class PhilipsHueTool(ToolABC):
 
             return ToolResult(ok=False, output="", error=f"Unknown Hue action: {action}")
         except Exception as exc:
-            return ToolResult(ok=False, output="", error=f"Hue API error: {exc}")
+            return ToolResult(ok=False, output="", error=f"Hue API error: {exc or type(exc).__name__}")
 
     def _execute_simulated(self, action: str, args: dict[str, Any]) -> ToolResult:
         light_id = args.get("light_id", "1")

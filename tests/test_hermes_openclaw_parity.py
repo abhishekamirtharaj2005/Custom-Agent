@@ -86,7 +86,10 @@ async def test_lsp_tool_diagnostics_and_symbols(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_philips_hue_tool():
+async def test_philips_hue_tool(monkeypatch):
+    for env_key in ("HUE_BRIDGE_IP", "HUE_API_KEY"):
+        monkeypatch.setenv(env_key, "")
+        monkeypatch.delenv(env_key, raising=False)
     hue = PhilipsHueTool()
     res = await hue.execute({"action": "list_lights"})
     assert res.ok
@@ -106,7 +109,9 @@ async def test_philips_hue_tool():
 
 
 @pytest.mark.asyncio
-async def test_sonos_tool():
+async def test_sonos_tool(monkeypatch):
+    monkeypatch.setenv("SONOS_HOST", "")
+    monkeypatch.delenv("SONOS_HOST", raising=False)
     sonos = SonosTool()
     res = await sonos.execute({"action": "discover"})
     assert res.ok

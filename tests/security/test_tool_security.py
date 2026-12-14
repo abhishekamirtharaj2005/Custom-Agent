@@ -161,7 +161,8 @@ def test_local_subprocess_job_sandbox_and_cloud_backends(monkeypatch) -> None:
     )
 
     async def run() -> None:
-        res = await run_local_command("echo sandbox_ok", env=scoped_env())
+        cmd = "Start-Sleep -Milliseconds 120; echo sandbox_ok" if os.name == "nt" else "echo sandbox_ok"
+        res = await run_local_command(cmd, env=scoped_env())
         assert res.ok is True
         assert "sandbox_ok" in res.output
         if os.name == "nt":

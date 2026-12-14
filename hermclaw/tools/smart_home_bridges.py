@@ -291,6 +291,50 @@ def _format_windows_bt_devices(devices: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+_NO_BT_HARDWARE_HINTS = (
+    "no default controller",
+    "bluetoothd",
+    "org.bluez",
+    "dbus",
+    "not running",
+    "failed to connect to",
+    "no controller",
+)
+
+
+async def _run_bt_subprocess(*cmd: str, timeout: float = 10.0) -> tuple[Optional[int], str, str]:
+    """Run a native Bluetooth CLI command safely; return (None, '', '') on timeout or OS error."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError:
+        return None, "", ""
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        kill = getattr(proc, "kill", None)
+        if callable(kill):
+            try:
+                kill()
+            except ProcessLookupError:
+                pass
+        wait = getattr(proc, "wait", None)
+        if callable(wait):
+            try:
+                await asyncio.wait_for(wait(), timeout=2.0)
+            except Exception:
+                pass
+        return None, "", ""
+    except OSError:
+        return None, "", ""
+    out = (stdout or b"").decode(errors="replace").strip()
+    err = (stderr or b"").decode(errors="replace").strip()
+    return proc.returncode, out, err
+
+
 async def run_bluetooth_cli(action: str, device_id: str = "") -> Optional[dict[str, Any]]:
     """Run native OS Bluetooth management bridge when present; return None to trigger fallback."""
     system = platform.system()
@@ -391,17 +435,15 @@ async def run_bluetooth_cli(action: str, device_id: str = "") -> Optional[dict[s
         }
         cmd = cmd_map.get(action)
         if cmd:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
-            out = (stdout or b"").decode(errors="replace").strip()
-            err = (stderr or b"").decode(errors="replace").strip()
-            if proc.returncode == 0:
+            rc, out, err = await _run_bt_subprocess(*cmd, timeout=10.0)
+            if rc is None:
+                return None
+            if rc == 0:
                 return {"ok": True, "backend": "bluetoothctl", "output": out or f"bluetoothctl {action} succeeded."}
-            return {"ok": False, "backend": "bluetoothctl", "error": err or out or f"bluetoothctl failed ({proc.returncode})"}
+            combined_low = f"{err}\n{out}".lower()
+            if any(hint in combined_low for hint in _NO_BT_HARDWARE_HINTS):
+                return None
+            return {"ok": False, "backend": "bluetoothctl", "error": err or out or f"bluetoothctl failed ({rc})"}
 
     if system == "Darwin":
         if shutil.which("blueutil"):
@@ -415,27 +457,15 @@ async def run_bluetooth_cli(action: str, device_id: str = "") -> Optional[dict[s
             }
             cmd = cmd_map.get(action)
             if cmd:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
-                out = (stdout or b"").decode(errors="replace").strip()
-                err = (stderr or b"").decode(errors="replace").strip()
-                if proc.returncode == 0:
+                rc, out, err = await _run_bt_subprocess(*cmd, timeout=10.0)
+                if rc is None:
+                    return None
+                if rc == 0:
                     return {"ok": True, "backend": "blueutil", "output": out or f"blueutil {action} succeeded."}
-                return {"ok": False, "backend": "blueutil", "error": err or out or f"blueutil failed ({proc.returncode})"}
+                return {"ok": False, "backend": "blueutil", "error": err or out or f"blueutil failed ({rc})"}
         if action in ("scan", "list_devices", "device_info") and shutil.which("system_profiler"):
-            proc = await asyncio.create_subprocess_exec(
-                "system_profiler",
-                "SPBluetoothDataType",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-            out = (stdout or b"").decode(errors="replace").strip()
-            if proc.returncode == 0 and out:
+            rc, out, _ = await _run_bt_subprocess("system_profiler", "SPBluetoothDataType", timeout=10.0)
+            if rc == 0 and out:
                 return {"ok": True, "backend": "system_profiler", "output": out[:3000]}
 
     return None

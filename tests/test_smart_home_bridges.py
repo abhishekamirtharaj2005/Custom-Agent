@@ -37,8 +37,9 @@ def test_hex_to_hue_sat_and_read_only_classification():
 
 @pytest.mark.asyncio
 async def test_hue_discover_pair_name_resolution_and_hex_color(monkeypatch):
-    monkeypatch.delenv("HUE_BRIDGE_IP", raising=False)
-    monkeypatch.delenv("HUE_API_KEY", raising=False)
+    for env_key in ("HUE_BRIDGE_IP", "HUE_API_KEY"):
+        monkeypatch.setenv(env_key, "")
+        monkeypatch.delenv(env_key, raising=False)
     tool = PhilipsHueTool()
 
     # 1. Discover bridge (mock N-UPnP + empty SSDP)
@@ -105,6 +106,7 @@ async def test_hue_discover_pair_name_resolution_and_hex_color(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_sonos_live_ssdp_soap_and_simulated_fallback(monkeypatch):
+    monkeypatch.setenv("SONOS_HOST", "")
     monkeypatch.delenv("SONOS_HOST", raising=False)
     tool = SonosTool()
 
@@ -246,3 +248,50 @@ async def test_windows_bluetooth_pnp_bridge_and_injection_guard(monkeypatch):
     assert conn.ok is True
     assert conn.metadata.get("simulated") is False
     assert conn.metadata.get("backend") == "windows-bluetooth"
+
+
+@pytest.mark.asyncio
+async def test_bluetooth_linux_headless_and_timeout_falls_back_cleanly(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr("hermclaw.tools.smart_home_bridges.platform.system", lambda: "Linux")
+    monkeypatch.setattr("hermclaw.tools.smart_home_bridges.shutil.which", lambda cmd: "/usr/bin/bluetoothctl" if cmd == "bluetoothctl" else None)
+
+    class _NoCtrlProc:
+        returncode = 1
+
+        async def communicate(self):
+            return b"No default controller available\n", b""
+
+    async def _exec_no_ctrl(*_cmd, **_kwargs):
+        return _NoCtrlProc()
+
+    monkeypatch.setattr("hermclaw.tools.smart_home_bridges.asyncio.create_subprocess_exec", _exec_no_ctrl)
+    assert await run_bluetooth_cli("list_devices") is None
+
+    tool = BluetoothTool()
+    sim_res = await tool.execute({"action": "list_devices"})
+    assert sim_res.ok is True and sim_res.metadata.get("simulated") is True
+
+    class _TimeoutProc:
+        returncode = None
+
+        def __init__(self) -> None:
+            self.killed = False
+
+        async def communicate(self):
+            raise asyncio.TimeoutError()
+
+        def kill(self) -> None:
+            self.killed = True
+
+        async def wait(self) -> int:
+            return -9
+
+    async def _exec_timeout(*_cmd, **_kwargs):
+        return _TimeoutProc()
+
+    monkeypatch.setattr("hermclaw.tools.smart_home_bridges.asyncio.create_subprocess_exec", _exec_timeout)
+    assert await run_bluetooth_cli("connect", "WH-1000XM4") is None
+    sim_conn = await tool.execute({"action": "connect", "device_id": "WH-1000XM4"})
+    assert sim_conn.ok is True and "WH-1000XM4" in sim_conn.output

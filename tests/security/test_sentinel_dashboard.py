@@ -27,6 +27,16 @@ def _setup_app(tmp_path: Path, monkeypatch):
     return app, svc, token
 
 
+async def _poll_pending_approvals(client: TestClient) -> list[dict]:
+    """Poll Sentinel approvals endpoint briefly so async tasks finish recording under load."""
+    for _ in range(40):
+        approvals = client.get("/api/sentinel/approvals?status=pending").json()
+        if approvals:
+            return approvals
+        await asyncio.sleep(0.025)
+    return client.get("/api/sentinel/approvals?status=pending").json()
+
+
 def test_dashboard_fail_closed_auth_cors_and_cswsh(tmp_path: Path, monkeypatch) -> None:
     app, _svc, token = _setup_app(tmp_path, monkeypatch)
 
@@ -307,9 +317,7 @@ async def test_live_approval_resolution_wakes_sentinel_waiter(tmp_path: Path, mo
         )
 
     task = asyncio.create_task(_wait_for_decision())
-    await asyncio.sleep(0.05)
-
-    approvals = client.get("/api/sentinel/approvals?status=pending").json()
+    approvals = await _poll_pending_approvals(client)
     assert len(approvals) == 1
     ap_id = approvals[0]["approval_id"]
 
@@ -412,8 +420,7 @@ async def test_smarter_approvals_scopes_presets_and_locked_folders(tmp_path: Pat
             args={"path": str(tmp_path / "work.txt"), "content": "hi"},
         )
     )
-    await asyncio.sleep(0.05)
-    ap_pending = client.get("/api/sentinel/approvals?status=pending").json()
+    ap_pending = await _poll_pending_approvals(client)
     assert len(ap_pending) == 1
     ap_id_task = ap_pending[0]["approval_id"]
 
@@ -463,8 +470,9 @@ async def test_smarter_approvals_scopes_presets_and_locked_folders(tmp_path: Pat
             args={"path": str(always_file), "content": "note"},
         )
     )
-    await asyncio.sleep(0.05)
-    ap_always_id = client.get("/api/sentinel/approvals?status=pending").json()[0]["approval_id"]
+    ap_always = await _poll_pending_approvals(client)
+    assert len(ap_always) == 1
+    ap_always_id = ap_always[0]["approval_id"]
     res_alw = client.post(
         f"/api/sentinel/approvals/{ap_always_id}/decide",
         json={"approved": True, "scope": "always"},

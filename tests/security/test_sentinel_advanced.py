@@ -808,9 +808,12 @@ async def test_two_way_phone_control_approvals_and_emergency(tmp_path: Path, mon
                 context=ctx,
             )
         )
-        await asyncio.sleep(0.05)
-
-        pending = sen.store.list_approvals(status="pending", limit=20)
+        pending = []
+        for _ in range(40):
+            pending = sen.store.list_approvals(status="pending", limit=20)
+            if pending and any(m == "sendMessage" for m, _p in calls):
+                break
+            await asyncio.sleep(0.025)
         assert len(pending) == 1
         ap_id = pending[0].approval_id
 

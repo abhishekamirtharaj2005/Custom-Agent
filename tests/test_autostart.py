@@ -139,6 +139,8 @@ def test_autostart_serve_port_conflict_fallback_and_duplicate_skip(tmp_path: Pat
     assert "warning" in res_warn and "18789" in res_warn["warning"]
 
     # 2. Background runner falls back from busy 18789 to dashboard --no-open-browser cleanly
+    monkeypatch.setenv("HERMCLAW_AUTOSTART_QUIET", "")
+    monkeypatch.delenv("HERMCLAW_AUTOSTART_QUIET", raising=False)
     seen_argv: list[list[str]] = []
     import hermclaw.cli as cli_mod
 
